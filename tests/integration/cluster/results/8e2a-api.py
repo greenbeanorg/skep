@@ -138,7 +138,7 @@ def main():
         st, b = call(host, method, path, body, tokens().get(host + "/" + user))
         q = f" [Skep-Quorum: {QUORUM}]" if QUORUM else ""
         q += f" [Skep-Node: {NODE or '-'}] [X-Request-ID: {RID}]" + (f" [Location: {LOC}]" if LOC else "")
-        print(f"{host} {method} {path} as {user}: {st}{q} {json.dumps(clean(b))[:900]}")
+        print(f"{host} {method} {path} as {user}: {st}{q} {json.dumps(clean(b))[:2500]}")
     elif cmd == "createpoll":
         host, user, path, body, pollhost, kind = sys.argv[2:8]
         t = tokens()
@@ -148,16 +148,16 @@ def main():
         print(f"{host} POST {path}: {st} [Skep-Node: {NODE or '-'}] [X-Request-ID: {RID}] [Location: {LOC}] {json.dumps(clean(b))[:500]}")
         if st != 202:
             return
-        gid = b[kind]["id"]
+        gid, where = b[kind]["id"], LOC  # call() overwrites LOC
         seen = []
         while time.monotonic() - t0 < 30:
             at = (time.monotonic() - t0) * 1000
-            s2, _ = call(pollhost, "GET", LOC.replace("/api/v1", "", 1), None, t.get(pollhost + "/" + user))
+            s2, _ = call(pollhost, "GET", where.replace("/api/v1", "", 1), None, t.get(pollhost + "/" + user))
             seen.append(f"{s2}@{at:.0f}ms(done {(time.monotonic() - t0) * 1000:.0f}ms,node {NODE or '-'})")
             if s2 == 200:
                 break
             time.sleep(0.1)
-        print(f"{pollhost} GET {LOC}: first {seen[0]}, last {seen[-1]}, {len(seen)} reads: {' '.join(seen)}")
+        print(f"{pollhost} GET {where}: first {seen[0]}, last {seen[-1]}, {len(seen)} reads: {' '.join(seen)}")
         print(f"id {gid} task {b['task']['id']}")
     elif cmd == "wait":
         host, user, tid, node = sys.argv[2:6]
@@ -302,7 +302,7 @@ def main():
     elif cmd == "remove":
         host, user, name, cid = sys.argv[2:6]
         st, b = call(host, "POST", "/cluster/members/" + name + "/remove", {"cluster_id": cid}, tokens().get(host + "/" + user))
-        print(f"{host} POST /cluster/members/{name}/remove as {user}: {st} {json.dumps(clean(b))[:900]}")
+        print(f"{host} POST /cluster/members/{name}/remove as {user}: {st} {json.dumps(clean(b))[:2500]}")
     else:
         sys.exit(__doc__)
 

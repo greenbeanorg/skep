@@ -4,7 +4,7 @@
 # timer that disables pf and flushes the anchor and the main ruleset.
 # Nothing is written to rc.conf, loader.conf or pf.conf; port 22, 8443 and
 # 8445 are never matched.
-# Usage: 8e1-pf.sh info|block|unblock HOST   (HOST 10.79.20.83)
+# Usage: 8e2a-pf.sh info|block|unblock HOST   (HOST 10.79.20.83)
 set -u
 on() { ssh -o BatchMode=yes -o ConnectTimeout=10 aba@$1 "$2"; }
 x=${2:-}

@@ -1,0 +1,8 @@
+probe: this host's API pin sha256:8250ccb33f3cb2c1b22d36f89754b129759c77e924be05458092a2d937324ce1, user admin epoch 1, target 10.79.20.83:8445
+| Case | Expected | Status | Skep-Forward-Refusal | X-Request-ID | Line |
+|---|---|---|---|---|---|
+| 8e2a: the guest's snapshots list | 200 | 200 |  | probe-804a1c-15 | {"items":[]}  |
+| 8e2a: GET /containers?node= another node | wrong_target | 421 | wrong_target | probe-804a1c-16 | {"error":{"code":"wrong_target","message":"the request's node parameter names another node than this one, or more than one","request_id":"probe-804a1c-16"}}  |
+| 8e2a: the serial console of a made-up VM | no_route | 404 | no_route | probe-804a1c-17 | {"error":{"code":"no_route","message":"this node does not serve GET /api/v1/vms/e2aa0000-0000-4000-8000-e43d4aff3dfe/console/serial for another node","request_i... |
+| 8e2a: GET /api/v1/users | no_route | 404 | no_route | probe-804a1c-18 | {"error":{"code":"no_route","message":"this node does not serve GET /api/v1/users for another node","request_id":"probe-804a1c-18"}}  |
+| 8e2a: DELETE of a made-up jail | 404, no refusal | 404 |  | probe-804a1c-19 | {"error":{"code":"not_found","message":"the requested resource does not exist","request_id":"probe-a512ec52"}}  |
