@@ -101,7 +101,7 @@ func TestOutputKeepsPlainText(t *testing.T) {
 	var out bytes.Buffer
 	boom := errors.New("boom")
 	err := output(env{stdout: &out}, false, nil, func(w io.Writer) error {
-		_, _ = io.WriteString(w, "a\x1b[2Jb‮c\nd\x07")
+		_, _ = io.WriteString(w, "a\x1b[2Jb\u202ec\nd\x07")
 		return boom
 	})
 	if !errors.Is(err, boom) || out.String() != "a [2Jbc\nd " {
@@ -212,17 +212,17 @@ func TestPrintErrorCleans(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_ = json.NewEncoder(w).Encode(models.ErrorResponse{Error: models.ErrorBody{Code: "node_unreachable\x1b[1m",
-			Message: "node star\x1b[2J said\x07 ‮gpj.exe\nsecond\rline", RequestID: "r\x1b]0;t\x07"}})
+			Message: "node star\x1b[2J said\x07 \u202egpj.exe\nsecond\rline", RequestID: "r\x1b]0;t\x07"}})
 		return true
 	}
 	_, _, err := skepctl(stateDir, nil, "", "system", "--node", "star")
-	if err == nil || !strings.Contains(err.Error(), "\x1b") || !strings.Contains(err.Error(), "‮") {
+	if err == nil || !strings.Contains(err.Error(), "\x1b") || !strings.Contains(err.Error(), "\u202e") {
 		t.Fatalf("the test's error holds no control characters: %v", err)
 	}
 	var b bytes.Buffer
 	printError(&b, err)
 	got := b.String()
-	if strings.ContainsAny(got, "\x1b\x07\r‮") || !strings.HasPrefix(got, "skepctl: ") || !strings.Contains(got, "node star [2J said  gpj.exe\nsecond line") || !strings.HasSuffix(got, "\n") {
+	if strings.ContainsAny(got, "\x1b\x07\r\u202e") || !strings.HasPrefix(got, "skepctl: ") || !strings.Contains(got, "node star [2J said  gpj.exe\nsecond line") || !strings.HasSuffix(got, "\n") {
 		t.Errorf("%q", got)
 	}
 	b.Reset()
