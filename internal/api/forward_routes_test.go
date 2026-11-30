@@ -26,9 +26,6 @@ type agentCall struct {
 // recAgent is one node's agent: it answers every operation, its answers
 // carry its node ID, and it records each call with its caller.
 type recAgent struct {
-	noVMs
-	noContainers
-	noTemplates
 	node string
 	mu   sync.Mutex
 	got  []agentCall
