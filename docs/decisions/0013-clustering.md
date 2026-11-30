@@ -3435,13 +3435,20 @@ schema change, no new header; the agent verifies nothing.
   there for another node's guest is the local `404`.
 - For a moment after a create through another node, a read of the new
   guest through a third node can be `404`, until that node has applied
-  the entry. In the lab the first read, through the leader, was 200 in
-  8 ms; a follower was not measured
-  ([results](../../tests/integration/cluster/results/8e2a-d63dc65-20261130.md)).
+  the entry. In the lab the first read was 200 in 8 ms through the leader
+  ([results](../../tests/integration/cluster/results/8e2a-d63dc65-20261130.md));
+  through a follower it was 404 (7 ms), and the next one, 108 ms after the
+  create's answer, was 200 (118 ms)
+  ([fix run](../../tests/integration/cluster/results/8e2afix-9dc6487-20261130.md)).
 - For some seconds after `skep-cluster` starts on a node, or after it has
   a leader again, its `skep-api` still refuses forwarded requests (no
   current peer list) or writes (no quorum seen yet): 13.0 s and 2 s in
-  the lab.
+  the lab. Of the 13.0 s, 7 s passed until the leader reached the
+  restarted node and its log was applied again, and 5 s in a long poll
+  that began just before; the second part is gone (review fix F4). In the
+  fix run the log was applied again 10 s after the start, and the request
+  sent at 10.0 s was the first 200 (answered at 10.5 s); three voters with
+  health ok were seen at 11.3 s. How long the log takes is Raft's.
 - A submission for a guest or template the agent does not have (a bare
   `404`) writes no agent audit entry, forwarded or not.
 - `skepctl` gives up on a request after 30 s; a forwarded write may
