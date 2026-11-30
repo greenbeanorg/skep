@@ -300,6 +300,51 @@ func TestReceiverChecksInOrder(t *testing.T) {
 	}
 }
 
+// Step 8e-2a, D9 and D22: a node parameter on a forwarded request has
+// exactly one value, this node's ID or name; anything else is
+// wrong_target, after the signature has verified.
+func TestReceiverNodeParameter(t *testing.T) {
+	for uri, code := range map[string]string{
+		"/api/v1/containers?node=star":                                "",
+		"/api/v1/containers?limit=1&node=" + starID:                   "",
+		"/api/v1/containers":                                          "",
+		"/api/v1/containers?node=langrishe":                           CodeWrongTarget,
+		"/api/v1/containers?node=" + langID:                           CodeWrongTarget,
+		"/api/v1/containers?node=smith":                               CodeWrongTarget,
+		"/api/v1/containers?node=star&node=star":                      CodeWrongTarget,
+		"/api/v1/containers?node=star&node=" + langID:                 CodeWrongTarget,
+		"/api/v1/containers?node=":                                    CodeWrongTarget,
+		"/api/v1/containers?node":                                     CodeWrongTarget,
+		"/api/v1/containers?%6eode=langrishe":                         CodeWrongTarget,
+		"/api/v1/containers?node=STAR":                                CodeWrongTarget,
+		"/api/v1/nodes/" + langID + "/hardware?node=" + langID:        CodeWrongTarget,
+		"/api/v1/containers/" + userID + "/snapshots?node=" + smithID: CodeWrongTarget,
+	} {
+		r := newRig(t)
+		a, ref := r.recv.Check(r.request(t, r.smith, r.smith, r.payload("GET", uri, nil), "GET", uri, nil))
+		if code == "" {
+			if ref != nil || a == nil {
+				t.Errorf("%s: %+v", uri, ref)
+			}
+			continue
+		}
+		wantRefusal(t, uri, a, ref, code, true)
+		// Not signed by the connection's key: refused before the check.
+		a, ref = r.recv.Check(r.request(t, r.smith, r.lang, r.payload("GET", uri, nil), "GET", uri, nil))
+		wantRefusal(t, uri+" (bad signature)", a, ref, CodeBadEnvelope, false)
+	}
+}
+
+// D7 (step 8e-2a): the time limit of a forward by its method.
+func TestForwardTimeLimit(t *testing.T) {
+	for m, want := range map[string]time.Duration{"GET": 30 * time.Second, "HEAD": 30 * time.Second,
+		"POST": 50 * time.Second, "PUT": 50 * time.Second, "DELETE": 50 * time.Second} {
+		if got := timeLimit(m); got != want || got >= writeTimeout {
+			t.Errorf("%s: %s", m, got)
+		}
+	}
+}
+
 // 8e-1 fix F2: a field without its shape is bad_envelope, verified (so
 // audited), right after the signature and the origin checks.
 func TestPayloadShape(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/greenbeanorg/skep/pkg/client"
 	"github.com/greenbeanorg/skep/pkg/models"
@@ -56,11 +57,33 @@ func output(e env, asJSON bool, v any, text func(io.Writer) error) error {
 	if asJSON {
 		return printJSON(e.stdout, v)
 	}
-	return text(e.stdout)
+	// Every line is cleaned once more as a whole: some values (states,
+	// IDs, task types) are printed as the API sent them, and with --node
+	// the API passes on another node's answer (step 8e-2a, D16).
+	var b strings.Builder
+	if err := text(&b); err != nil {
+		return err
+	}
+	_, err := io.WriteString(e.stdout, cleanLines(b.String()))
+	return err
 }
+
+// cleanLines is clean for text of more than one line.
+func cleanLines(s string) string {
+	lines := strings.Split(s, "\n")
+	for i := range lines {
+		lines[i] = clean(lines[i])
+	}
+	return strings.Join(lines, "\n")
+}
+
+// nodeFlag adds --node: another node of the cluster, by node ID or name
+// (step 8e-2a, D15).
+func (f *readFlags) nodeFlag(usage string) *string { return f.set.String("node", "", usage) }
 
 func cmdSystem(ctx context.Context, args []string, e env) error {
 	f := newReadFlags("skepctl system", e)
+	node := f.nodeFlag("the node to ask, by ID or name (default: the node skep-api runs on)")
 	if _, err := f.parse(args, 0); err != nil {
 		return err
 	}
@@ -69,7 +92,7 @@ func cmdSystem(ctx context.Context, args []string, e env) error {
 		return err
 	}
 	defer s.client.Close()
-	sys, err := s.client.System(ctx)
+	sys, err := s.client.Node(*node).System(ctx)
 	if err != nil {
 		return s.explain(err)
 	}
@@ -78,7 +101,7 @@ func cmdSystem(ctx context.Context, args []string, e env) error {
 
 func cmdHardware(ctx context.Context, args []string, e env) error {
 	f := newReadFlags("skepctl hardware", e)
-	node := f.set.String("node", "", "node ID (default: the node skep-api runs on)")
+	node := f.nodeFlag("the node, by ID or name (default: the node skep-api runs on)")
 	if _, err := f.parse(args, 0); err != nil {
 		return err
 	}
@@ -94,6 +117,10 @@ func cmdHardware(ctx context.Context, args []string, e env) error {
 			return s.explain(err)
 		}
 		nodeID = sys.NodeID
+	} else if !uuidRE.MatchString(nodeID) {
+		if nodeID, err = resolveNode(ctx, s.client, nodeID); err != nil {
+			return s.explain(err)
+		}
 	}
 	hw, err := s.client.Hardware(ctx, nodeID)
 	if err != nil {
@@ -102,9 +129,27 @@ func cmdHardware(ctx context.Context, args []string, e env) error {
 	return output(e, *f.json, hw, func(w io.Writer) error { return printHardware(w, hw) })
 }
 
+// resolveNode finds a member's node ID by its name in GET /cluster: the
+// hardware route takes an ID only.
+func resolveNode(ctx context.Context, c *client.Client, name string) (string, error) {
+	cl, err := c.Cluster(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, m := range cl.Members {
+		if m.Name == name {
+			return m.ID, nil
+		}
+	}
+	return "", fmt.Errorf("no node is named %q in this cluster", clean(name))
+}
+
 const tasksUsage = `usage:
-  skepctl tasks list [--status S] [--limit N] [--cursor C] [--json] [--server HOST]
-  skepctl tasks show ID [--json] [--server HOST]`
+  skepctl tasks list [--node NODE] [--status S] [--limit N] [--cursor C] [--json] [--server HOST]
+  skepctl tasks show ID [--node NODE] [--json] [--server HOST]
+
+NODE is another node of the cluster, by ID or name: its tasks, not those of
+the node skep-api runs on.`
 
 func cmdTasks(ctx context.Context, args []string, e env) error {
 	if len(args) == 0 {
@@ -114,6 +159,7 @@ func cmdTasks(ctx context.Context, args []string, e env) error {
 	switch args[0] {
 	case "list":
 		f := newReadFlags("skepctl tasks list", e)
+		node := f.nodeFlag("list the tasks of this node, by ID or name (default: the node skep-api runs on)")
 		status := f.set.String("status", "", "only tasks in this status: pending, running, succeeded, failed, cancelled, or interrupted")
 		limit := f.set.Int("limit", 0, "number of tasks per page (default: the server's)")
 		cursor := f.set.String("cursor", "", "the cursor printed with the previous page")
@@ -125,7 +171,7 @@ func cmdTasks(ctx context.Context, args []string, e env) error {
 			return err
 		}
 		defer s.client.Close()
-		list, err := s.client.Tasks(ctx, models.TaskListOptions{Status: models.TaskStatus(*status), Limit: *limit, Cursor: *cursor})
+		list, err := s.client.Node(*node).Tasks(ctx, models.TaskListOptions{Status: models.TaskStatus(*status), Limit: *limit, Cursor: *cursor})
 		if err != nil {
 			return s.explain(err)
 		}
@@ -133,11 +179,16 @@ func cmdTasks(ctx context.Context, args []string, e env) error {
 			if err := printTasks(w, list); err != nil {
 				return err
 			}
-			printNextPage(e.stderr, "tasks list", list.NextCursor)
+			more := "tasks list"
+			if *node != "" {
+				more += " --node " + clean(*node)
+			}
+			printNextPage(e.stderr, more, list.NextCursor)
 			return nil
 		})
 	case "show":
 		f := newReadFlags("skepctl tasks show", e)
+		node := f.nodeFlag("the node that runs the task, by ID or name (default: the node skep-api runs on)")
 		pos, err := f.parse(args[1:], 1)
 		if err != nil {
 			return err
@@ -147,7 +198,7 @@ func cmdTasks(ctx context.Context, args []string, e env) error {
 			return err
 		}
 		defer s.client.Close()
-		task, err := s.client.Task(ctx, pos[0])
+		task, err := s.client.Node(*node).Task(ctx, pos[0])
 		if err != nil {
 			return s.explain(err)
 		}

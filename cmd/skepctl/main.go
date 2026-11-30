@@ -77,10 +77,10 @@ Session:
             end the session on the server and forget its token
 
 Read-only:
-  system    [--json]                         the node's system document
-  hardware  [--node ID] [--json]             hardware discovery (default: this node)
-  tasks list [--status S] [--limit N] [--cursor C] [--json]
-  tasks show ID [--json]                     one task with its events
+  system    [--node NODE] [--json]           the node's system document
+  hardware  [--node NODE] [--json]           hardware discovery (default: this node)
+  tasks list [--node NODE] [--status S] [--limit N] [--cursor C] [--json]
+  tasks show ID [--node NODE] [--json]       one task with its events
   audit list [--limit N] [--cursor C] [--json]
                                              the access audit log, newest first
   version                                    print skepctl's version
@@ -101,6 +101,8 @@ Cluster:
                                              see "skepctl cluster"
 
 Every command takes --server; without it, the server of the last login is used.
+NODE is another node of the cluster, by node ID or name, which the server asks
+for you. The vm commands take --node too: see "skepctl vm".
 skepctl keeps its state in $SKEPCTL_CONFIG_DIR or ~/.config/skepctl.`
 
 // run is the whole program; main only maps its error to an exit code.

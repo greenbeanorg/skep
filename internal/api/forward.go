@@ -37,8 +37,8 @@ const ActionForwardSend = "forward.send"
 // NodeParam is the query parameter that names another node (D30).
 const NodeParam = "node"
 
-// takesNodeParam reports whether a route accepts the node parameter in
-// this build: the two forwardable node routes, the task routes (D30).
+// takesNodeParam reports whether a route accepts the node parameter: every
+// forwardable route of scope node (step 8e-2a, D3).
 func (rt route) takesNodeParam() bool { return rt.scope == scopeNode && rt.fwd }
 
 // listUsable reports whether the answer's peer list may be used: fresh,
@@ -47,7 +47,8 @@ func listUsable(a peerapi.PeersAnswer, fresh bool) bool {
 	return fresh && a.Current && !a.Joining && !a.Removed && !a.Stalled
 }
 
-// routeElsewhere decides where a request is served (D29–D31). It returns
+// routeElsewhere decides where a request is served (D29–D31, and step
+// 8e-2a's D2 to D4). It returns
 // true when it has answered: forwarded, or refused (an undeclared scope,
 // a node parameter where none is taken, an unknown or unusable node).
 // False means the local handler serves the request.
@@ -89,6 +90,8 @@ func (h *handler) routeElsewhere(rt route, w http.ResponseWriter, r *http.Reques
 		}
 		h.forwardTo(rt, w, r, a, p)
 		return true
+	case scopeNodePath:
+		return h.routeByPathNode(rt, w, r, a, fresh)
 	case scopeGuest:
 		id := r.PathValue("id")
 		if !clusterstate.ValidNodeID(id) || a.NodeID == "" {
@@ -108,6 +111,28 @@ func (h *handler) routeElsewhere(rt route, w http.ResponseWriter, r *http.Reques
 		}
 		h.forwardTo(rt, w, r, a, owner)
 		return true
+	}
+	return false
+}
+
+// routeByPathNode is D4 of step 8e-2a: the node is the ID in the path, a
+// node ID and never a name. This node's ID is served here; a member's is
+// forwarded. Without a current peer list any other node ID is refused. A
+// value that is not a node ID, or no member's, goes to the local handler.
+func (h *handler) routeByPathNode(rt route, w http.ResponseWriter, r *http.Request, a peerapi.PeersAnswer, fresh bool) bool {
+	id := r.PathValue("id")
+	if !clusterstate.ValidNodeID(id) || id == a.NodeID || id == h.selfNodeID(r.Context()) {
+		return false
+	}
+	if !listUsable(a, fresh) {
+		h.writeForwardError(w, r, forward.Unreachable(peerapi.Peer{NodeID: id, Name: id}, "this node has no current peer list"))
+		return true
+	}
+	for _, p := range a.Peers {
+		if p.NodeID == id {
+			h.forwardTo(rt, w, r, a, p)
+			return true
+		}
 	}
 	return false
 }
@@ -161,7 +186,13 @@ func (h *handler) forwardTo(rt route, w http.ResponseWriter, r *http.Request, a 
 		h.finishForward(rt, w, r, p, forward.Result{Err: e})
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, forward.MaxBody+1))
+	var body []byte
+	var err error
+	// No route reads the body of a GET, HEAD or DELETE: it is not sent,
+	// so that no size of it is refused here that is served locally.
+	if !safeMethod(r.Method) && r.Method != http.MethodDelete {
+		body, err = io.ReadAll(io.LimitReader(r.Body, forward.MaxBody+1))
+	}
 	if err != nil || len(body) > forward.MaxBody {
 		httpkit.WriteError(w, r, http.StatusBadRequest, httpkit.CodeInvalidRequest, "the request body is larger than 64 KiB or cannot be read; nothing was sent")
 		return

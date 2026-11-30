@@ -162,6 +162,10 @@ func (rv *Receiver) Check(r *http.Request) (*Accepted, *Refusal) {
 	if p.Target != a.NodeID {
 		return verified(CodeWrongTarget, "the envelope names another node than this one")
 	}
+	// Step 8e-2a, D9: a node parameter names this node, once.
+	if names, ok := r.URL.Query()["node"]; ok && (len(names) != 1 || names[0] == "" || (names[0] != a.NodeID && names[0] != a.NodeName)) {
+		return verified(CodeWrongTarget, "the request's node parameter names another node than this one, or more than one")
+	}
 	// (e) The method, the path with its query, the body and the
 	// idempotency key are the request's own.
 	body, err := io.ReadAll(io.LimitReader(r.Body, MaxBody+1))

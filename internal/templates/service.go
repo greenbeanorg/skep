@@ -110,12 +110,17 @@ type Submission struct {
 	RequestID      string
 	SourceIP       string
 	IdempotencyKey string
+	// OriginNode and Envelope come with a request another node's
+	// skep-api forwarded (step 8e-2a, D13).
+	OriginNode string
+	Envelope   string
 }
 
 func (sub Submission) request(taskType, templateID string, payload []byte) tasks.Request {
 	req := tasks.Request{
 		Type: taskType, Payload: payload, IdempotencyKey: sub.IdempotencyKey,
 		Actor: sub.Actor, PeerUID: sub.PeerUID, RequestID: sub.RequestID, SourceIP: sub.SourceIP,
+		OriginNode: sub.OriginNode, Envelope: sub.Envelope,
 	}
 	if templateID != "" {
 		req.ResourceType, req.ResourceID = models.TemplateResource, templateID

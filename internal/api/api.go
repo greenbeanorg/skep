@@ -168,11 +168,13 @@ type route struct {
 	// declares nothing is refused for everyone.
 	quorum quorumRule
 	// scope says where the route is served (step 8e-1, D29): here only,
-	// on a guest's owner, or on the node the request names. A route that
-	// declares none is refused for everyone.
+	// on a guest's owner, or on the node the request names by the node
+	// parameter or by its path. A route that declares none is refused for
+	// everyone.
 	scope routeScope
-	// fwd says whether this build forwards the route; only forwardable
-	// routes are registered on the node listener (D19).
+	// fwd says whether this build forwards the route: every guest and
+	// node route but the serial console (step 8e-2a, D1). Only
+	// forwardable routes are registered on the node listener (D19).
 	fwd bool
 }
 
@@ -189,8 +191,11 @@ const (
 	// guest's owner.
 	scopeGuest
 	// scopeNode routes are about this node: served here unless the
-	// request names another node.
+	// request names another node (the node parameter).
 	scopeNode
+	// scopeNodePath routes are about the node whose ID is in the path
+	// (step 8e-2a, D4); they take no node parameter.
+	scopeNodePath
 )
 
 // quorumRule is a route's declaration for a node without quorum.
@@ -224,9 +229,9 @@ func (h *handler) routes() []route {
 		{http.MethodGet, "/auth/session", requireSession, nil, h.session, servedWithoutQuorum, scopeLocal, false},
 		{http.MethodPut, "/auth/password", requireSession, nil, h.changePassword, needsQuorum, scopeLocal, false},
 
-		{http.MethodGet, "/system", auth.PermSystemRead, nil, h.system, servedWithoutQuorum, scopeNode, false},
-		{http.MethodGet, "/nodes/{id}/hardware", auth.PermNodeRead, nil, h.nodeHardware, servedWithoutQuorum, scopeNode, false},
-		{http.MethodGet, "/tasks", auth.PermTaskRead, nil, h.tasks, servedWithoutQuorum, scopeNode, false},
+		{http.MethodGet, "/system", auth.PermSystemRead, nil, h.system, servedWithoutQuorum, scopeNode, true},
+		{http.MethodGet, "/nodes/{id}/hardware", auth.PermNodeRead, nil, h.nodeHardware, servedWithoutQuorum, scopeNodePath, true},
+		{http.MethodGet, "/tasks", auth.PermTaskRead, nil, h.tasks, servedWithoutQuorum, scopeNode, true},
 		{http.MethodGet, "/tasks/{id}", auth.PermTaskRead, nil, h.task, servedWithoutQuorum, scopeNode, true},
 		{http.MethodPost, "/tasks/{id}/cancel", auth.PermTaskCancel, nil, h.cancelTask, servedWithoutQuorum, scopeNode, true},
 
@@ -237,12 +242,8 @@ func (h *handler) routes() []route {
 		{http.MethodDelete, "/users/{id}", auth.PermUserManage, nil, h.deleteUser, needsQuorum, scopeLocal, false},
 		{http.MethodGet, "/roles", auth.PermRoleRead, nil, h.listRoles, servedWithoutQuorum, scopeLocal, false},
 		{http.MethodGet, "/audit", auth.PermAuditRead, nil, h.listAudit, servedWithoutQuorum, scopeLocal, false},
-	}, append(append(append(append(h.vmRoutes(), h.templateRoutes()...), h.containerRoutes()...), h.clusterRoutes()...), testRoutes(h)...)...)
+	}, append(append(append(h.vmRoutes(), h.templateRoutes()...), h.containerRoutes()...), h.clusterRoutes()...)...)
 }
-
-// testRoutes adds routes in tests only (a forwardable route that needs
-// quorum, step 8e-1 D46); nil in every build.
-var testRoutes = func(*handler) []route { return nil }
 
 // NewHandler returns the API as an http.Handler, wrapped in the request ID,
 // access log, panic recovery, and security header middleware.

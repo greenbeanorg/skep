@@ -29,11 +29,11 @@ type TemplateBackend interface {
 
 func (h *handler) templateRoutes() []route {
 	return []route{
-		{http.MethodGet, "/storage/template-sources", auth.PermStorageRead, nil, h.templateSources, servedWithoutQuorum, scopeNode, false},
-		{http.MethodGet, "/storage/templates", auth.PermStorageRead, nil, h.listTemplates, servedWithoutQuorum, scopeNode, false},
-		{http.MethodPost, "/storage/templates", auth.PermStorageWrite, nil, h.createTemplate, needsQuorum, scopeNode, false},
-		{http.MethodGet, "/storage/templates/{id}", auth.PermStorageRead, nil, h.getTemplate, servedWithoutQuorum, scopeNode, false},
-		{http.MethodDelete, "/storage/templates/{id}", auth.PermStorageWrite, nil, h.deleteTemplate, needsQuorum, scopeNode, false},
+		{http.MethodGet, "/storage/template-sources", auth.PermStorageRead, nil, h.templateSources, servedWithoutQuorum, scopeNode, true},
+		{http.MethodGet, "/storage/templates", auth.PermStorageRead, nil, h.listTemplates, servedWithoutQuorum, scopeNode, true},
+		{http.MethodPost, "/storage/templates", auth.PermStorageWrite, nil, h.createTemplate, needsQuorum, scopeNode, true},
+		{http.MethodGet, "/storage/templates/{id}", auth.PermStorageRead, nil, h.getTemplate, servedWithoutQuorum, scopeNode, true},
+		{http.MethodDelete, "/storage/templates/{id}", auth.PermStorageWrite, nil, h.deleteTemplate, needsQuorum, scopeNode, true},
 	}
 }
 

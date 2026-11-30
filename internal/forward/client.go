@@ -28,8 +28,12 @@ const Port = 8445
 
 // Client limits (D34, D35).
 const (
-	dialTimeout    = 5 * time.Second
-	forwardTimeout = 30 * time.Second
+	dialTimeout = 5 * time.Second
+	// A forward, repeats included, ends within readTimeLimit for a GET
+	// or HEAD and within writeTimeLimit for every other method (step
+	// 8e-2a, D7); both are below the listeners' 60 s write timeouts.
+	readTimeLimit  = 30 * time.Second
+	writeTimeLimit = 50 * time.Second
 	// MaxAnswer bounds the answer read from the receiver.
 	MaxAnswer = 16 << 20
 	// retryPause is the pause between attempts; retryFor bounds the
@@ -156,10 +160,18 @@ func ClockSkew(p peerapi.Peer) *models.Error {
 	return nil
 }
 
+// timeLimit is how long a forward may take, repeats included (D7).
+func timeLimit(method string) time.Duration {
+	if method == http.MethodGet || method == http.MethodHead {
+		return readTimeLimit
+	}
+	return writeTimeLimit
+}
+
 // Forward sends req to the peer's node listener and maps the outcome
 // (D35). The caller has checked that the peer is usable and its clock.
 func (c *Client) Forward(ctx context.Context, p peerapi.Peer, req Request) Result {
-	ctx, cancel := context.WithTimeout(ctx, forwardTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeLimit(req.Method))
 	defer cancel()
 	var res Result
 	sentOnce := false
