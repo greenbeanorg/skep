@@ -8,7 +8,7 @@
 //
 //	sudo -u skep ./forwardprobe -target 10.79.20.83:8445 -target-pin sha256:... \
 //	    -target-id ID -origin-id ID -other-id ID -cluster-id ID -user admin \
-//	    -guest /api/v1/containers/ID [-only valid | -only '|case|case|']
+//	    -guest /api/v1/containers/ID [-only valid | -only '|case|case|' | -only 8e2a]
 package main
 
 import (
@@ -153,12 +153,28 @@ func run(target, pin, targetID, originID, otherID, clusterID, user, guest, keyDi
 			return p.signed("GET", guest, nil, x)
 		}},
 	}
+	// Step 8e-2a (lab case E), all with signed envelopes for the target.
+	rnd := make([]byte, 6)
+	_, _ = rand.Read(rnd)
+	madeUp := "e2aa0000-0000-4000-8000-" + hex.EncodeToString(rnd)
+	get := func(method, uri string) func() (int, string, string, error) {
+		return func() (int, string, string, error) {
+			return p.signed(method, uri, nil, p.payload(method, uri, nil, 0))
+		}
+	}
+	cases = append(cases,
+		c{"8e2a: the guest's snapshots list", "200", get("GET", guest+"/snapshots")},
+		c{"8e2a: GET /containers?node= another node", "wrong_target", get("GET", "/api/v1/containers?node="+otherID)},
+		c{"8e2a: the serial console of a made-up VM", "no_route", get("GET", "/api/v1/vms/"+madeUp+"/console/serial")},
+		c{"8e2a: GET /api/v1/users", "no_route", get("GET", "/api/v1/users")},
+		c{"8e2a: DELETE of a made-up jail", "404, no refusal", get("DELETE", "/api/v1/containers/"+madeUp)},
+	)
 	tag := make([]byte, 3)
 	_, _ = rand.Read(tag)
 	fmt.Println("| Case | Expected | Status | Skep-Forward-Refusal | X-Request-ID | Line |")
 	fmt.Println("|---|---|---|---|---|---|")
 	for i, x := range cases {
-		if only != "" && x.name != only && !strings.Contains(only, "|"+x.name+"|") {
+		if only != "" && x.name != only && !(only == "8e2a" && strings.HasPrefix(x.name, "8e2a: ")) && !strings.Contains(only, "|"+x.name+"|") {
 			continue
 		}
 		p.rid = fmt.Sprintf("probe-%x-%d", tag, i)

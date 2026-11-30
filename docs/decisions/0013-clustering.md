@@ -52,6 +52,12 @@
   listener on 8445, the signed envelope and the first forwarded routes.
   It is at the end of this document; the passages it changes are marked
   "Amended (amendment 8)".
+- **Amendment 9 (2026-11-30)** is **Proposed**, accepted by approving the
+  merge of the step 8e-2a PR: every guest route but the serial console
+  and every node route is forwarded, a guest can be created on another
+  node, and step 8e-2 is split into 8e-2a and 8e-2b. It is at the end of
+  this document; the passages it changes are marked "Amended (amendment
+  9)".
 - Date: 2026-11-23 (evaluation draft), 2026-11-24 (rewritten as the design)
 - Depends on: [ADR 0004](0004-privilege-boundary.md) (privilege boundary),
   [ADR 0005](0005-agent-task-engine.md) (task engine),
@@ -562,7 +568,9 @@ Each item was proposed for review. Andy's answers and the final review
   one. A host creates its key, opens 8445 and registers the pin in its
   own one-node cluster as soon as it has a listen address (`listen`,
   `join-request`), before it joins, and registers again in the cluster
-  it joins. `key rotate --api` is step 8e-2.
+  it joins. **Amended (amendment 9):** `key rotate --api` is step 8e-2b;
+  it replaces the key and its pin in one step, with no second pin and no
+  abort, and `leave --wipe` replaces the API node key too.
 - **Where `skep-cluster` listens, and when.** Only a clustered node
   listens on the network.
   - `skep-cluster init` without `-address` (the default for a single
@@ -763,6 +771,10 @@ node to act as any user (it signs the forwarding envelope itself; the
 receiver checks that the user exists, is enabled and has the permission,
 not that the user asked), and can replace its own node's API pin, no
 other node's (amendment 8, section 7).
+
+**Amended (amendment 9):** with step 8e-2a that covers creating, changing
+and deleting guests, snapshots and templates as any user with the
+permission on the receiver (amendment 9, section 6).
 
 ### B3. Joining a host that already has guests and users (proposed; answered in Part C)
 
@@ -1175,7 +1187,10 @@ string**, a hash of the body, the time it was **issued**, and an expiry
 **Console streams** are forwarded with the same envelope at the start.
 They are long-lived, so **both nodes close a forwarded stream when the
 user's credential epoch rises** in their own copy, as each closes its
-local sessions (B9).
+local sessions (B9). **Amended (amendment 9):** step 8e-2b, not built
+yet; a forwarded console follows the local console's one-minute rule on
+both nodes, with close code 4003 for a connection between the nodes that
+ended.
 
 **Where the envelope is verified (Andy, 2026-11-24, Part C answer 5):** in
 the receiving node's API, and recorded in its agent's audit, where it can
@@ -1191,7 +1206,10 @@ create writes the inventory entry first (quorum; state `creating`, with the
 request's idempotency key, which the API supplies when the client sent
 none), then the request reaches the owner's API, which submits to its
 agent and **itself writes the task ID** into the entry (the owner's API
-does this also when the create was forwarded from another node). A
+does this also when the create was forwarded from another node).
+**Amended (amendment 9):** a create on another node is handed over whole:
+the receiver's `skep-api` reserves the name and owns the guest, and the
+origin writes nothing to the inventory. A
 delete goes the other way: **agent first, inventory second**. The entry
 is removed when the delete task has succeeded, so an entry never
 disappears while the guest exists.
@@ -1239,6 +1257,8 @@ by ID alone asks each member.
 parameter `node` (its ID or name; skepctl sends the task's `node_id`); a
 lookup by ID alone is served by the node the client talks to. Which
 routes are forwarded, and how, is in amendment 8.
+**Amended (amendment 9):** every route of scope node takes `node`, and
+`GET /nodes/{id}/hardware` goes by the ID in its path.
 
 **Unreachable owner:** `503 node_unreachable`, naming the node. No quorum
 is needed to forward a read or a stop/start of a guest to a reachable
@@ -1414,7 +1434,7 @@ green, and the lab test listed, on smith (UFS), langrishe (ZFS) and star
 | 8b | Join and trust (B1): `join-request`, `admit` (pending entries, expiry by log entry, withdrawal), `join` with the cluster confirmation, the one-node state moved aside and put back, the two records and their crash points, the listener's member-or-pending rule, the inbound handler with per-RPC identity and the upstream-comparison checklist, non-voter then automatic promotion once caught up and applied by every member, the applied-membership file and the state machine's applied index on the status RPC (amendment 1), remove with its `removing` step, `leave --wipe`, removal of a node that owns guests (B13), clock-offset health (B1), cluster audit (B10) | Three nodes; every identity test from the prototype; pending key limited to join; wrong and expired admissions; removal refused within one apply; removal with guests refused without `--forget-guests` |
 | 8c | Replicated identity: users and roles in the store, the API's read copy, credential epochs, degraded login without quorum or without `skep-cluster` (B9); `skep-api admin` through the cluster; the 0.1 migration of users and roles by `skep-setup upgrade` (B3). **Amended (amendment 4):** users only (roles are not replicated), built in two steps: **8c-1** users in the log, the read copy, credential epochs, degraded login, `skep-api admin` through the cluster and the import of a 0.1 host's users as a command (`skep-api admin import-users`); **8c-2** `skep-setup` and `skep_cluster`, and admit, withdraw and remove in the public API | Login on any node; password change revokes sessions on all; a cut-off node's login rules |
 | 8d | Guest inventory and owner (A7): the owner's API publishes its guests; cluster-wide names; the agent's root-only, expiring drain operation with the reason `join` (B7, moved here from 8f because the join needs it); join with guests, the atomic name check and user replacement (B3); the agent's read of a task by idempotency key; automatic reconciliation by the owner (B8); a new guest entry owned by a `removing` member refused (amendment 1) | langrishe joins with guests; names unique; guests keep running; a failed create leaves no entry |
-| 8e | Forwarding (B8): the node-to-node listener on port 8445 with the pinned node-to-node keys, signed envelope verified in the receiving API and recorded in the agent's audit, re-authorization, `node_unreachable`, `node_clock_skew`, the versioned forwarding protocol and `node_version_mismatch` (B5); one view in the interface. **Amended (amendment 8):** built as 8e-1 (the key, its pin, the listener, the envelope, reads and power actions of one guest and the two task routes) and 8e-2 (the other guest routes, `?node=` everywhere, creates on another node, `key rotate --api`); no interface change in 8e-1 | A VM on langrishe managed from smith's interface; replay refused; the user-facing listener requests no client certificate and serves no forwarding path |
+| 8e | Forwarding (B8): the node-to-node listener on port 8445 with the pinned node-to-node keys, signed envelope verified in the receiving API and recorded in the agent's audit, re-authorization, `node_unreachable`, `node_clock_skew`, the versioned forwarding protocol and `node_version_mismatch` (B5); one view in the interface. **Amended (amendment 8):** built as 8e-1 (the key, its pin, the listener, the envelope, reads and power actions of one guest and the two task routes) and 8e-2 (the other guest routes, `?node=` everywhere, creates on another node, `key rotate --api`); no interface change in 8e-1. **Amended (amendment 9):** 8e-2 is built as 8e-2a (everything that is one request and one answer) and 8e-2b (the serial console stream, `key rotate --api`, `leave --wipe` replacing the API node key) | A VM on langrishe managed from smith's interface; replay refused; the user-facing listener requests no client certificate and serves no forwarding path |
 | 8f | Drain (B7): the agent's refusal rule with both scopes, the upgrade drain (the root-only operation exists since 8d, here with the reason `upgrade` and the full refusal scopes), maintenance mode persisted in `agent.db`; `skep-setup upgrade` backs up the cluster store (root, `0600`) and drains | Upgrade a lab VM with a running task; kill setup mid-drain, drain expires; stops accepted in maintenance, refused in an upgrade drain |
 | 8g | Recovery (B4), the feature-level operation (B5), backup and restore (B6), and the partition suite with pf | Recovery of one survivor; old-epoch node refused; full restore; the prototype's partition cases with real cuts |
 
@@ -3299,3 +3319,123 @@ Forwarding of update, delete, snapshot, clone and console routes; `?node=`
 on any route but the two task routes; a create on another node;
 `skep-cluster key rotate --api`; B8's task lookup by ID alone that asks
 every member; the interface's view of forwarding.
+
+## Amendment 9 (2026-11-30, Proposed)
+
+Written with the build of step 8e-2a, from the fixed decisions D1 to D24
+of that run. **Status: Proposed, accepted by approving the merge of the
+step 8e-2a PR.** The facts it rests on are in
+[0013-evidence/8e2a-facts-20261130.md](0013-evidence/8e2a-facts-20261130.md).
+The passages it changes are marked "Amended (amendment 9)".
+
+### 1. Andy's seven decisions of 2026-11-30
+
+| # | Decision | Changes | Built in |
+|---|---|---|---|
+| 1 | Step 8e-2 is built as 8e-2a (everything that is one request and one answer) and 8e-2b (the serial console stream, `skep-cluster key rotate --api`, `leave --wipe` replacing the API node key) | B12 | 8e-2a, 8e-2b |
+| 2 | A create on another node is handed over whole: the receiver reserves the name and owns the guest, the origin writes nothing to the inventory | B8, "What the inventory is for" | 8e-2a |
+| 3 | The `node` query parameter is accepted on every route of scope node, and `GET /nodes/{id}/hardware` goes by the ID in its path | B8, "Tasks" | 8e-2a |
+| 4 | `skepctl` gets `--node`; its jail commands are a separate run | B12 | 8e-2a |
+| 5 | The API node key is replaced in one step, with no second pin and no abort | B1 (`key rotate --api`) | 8e-2b, not built |
+| 6 | `leave --wipe` also replaces the API node key | B1 | 8e-2b, not built |
+| 7 | A forwarded console follows the local console's one-minute rule on both nodes, with close code 4003 for a connection between the nodes that ended | B8, "Console streams" | 8e-2b, not built |
+
+Still as decided on 2026-11-26 (amendment 8): lists are not merged;
+login, users, roles, audit and cluster routes are never forwarded; the
+origin applies its own quorum gate and the receiver its own again; the
+web interface does not change.
+
+### 2. The routes
+
+Forwarded from this step, besides the six of step 8e-1:
+
+- **By the guest's owner** (scope `guest`): for a VM, `PUT` and `DELETE`,
+  the snapshots' list, create, get, delete and rollback, and the clone
+  (eight routes); for a jail the same eight and the console log (nine).
+  Routed exactly as step 8e-1's: after authentication, the origin check,
+  the permissions and the quorum gate on the origin.
+- **By the `node` parameter** (scope `node`): `GET /system`, `GET
+  /tasks`, `GET` and `POST /vms`, `GET` and `POST /containers`, `GET
+  /storage/pools`, `/storage/datasets` and `/storage/media`, `GET
+  /metrics`, `GET /storage/template-sources`, `GET` and `POST
+  /storage/templates`, `GET` and `DELETE /storage/templates/{id}`
+  (fifteen).
+- **By the ID in the path** (scope `node path`): `GET
+  /nodes/{id}/hardware`. A node ID, never a name, and no `node`
+  parameter. This node's ID is served here; a member's is forwarded
+  (`503 node_unreachable` when it is not usable); any other node ID
+  without a current peer list is `503 node_unreachable`; everything else
+  goes to the local handler (404, or 400 for a value that is no ID).
+
+Not forwarded: the VM serial console (8e-2b) and the routes of scope
+`local`. A `node` parameter on a guest's route, a local route or the
+hardware route is `400`. The rules of the parameter are amendment 8's
+(with its fix F1), unchanged.
+
+### 3. A create on another node
+
+The origin reads the body of `POST /vms?node=` and `POST
+/containers?node=` only to bound, hash and send it. The receiver runs its
+local create: it reserves the name and adds the guest through its own
+socket. **Amendment 6's rule is therefore unchanged:** a guest entry's
+owner comes from the caller's key (the socket's node, or the calling key's
+node when a member passes the write to the leader), never from a body.
+
+### 4. The receiver's check of the node parameter
+
+Next to the target check, after the signature has verified: a `node`
+parameter in the request's query has exactly one value, and that value is
+this node's ID or name; otherwise `wrong_target`, audited as
+`forward.refused`. Nothing else in the checks or in the envelope changed.
+
+### 5. Time limits
+
+A forward, repeats included, ends within 30 s for `GET` and `HEAD` (as
+before) and 50 s for every other method, below both listeners' 60 s write
+timeouts. A create's worst case (two inventory writes and two agent calls)
+is longer than that, as it is longer than the user listener's 60 s for a
+local create; the origin then answers `503 node_unreachable`, outcome
+`unknown`, and the receiver goes on and settles the inventory.
+
+### 6. B2 extended
+
+**Amended (amendment 9):** a compromised `skep-api` can now ask every
+other node to create, change and delete guests and snapshots and to build
+and delete templates, as any user who has the permission there, not only
+to read and to run power actions. The receiver authorizes with its own
+role table, so roles must stay the same on every node. A permission that
+depends on the body (`vm:delete` for an update that removes disks) is
+checked by the receiver alone.
+
+### 7. Mixed builds
+
+No entry type, socket or peer operation, message or envelope field is
+added. A receiver on a step 8e-1 build answers `no_route` for a route it
+does not forward, which reaches the user as `503 node_version_mismatch`
+until that node is upgraded.
+
+### 8. The agent
+
+A template submission now carries the origin node and the envelope, as
+the VM and jail submissions and the cancellations did: every "requested"
+audit entry of a forwarded request stores both, accepted or refused. No
+schema change, no new header; the agent verifies nothing.
+
+### 9. Known, and left as it is
+
+- While `skep-cluster` does not answer on a node, a read or a power action
+  there for another node's guest is the local `404`.
+- For a moment after a create through another node, a read of the new
+  guest through a third node can be `404`, until that node has applied
+  the entry (the step's lab results measure it).
+- A submission for a guest or template the agent does not have (a bare
+  `404`) writes no agent audit entry, forwarded or not.
+- `skepctl` gives up on a request after 30 s; a forwarded write may
+  answer up to 20 s later.
+
+### 10. Not built (step 8e-2b or later)
+
+Forwarding of the VM serial console; `skep-cluster key rotate --api`;
+`leave --wipe` replacing the API node key; `skepctl`'s jail commands; the
+web interface's view of forwarding; B8's task lookup by ID alone that asks
+every member.

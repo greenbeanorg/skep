@@ -992,7 +992,8 @@ only the routes this build forwards; every other path answers 404 with
 (served here: health, login, logout, session, password, users, roles,
 audit, cluster), `guest` (the path's ID names a guest; routed by its
 owner) or `node` (served here unless the request names another node with
-`?node=`). Forwarded in 8e-1: `GET` of one VM or jail, their power
+`?node=`). Step 8e-2a (below) forwards all but the VM serial console.
+Forwarded in 8e-1: `GET` of one VM or jail, their power
 actions, `GET /tasks/{id}` and `POST /tasks/{id}/cancel` (the last two
 only with `?node=`). A `node` parameter on any other route is `400`, and
 so is a `node` value that is empty or neither a lower-case UUID nor of
@@ -1042,6 +1043,58 @@ cancellation.
 host without a listen address; otherwise it says that the key is not
 registered yet and why, that the node listener is not open and why, or
 that the peer list is older than 15 s.
+
+## Step 8e-2a: every guest and node route (ADR 0013 amendment 9)
+
+Facts in
+[0013-evidence/8e2a-facts-20261130.md](../decisions/0013-evidence/8e2a-facts-20261130.md).
+Nothing between the nodes changed: the same listener, envelope and checks
+as step 8e-1's, with more routes.
+
+| Scope | Served by | Routes |
+|---|---|---|
+| `local` | this node, never forwarded | health; login, logout, session, password; users; roles; audit; cluster (17 routes) |
+| `guest` | the owner of the path's guest ID | one VM or jail: `GET`, `PUT`, `DELETE`, power actions, snapshots (list, create, get, delete, rollback), clone; a jail's console log (21 routes) |
+| `guest`, not forwarded | this node | the VM serial console (until 8e-2b) |
+| `node` | this node, or the one `?node=` names | system; tasks (list, one, cancel); the VM and jail lists and creates; pools, datasets, media; templates and their sources; metrics (17 routes) |
+| `node path` | the node whose ID is in the path | `/nodes/{id}/hardware` |
+
+`internal/api` declares the scope and the "forwardable" flag of every
+route in one table; a route that declares no scope is refused, and the
+node listener registers exactly the forwardable ones.
+
+**A create on another node** (`POST /vms?node=`, `POST
+/containers?node=`) is handed over whole. The origin bounds, hashes and
+sends the body without decoding it, reserves nothing and writes nothing
+to the inventory; the named node's handler is the local create, so its
+socket, and with it its node, is the owner of the reservation and the
+guest. The name is refused as taken when any node holds it.
+
+**The hardware route** takes a node ID, never a name, and no `node`
+parameter. A value that is not a node ID, or no member's while the peer
+list is current, goes to the local handler.
+
+**The receiver** refuses, after the signature, a `node` parameter that
+does not name it exactly once (`wrong_target`).
+
+**Bodies and limits.** The body of a `GET`, `HEAD` or `DELETE` is not
+sent (no handler reads it); another body is bounded at the same 64 KiB as
+a local one. A forward ends within 30 s (`GET`, `HEAD`) or 50 s.
+
+**The agent** stores the origin node and the envelope for every
+submission and cancellation, template submissions included, accepted or
+refused.
+
+**skepctl** has `--node` on `system`, `hardware`, `tasks list`, `tasks
+show`, `vm list` and `vm create`; on every other `vm` command it says on
+which node a VM's name is looked up, and the operation goes by the VM's
+ID, which the server routes.
+
+**Limits.** While `skep-cluster` does not answer on a node, a request
+there for another node's guest is the local `404`. Right after a create
+through another node, a third node may answer `404` for the new guest
+until it has applied the entry. Nothing looks a guest up by name across
+nodes; `skepctl cluster guests` lists them with their owners.
 
 ## Step 8d-1: the guest inventory
 
@@ -1269,7 +1322,7 @@ root (never in a shipped build).
   it until it returns, is removed, or the rotation is aborted (only while
   the rotating node still uses its old key). One rotation in the cluster
   at a time, and none while an admission is pending or a member joins.
-  `skep-api`'s node-to-node key (`--api`) arrives with 8e.
+  `skep-api`'s node-to-node key (`--api`) arrives with 8e-2b.
 - The cluster audit can be rewritten from the start by a compromised
   `skep-cluster` on its own node, and a cut-off tail cannot be detected;
   the other members' audits are the cross-check (no external anchor in

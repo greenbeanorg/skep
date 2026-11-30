@@ -25,16 +25,16 @@ loopback, and against the `skep_api` rc.d service from another host; see
 skepctl login --server HOST[:PORT] --username NAME [--password-stdin] [--trust-key PIN]
 skepctl logout [--server HOST[:PORT]]
 
-skepctl system [--json]
-skepctl hardware [--node ID] [--json]
-skepctl tasks list [--status S] [--limit N] [--cursor C] [--json]
-skepctl tasks show ID [--json]
+skepctl system [--node NODE] [--json]
+skepctl hardware [--node NODE] [--json]
+skepctl tasks list [--node NODE] [--status S] [--limit N] [--cursor C] [--json]
+skepctl tasks show ID [--node NODE] [--json]
 skepctl audit list [--limit N] [--cursor C] [--json]
 skepctl version
 
-skepctl vm list [--json]
+skepctl vm list [--node NODE] [--json]
 skepctl vm show VM [--json]
-skepctl vm create -f FILE [--wait] [--json]
+skepctl vm create -f FILE [--node NODE] [--wait] [--json]
 skepctl vm start VM [--wait] [--json]
 skepctl vm stop VM [--timeout SECONDS] [--wait] [--json]
 skepctl vm force-stop VM [--wait] [--json]
@@ -63,6 +63,13 @@ skepctl cluster remove NAME [--cluster-id ID] [--json]
   characters in values from the server become spaces and Unicode format
   characters (such as the bidirectional overrides) are removed; `--json`
   is not changed.
+- `NODE` is another node of the cluster, by its node ID or the member name
+  `skepctl cluster show` lists; the server asks that node. `vm list` lists
+  its VMs and `vm create` creates the VM on it. Every other `vm` command
+  (and `vm snapshot`) takes `--node NODE` too: the node on which the VM's
+  **name** is looked up. The operation itself goes by the VM's ID, which
+  the server routes to the node that has the VM, so with an ID `--node` is
+  not needed. Without `--node` everything is about the node you talk to.
 - What a user may read is decided by the server: a `viewer` gets `403` from
   `audit list`, for example.
 - `VM` is a VM's ID or its name. A write prints the task it started;
