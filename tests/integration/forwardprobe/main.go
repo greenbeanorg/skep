@@ -8,7 +8,7 @@
 //
 //	sudo -u skep ./forwardprobe -target 10.79.20.83:8445 -target-pin sha256:... \
 //	    -target-id ID -origin-id ID -other-id ID -cluster-id ID -user admin \
-//	    -guest /api/v1/containers/ID [-only valid | -only '|case|case|' | -only 8e2a]
+//	    -guest /api/v1/containers/ID [-only valid | -only '|case|case|' | -only 8e2a | -only 8e2afix]
 package main
 
 import (
@@ -169,12 +169,17 @@ func run(target, pin, targetID, originID, otherID, clusterID, user, guest, keyDi
 		c{"8e2a: GET /api/v1/users", "no_route", get("GET", "/api/v1/users")},
 		c{"8e2a: DELETE of a made-up jail", "404, no refusal", get("DELETE", "/api/v1/containers/"+madeUp)},
 	)
+	// Step 8e-2a fix run (lab case X2).
+	cases = append(cases,
+		c{"8e2afix: GET /containers?node= the target twice", "wrong_target", get("GET", "/api/v1/containers?node="+targetID+"&node="+targetID)},
+		c{"8e2afix: GET /containers?node=%zz", "bad_envelope", get("GET", "/api/v1/containers?node=%zz")},
+	)
 	tag := make([]byte, 3)
 	_, _ = rand.Read(tag)
 	fmt.Println("| Case | Expected | Status | Skep-Forward-Refusal | X-Request-ID | Line |")
 	fmt.Println("|---|---|---|---|---|---|")
 	for i, x := range cases {
-		if only != "" && x.name != only && !(only == "8e2a" && strings.HasPrefix(x.name, "8e2a: ")) && !strings.Contains(only, "|"+x.name+"|") {
+		if only != "" && x.name != only && !(only == "8e2a" && strings.HasPrefix(x.name, "8e2a: ")) && !(only == "8e2afix" && strings.HasPrefix(x.name, "8e2afix: ")) && !strings.Contains(only, "|"+x.name+"|") {
 			continue
 		}
 		p.rid = fmt.Sprintf("probe-%x-%d", tag, i)

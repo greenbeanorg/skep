@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 
@@ -50,6 +51,7 @@ func listUsable(a peerapi.PeersAnswer, fresh bool) bool {
 // routeElsewhere decides where a request is served (D29–D31, and step
 // 8e-2a's D2 to D4). It returns
 // true when it has answered: forwarded, or refused (an undeclared scope,
+// a query string that cannot be parsed, a node parameter given twice,
 // a node parameter where none is taken, an unknown or unusable node).
 // False means the local handler serves the request.
 func (h *handler) routeElsewhere(rt route, w http.ResponseWriter, r *http.Request) bool {
@@ -57,8 +59,19 @@ func (h *handler) routeElsewhere(rt route, w http.ResponseWriter, r *http.Reques
 		httpkit.WriteError(w, r, http.StatusForbidden, auth.CodeForbidden, "this route does not declare where it is served; it is refused")
 		return true
 	}
-	_, named := r.URL.Query()[NodeParam]
-	ref := r.URL.Query().Get(NodeParam)
+	// The query is parsed once, strictly: URL.Query drops a pair it cannot
+	// parse, and a node named in such a pair would be served here.
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		httpkit.WriteError(w, r, http.StatusBadRequest, httpkit.CodeInvalidRequest, "the query string cannot be parsed")
+		return true
+	}
+	names, named := query[NodeParam]
+	if len(names) > 1 {
+		httpkit.WriteError(w, r, http.StatusBadRequest, httpkit.CodeInvalidRequest, "the node parameter is given more than once")
+		return true
+	}
+	ref := query.Get(NodeParam)
 	if named && !clusterstate.ValidNodeID(ref) && !clusterstate.ValidName(ref) {
 		httpkit.WriteError(w, r, http.StatusBadRequest, httpkit.CodeInvalidRequest, "the node parameter is neither a node ID nor a node name")
 		return true

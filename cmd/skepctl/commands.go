@@ -60,12 +60,30 @@ func output(e env, asJSON bool, v any, text func(io.Writer) error) error {
 	// Every line is cleaned once more as a whole: some values (states,
 	// IDs, task types) are printed as the API sent them, and with --node
 	// the API passes on another node's answer (step 8e-2a, D16).
-	var b strings.Builder
-	if err := text(&b); err != nil {
-		return err
+	// Line by line, so that a printer's lines on stderr stay in order.
+	c := &cleanWriter{w: e.stdout}
+	err := text(c)
+	if _, werr := io.WriteString(c.w, clean(c.rest)); err == nil {
+		err = werr
 	}
-	_, err := io.WriteString(e.stdout, cleanLines(b.String()))
 	return err
+}
+
+// cleanWriter cleans every full line and passes it on; rest is the line
+// that has not ended.
+type cleanWriter struct {
+	w    io.Writer
+	rest string
+}
+
+func (c *cleanWriter) Write(p []byte) (int, error) {
+	s := c.rest + string(p)
+	end := strings.LastIndexByte(s, '\n') + 1
+	c.rest = s[end:]
+	if _, err := io.WriteString(c.w, cleanLines(s[:end])); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }
 
 // cleanLines is clean for text of more than one line.

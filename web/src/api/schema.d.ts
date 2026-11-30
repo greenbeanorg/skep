@@ -279,7 +279,10 @@ export interface paths {
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
-                 *     invalid_request`.
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
                  */
                 node?: components["parameters"]["Node"];
             };
@@ -2997,7 +3000,10 @@ export interface components {
          *     create is handed over whole: the named node reserves the name and
          *     owns the guest. A route that names a guest takes none (the guest's
          *     owner serves it), nor does one that is never forwarded: `400
-         *     invalid_request`.
+         *     invalid_request`. It is given at most once: given twice, it is
+         *     `400 invalid_request` on every route, and so is a query string
+         *     that cannot be parsed (such as `%zz`, or a `;` between
+         *     parameters), whatever parameter it is in.
          */
         Node: string;
         /**
@@ -3239,7 +3245,10 @@ export interface operations {
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
-                 *     invalid_request`.
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
                  */
                 node?: components["parameters"]["Node"];
             };
@@ -3330,7 +3339,10 @@ export interface operations {
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
-                 *     invalid_request`.
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
                  */
                 node?: components["parameters"]["Node"];
                 /** @description Only return tasks in this status. */
@@ -3387,7 +3399,10 @@ export interface operations {
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
-                 *     invalid_request`.
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
                  */
                 node?: components["parameters"]["Node"];
             };
@@ -3440,7 +3455,10 @@ export interface operations {
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
-                 *     invalid_request`.
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
                  */
                 node?: components["parameters"]["Node"];
             };
@@ -3695,7 +3713,10 @@ export interface operations {
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
-                 *     invalid_request`.
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
                  */
                 node?: components["parameters"]["Node"];
                 /** @description Only return VMs in this observed state. */
@@ -3747,7 +3768,10 @@ export interface operations {
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
-                 *     invalid_request`.
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
                  */
                 node?: components["parameters"]["Node"];
             };
@@ -4215,7 +4239,10 @@ export interface operations {
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
-                 *     invalid_request`.
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
                  */
                 node?: components["parameters"]["Node"];
             };
@@ -4263,7 +4290,10 @@ export interface operations {
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
-                 *     invalid_request`.
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
                  */
                 node?: components["parameters"]["Node"];
                 /** @description Only list this allow-listed pool. */
@@ -4317,7 +4347,10 @@ export interface operations {
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
-                 *     invalid_request`.
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
                  */
                 node?: components["parameters"]["Node"];
             };
@@ -4365,7 +4398,10 @@ export interface operations {
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
-                 *     invalid_request`.
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
                  */
                 node?: components["parameters"]["Node"];
                 limit?: number;
@@ -4415,7 +4451,10 @@ export interface operations {
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
-                 *     invalid_request`.
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
                  */
                 node?: components["parameters"]["Node"];
             };
@@ -4469,7 +4508,10 @@ export interface operations {
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
-                 *     invalid_request`.
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
                  */
                 node?: components["parameters"]["Node"];
             };
@@ -4519,7 +4561,10 @@ export interface operations {
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
-                 *     invalid_request`.
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
                  */
                 node?: components["parameters"]["Node"];
             };
@@ -4569,7 +4614,10 @@ export interface operations {
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
-                 *     invalid_request`.
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
                  */
                 node?: components["parameters"]["Node"];
                 limit?: number;
@@ -4619,7 +4667,10 @@ export interface operations {
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
-                 *     invalid_request`.
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
                  */
                 node?: components["parameters"]["Node"];
             };
@@ -5233,7 +5284,10 @@ export interface operations {
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
-                 *     invalid_request`.
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
                  */
                 node?: components["parameters"]["Node"];
             };
@@ -5281,7 +5335,10 @@ export interface operations {
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
-                 *     invalid_request`.
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
                  */
                 node?: components["parameters"]["Node"];
             };

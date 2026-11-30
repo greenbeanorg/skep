@@ -3370,7 +3370,13 @@ Forwarded from this step, besides the six of step 8e-1:
 Not forwarded: the VM serial console (8e-2b) and the routes of scope
 `local`. A `node` parameter on a guest's route, a local route or the
 hardware route is `400`. The rules of the parameter are amendment 8's
-(with its fix F1), unchanged.
+(with its fix F1), with one rule before them (review fix F1 of this step):
+the origin parses the raw query once and strictly. **A query string that
+cannot be parsed, or a `node` parameter given more than once, is `400
+invalid_request` on every route**, local ones included, before any other
+rule about the node and before anything is sent; nothing of it is echoed.
+Go's `URL.Query` drops a pair it cannot parse, so a request that named a
+node in one (`?node=%zz`, `?limit=1;node=star`) was served here.
 
 ### 3. A create on another node
 
@@ -3386,7 +3392,9 @@ node when a member passes the write to the leader), never from a body.
 Next to the target check, after the signature has verified: a `node`
 parameter in the request's query has exactly one value, and that value is
 this node's ID or name; otherwise `wrong_target`, audited as
-`forward.refused`. Nothing else in the checks or in the envelope changed.
+`forward.refused`. The query is parsed there as strictly as at the origin
+(review fix F2): one that cannot be parsed is `bad_envelope`, audited the
+same way. Nothing else in the checks or in the envelope changed.
 
 ### 5. Time limits
 

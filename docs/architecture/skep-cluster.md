@@ -977,7 +977,11 @@ with its state, API pin, whether it is a Raft server, and its clock
 offset) and keeps the last answer. A peer is **usable** when it is in
 state `member`, has an API pin, is a Raft server and is not this node.
 An answer older than 15 s, a failed read or none means no usable peer:
-nothing is forwarded and the node listener accepts nobody.
+nothing is forwarded and the node listener accepts nobody. After a failed
+read, and while the last answer is not current (joining, removed, stalled
+or behind the log), the next read asks with wait 0 after a pause of one
+second: that an answer becomes current changes no membership index, so a
+long poll would not see it (8e-2a review fix F4).
 
 **The node listener** binds the cluster's listen address, port 8445,
 once the key exists, and moves or closes with that address. TLS 1.3 and
@@ -995,8 +999,10 @@ owner) or `node` (served here unless the request names another node with
 `?node=`). Step 8e-2a (below) forwards all but the VM serial console.
 Forwarded in 8e-1: `GET` of one VM or jail, their power
 actions, `GET /tasks/{id}` and `POST /tasks/{id}/cancel` (the last two
-only with `?node=`). A `node` parameter on any other route is `400`, and
-so is a `node` value that is empty or neither a lower-case UUID nor of
+only with `?node=`). A query string that cannot be parsed and a `node`
+parameter given more than once are `400` on every route, decided before
+any other rule here (8e-2a review fix F1). A `node` parameter on any other
+route is `400`, and so is a `node` value that is empty or neither a lower-case UUID nor of
 the node-name shape (`invalid_request`, decided first, the value never
 echoed). A `node` value equal to this node's ID, as the local agent's
 system document reports it (read when first needed, kept once known), is
@@ -1075,7 +1081,8 @@ parameter. A value that is not a node ID, or no member's while the peer
 list is current, goes to the local handler.
 
 **The receiver** refuses, after the signature, a `node` parameter that
-does not name it exactly once (`wrong_target`).
+does not name it exactly once (`wrong_target`), and a query that cannot
+be parsed (`bad_envelope`).
 
 **Bodies and limits.** The body of a `GET`, `HEAD` or `DELETE` is not
 sent (no handler reads it); another body is bounded at the same 64 KiB as

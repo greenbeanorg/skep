@@ -45,9 +45,15 @@ func main() {
 	case errors.Is(err, flag.ErrHelp):
 		os.Exit(2)
 	default:
-		fmt.Fprintln(os.Stderr, "skepctl:", err)
+		printError(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// printError prints the error of a command. Its text can be the server's,
+// or another node's that the server passed on, so every line is cleaned.
+func printError(w io.Writer, err error) {
+	fmt.Fprintln(w, "skepctl:", cleanLines(err.Error()))
 }
 
 // env is what the program takes from its surroundings. Tests replace it.

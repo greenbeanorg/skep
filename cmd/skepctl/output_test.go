@@ -1,0 +1,233 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/greenbeanorg/skep/pkg/client"
+	"github.com/greenbeanorg/skep/pkg/models"
+)
+
+// Step 8e-2a fix V1: for values without control and format characters,
+// output prints the bytes of every command's printer unchanged, the
+// table's alignment included. TestActionTexts has the printers that are
+// not functions of their own; together they are every call of output.
+func TestOutputKeepsPlainText(t *testing.T) {
+	at := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	pct, pid := 7, 4242
+	id := "0b0b6f4e-5d0c-4a52-9a43-0d2f8a1f3c11"
+	capab := models.Capability{Status: "unavailable", Reason: "vmm is not loaded – kldload vmm"}
+	task := models.Task{ID: id, NodeID: "n-1", Type: "container.snapshot.rollback", Status: models.TaskFailed, ResourceType: "vm", ResourceID: id,
+		Actor: models.TaskActor{Name: "Žofie Ångström"}, RequestID: "req-1", CreatedAt: at, StartedAt: &at, FinishedAt: &at, CancelRequestedAt: &at,
+		Error: &models.TaskError{Code: "internal", Message: "zfs: größer als erlaubt 容量", Details: map[string]any{"a": 1, "long_key": "v  w"}}}
+	short := models.Task{ID: "x", Type: "vm.start", Status: models.TaskRunning, CreatedAt: at}
+	sys := models.System{NodeID: id, Hostname: "smith.greenbean.org", Platform: "freebsd", ProductionHost: true, StartedAt: at, UptimeSeconds: 99,
+		API: &models.APIInfo{TLS: models.TLSInfo{Source: "self_signed", NotAfter: at, PublicKeySHA256: "sha256:ab"}}}
+	sys.Capabilities.Bhyve, sys.Capabilities.ZFS = capab, models.Capability{Status: "available"}
+	hw := models.Hardware{NodeID: id, Platform: "freebsd", Warnings: []string{"no SMBIOS", "two  spaces, trailing "}, CollectedAt: at}
+	hw.Hypervisors.Bhyve.Capability = capab
+	hw.Hypervisors.QEMU.Binaries = []models.QEMUBinary{{Name: "qemu-img", Path: "/usr/local/bin/qemu-img", Version: "9.1"}, {Name: "q", Path: "/q", Error: "exit 1"}}
+	hw.Storage.ZFS.PoolsError = "partly"
+	hw.Storage.ZFS.Pools = []models.ZFSPool{{Name: "zroot", Health: "ONLINE", SizeBytes: 1 << 40, CapacityPercent: &pct}, {Name: "p", Health: "DEGRADED"}}
+	vm := models.VM{ID: id, Name: "web-größe", Engine: "bhyve", Firmware: "uefi", CPUCount: 2, MemoryBytes: 1 << 30, DesiredState: "running", Drift: true,
+		Observed: models.VMObserved{State: "stopped", Detail: "exit 1", PID: &pid}, CreatedAt: at,
+		Disks: []models.VMDisk{{Slot: 0, Bus: "virtio-blk", SizeBytes: 8 << 30, Thin: true, Dataset: "p/skep/vm/x/disk0"}, {Slot: 1, Bus: models.BusAHCICD, Media: "a.iso"}},
+		NICs:  []models.VMNIC{{Slot: 0, Model: "virtio-net", MACAddress: "58:9c:fc:00:00:01", Bridge: "bridge0"}}}
+	snaps := models.SnapshotList{Items: []models.Snapshot{{ID: id, Name: "s1", Consistency: "consistent", Provisioned: true, CreatedAt: at,
+		Observed: &models.SnapshotObserved{Exists: true, UsedBytes: 4096}}, {ID: "y", Name: "before-upgrade", Consistency: "crash_consistent", CreatedAt: at}}}
+	audit := models.AuditList{Items: []models.AuditEntry{{ID: 1, OccurredAt: at, ActorName: "admin", Action: "auth.login", Outcome: "success", SourceIP: "192.0.2.1",
+		Details: map[string]any{"b": "x y", "a": true}}, {ID: 1234567, OccurredAt: at, Action: "x", Outcome: "failure"}}}
+	guests := models.ClusterGuestList{ClusterID: id, GuestsIndex: 7, Items: []models.ClusterGuest{
+		{ID: id, Name: "web1", Kind: "container", State: "present", Flagged: true, Owner: models.ClusterGuestOwner{NodeName: "star"}, Time: at}, {Name: "db", Kind: "vm"}}}
+	cluster := models.Cluster{ClusterID: id, NodeID: id, NodeName: "smith", LeaderKnown: true, StateMachineStoppedAt: 4, Health: models.Health{Status: "ok"},
+		Members:  []models.ClusterMember{{ID: id, Name: "smith", State: "member", Voter: true, Pin: "sha256:a", APIPin: "sha256:b", NextPin: "sha256:c"}, {Name: "star"}},
+		Pendings: []models.ClusterPending{{Name: "wu", ExpiresAt: at}}, Removals: []string{"r"}, Rotations: []string{"q"}, UnappliedRemoval: []string{"a", "b"},
+		Clocks:  []models.ClusterClock{{Name: "star", Known: true, OffsetMillis: -4781, UncertaintyMillis: 3}, {Name: "x", Note: "no answer"}},
+		Joining: &models.ClusterJoining{ClusterID: id, Phase: "accepted", Message: "m"}}
+	removed := models.Cluster{NodeName: "star", Removed: &models.ClusterRemovedAs{ClusterID: id, How: "seen", At: "2026-11-30"}}
+	for name, text := range map[string]func(io.Writer) error{
+		"system":            func(w io.Writer) error { return printSystem(w, sys) },
+		"hardware":          func(w io.Writer) error { return printHardware(w, hw) },
+		"hardware, empty":   func(w io.Writer) error { return printHardware(w, models.Hardware{}) },
+		"tasks list":        func(w io.Writer) error { return printTasks(w, models.TaskList{Items: []models.Task{task, short}}) },
+		"tasks list, empty": func(w io.Writer) error { return printTasks(w, models.TaskList{}) },
+		"tasks show": func(w io.Writer) error {
+			return printTask(w, models.TaskDetail{Task: task, Events: []models.TaskEvent{{CreatedAt: at, Kind: "log", Level: "info", Message: "größer"}}})
+		},
+		"audit list":        func(w io.Writer) error { return printAudit(w, audit) },
+		"audit list, empty": func(w io.Writer) error { return printAudit(w, models.AuditList{}) },
+		"vm list": func(w io.Writer) error {
+			return printVMs(w, models.VMList{Items: []models.VM{vm, {Name: "b", ID: id}}})
+		},
+		"vm list, empty":          func(w io.Writer) error { return printVMs(w, models.VMList{}) },
+		"vm show":                 func(w io.Writer) error { return printVM(w, vm) },
+		"vm snapshot list":        func(w io.Writer) error { return printSnapshots(w, snaps) },
+		"cluster show":            func(w io.Writer) error { printCluster(w, cluster); return nil },
+		"cluster show, removed":   func(w io.Writer) error { printCluster(w, removed); return nil },
+		"cluster guests":          func(w io.Writer) error { printGuests(w, guests); return nil },
+		"a last line without end": func(w io.Writer) error { _, err := io.WriteString(w, "a\n  b  "); return err },
+		"nothing":                 func(io.Writer) error { return nil },
+		"byte by byte": func(w io.Writer) error {
+			for _, b := range []byte("größe  容量\n\nx") {
+				if _, err := w.Write([]byte{b}); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	} {
+		var plain, out bytes.Buffer
+		if err := text(&plain); err != nil {
+			t.Fatal(err)
+		}
+		if err := output(env{stdout: &out}, false, nil, text); err != nil || !bytes.Equal(plain.Bytes(), out.Bytes()) {
+			t.Errorf("%s: %v\nprinter:\n%s\noutput:\n%s", name, err, plain.String(), out.String())
+		}
+		if name != "nothing" && plain.Len() == 0 {
+			t.Errorf("%s printed nothing", name)
+		}
+	}
+	// What a printer leaves uncleaned is cleaned as a whole; a printer's
+	// error is returned after what it printed.
+	var out bytes.Buffer
+	boom := errors.New("boom")
+	err := output(env{stdout: &out}, false, nil, func(w io.Writer) error {
+		_, _ = io.WriteString(w, "a\x1b[2Jb‮c\nd\x07")
+		return boom
+	})
+	if !errors.Is(err, boom) || out.String() != "a [2Jbc\nd " {
+		t.Errorf("%v %q", err, out.String())
+	}
+	// Every call of output in the program is covered here or below.
+	calls := 0
+	files, _ := filepath.Glob("*.go")
+	for _, f := range files {
+		if b, err := os.ReadFile(f); err == nil && !strings.HasSuffix(f, "_test.go") {
+			calls += len(regexp.MustCompile(`output\(e, `).FindAll(b, -1))
+		}
+	}
+	if calls != 18 {
+		t.Errorf("output is called %d times: add the new printer to these tests", calls)
+	}
+}
+
+// The printers of the commands that change something, the exact text, and
+// the order of a list and its next-page hint on one terminal.
+func TestActionTexts(t *testing.T) {
+	s := newStack(t)
+	const id = "0f0f6f4e-5d0c-4a52-9a43-0d2f8a1f3c22"
+	vm := models.VM{ID: id, Name: "größe"}
+	task := models.Task{ID: "task-9", Type: "vm.x", Status: models.TaskPending}
+	snap := models.Snapshot{ID: fakeSnapID, Name: "s1", Consistency: "crash_consistent"}
+	at := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	s.other = func(w http.ResponseWriter, r *http.Request) bool {
+		path := strings.TrimPrefix(r.URL.Path, client.Prefix)
+		var v any
+		code := 202
+		switch r.Method + " " + path {
+		case "GET /vms":
+			code, v = 200, models.VMList{Items: []models.VM{vm}}
+		case "POST /vms":
+			v = models.VMCreated{VM: vm, Task: task}
+		case "GET /vms/" + id + "/snapshots":
+			code, v = 200, models.SnapshotList{Items: []models.Snapshot{snap}}
+		case "POST /vms/" + id + "/snapshots":
+			v = models.SnapshotCreated{Snapshot: snap, Task: task}
+		case "POST /vms/" + id + "/clone":
+			v = models.VMCreated{VM: models.VM{ID: fakeCloneID, Name: "c2"}, Task: task}
+		case "POST /vms/" + id + "/actions", "DELETE /vms/" + id, "POST /vms/" + id + "/snapshots/" + fakeSnapID + "/rollback", "DELETE /vms/" + id + "/snapshots/" + fakeSnapID:
+			v = task
+		case "POST /cluster/admissions":
+			code, v = 200, models.ClusterAdmission{Admission: "skep-adm1.x", NodeID: id, Name: "wu", Address: "192.0.2.9:8444", Pin: "sha256:a", ExpiresAt: at}
+		case "DELETE /cluster/admissions/wu":
+			code, v = 200, models.ClusterWithdrawal{NodeID: id, Name: "wu"}
+		case "POST /cluster/members/wu/remove":
+			code, v = 200, models.ClusterRemoval{NodeID: id, Name: "wu", ClusterID: "c-1", OpID: "op-1", HandedOver: true}
+		case "GET /tasks":
+			code, v = 200, models.TaskList{Items: []models.Task{{ID: "t1", Type: "vm.x", Status: "running", CreatedAt: at}}, NextCursor: "cur-9"}
+		case "GET /audit":
+			code, v = 200, models.AuditList{Items: []models.AuditEntry{{ID: 1, OccurredAt: at, Action: "a"}}, NextCursor: "cur-9"}
+		default:
+			return false
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(v)
+		return true
+	}
+	stateDir := filepath.Join(t.TempDir(), "skepctl")
+	login(t, s, stateDir, "andy")
+	for _, c := range []struct {
+		args []string
+		in   string
+		want string
+	}{
+		{[]string{"vm", "create", "-f", "-"}, `{"name":"x","cpu_count":1,"memory":"1G","disks":[]}`, "VM größe (" + id + ") created; task task-9 is pending\n"},
+		{[]string{"vm", "start", "größe"}, "", "vm.x größe: task task-9 is pending\n"},
+		{[]string{"vm", "delete", "größe"}, "", "vm.x größe: task task-9 is pending\n"},
+		{[]string{"vm", "snapshot", "create", "größe", "s1"}, "", "snapshot s1 (" + fakeSnapID + ") of größe, crash-consistent (taken while running); task task-9 is pending\n"},
+		{[]string{"vm", "snapshot", "rollback", "größe", "s1"}, "", "vm.x s1 of größe: task task-9 is pending\n"},
+		{[]string{"vm", "snapshot", "delete", "größe", "s1"}, "", "vm.x s1 of größe: task task-9 is pending\n"},
+		{[]string{"vm", "clone", "größe", "c2", "--snapshot", "s1"}, "", "VM c2 (" + fakeCloneID + ") cloned from größe; task task-9 is pending\n" + cloneNote + "\n"},
+		{[]string{"cluster", "admit", "line"}, "", "Admitted wu\n  Node ID:  " + id + "\n  Address:  192.0.2.9:8444\n  Key pin:  sha256:a\n  Until:    2026-11-30T12:00:00Z\n" +
+			"Compare this pin with the one the host shows on its own console (skep-cluster status there) before you join.\n" +
+			"If they differ, withdraw the admission: skepctl cluster withdraw wu\nThe admission, to paste on that host:\n  skep-adm1.x\n" +
+			"Then, as root on that host:\n  skep-cluster join skep-adm1.x\n"},
+		{[]string{"cluster", "withdraw", "wu"}, "", "Withdrew the admission of wu (" + id + ").\n"},
+		{[]string{"cluster", "remove", "wu", "--cluster-id", "c-1"}, "", "Removing wu (" + id + ") from cluster c-1; the leader finishes the removal by itself (operation op-1).\n" +
+			"It was the leader: it handed the leadership over first.\n"},
+	} {
+		out, _, err := skepctl(stateDir, nil, c.in, c.args...)
+		if err != nil || out != c.want {
+			t.Errorf("%v: %v\n%s\nwant:\n%s", c.args, err, out, c.want)
+		}
+	}
+	for _, args := range [][]string{{"tasks", "list"}, {"audit", "list"}} {
+		var both bytes.Buffer
+		if err := run(t.Context(), args, (&terminal{}).env(stateDir, "", &both, &both)); err != nil {
+			t.Fatal(err)
+		}
+		if !regexp.MustCompile(`\AID .*\n(t1|1) .*\nMore entries: skepctl .* --cursor cur-9\n\z`).MatchString(both.String()) {
+			t.Errorf("%v: the table and its hint:\n%s", args, both.String())
+		}
+	}
+}
+
+// Step 8e-2a fix F3: an API error's text is cleaned, line by line, before
+// it is printed.
+func TestPrintErrorCleans(t *testing.T) {
+	s := newStack(t)
+	stateDir := filepath.Join(t.TempDir(), "skepctl")
+	login(t, s, stateDir, "andy")
+	s.other = func(w http.ResponseWriter, _ *http.Request) bool {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(models.ErrorResponse{Error: models.ErrorBody{Code: "node_unreachable\x1b[1m",
+			Message: "node star\x1b[2J said\x07 ‮gpj.exe\nsecond\rline", RequestID: "r\x1b]0;t\x07"}})
+		return true
+	}
+	_, _, err := skepctl(stateDir, nil, "", "system", "--node", "star")
+	if err == nil || !strings.Contains(err.Error(), "\x1b") || !strings.Contains(err.Error(), "‮") {
+		t.Fatalf("the test's error holds no control characters: %v", err)
+	}
+	var b bytes.Buffer
+	printError(&b, err)
+	got := b.String()
+	if strings.ContainsAny(got, "\x1b\x07\r‮") || !strings.HasPrefix(got, "skepctl: ") || !strings.Contains(got, "node star [2J said  gpj.exe\nsecond line") || !strings.HasSuffix(got, "\n") {
+		t.Errorf("%q", got)
+	}
+	b.Reset()
+	printError(&b, errors.New("plain: größer\n  key: value"))
+	if b.String() != "skepctl: plain: größer\n  key: value\n" {
+		t.Errorf("%q", b.String())
+	}
+}

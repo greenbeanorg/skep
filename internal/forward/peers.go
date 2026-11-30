@@ -16,7 +16,8 @@ const (
 	PeersMaxAge = 15 * time.Second
 	// peersWait is peers-read's wait.
 	peersWait = 5 * time.Second
-	// peersPause is the pause after a failed read.
+	// peersPause is the pause after a failed read or an answer that is not
+	// current.
 	peersPause = time.Second
 )
 
@@ -52,10 +53,11 @@ func NewPeers(src PeersSource, log *slog.Logger, now func() time.Time) *Peers {
 	return &Peers{src: src, log: log, now: now, changed: make(chan struct{})}
 }
 
-// Run long-polls peers-read until ctx ends.
+// Run long-polls peers-read until ctx ends, with a pause after an error or
+// an answer that is not current.
 func (p *Peers) Run(ctx context.Context) {
 	for ctx.Err() == nil {
-		if err := p.Sync(ctx); err != nil {
+		if err := p.Sync(ctx); err != nil || !p.current() {
 			select {
 			case <-ctx.Done():
 			case <-time.After(peersPause):
@@ -65,11 +67,14 @@ func (p *Peers) Run(ctx context.Context) {
 }
 
 // Sync reads the peers once, waiting up to 5 s for a change of the
-// membership index (no wait before the first answer or after an error).
+// membership index. It does not wait before the first answer, after an
+// error, or after an answer that was not current (joining, removed,
+// stalled or behind): that the answer becomes current does not change the
+// index.
 func (p *Peers) Sync(ctx context.Context) error {
 	p.mu.Lock()
 	after, wait := p.ans.MembershipIndex, peersWait
-	if p.last.IsZero() || p.err != nil {
+	if p.last.IsZero() || p.err != nil || !p.ans.Current {
 		wait = 0
 	}
 	p.mu.Unlock()
@@ -90,6 +95,13 @@ func (p *Peers) Sync(ctx context.Context) error {
 	close(p.changed)
 	p.changed = make(chan struct{})
 	return nil
+}
+
+// current reports whether the last answer was current.
+func (p *Peers) current() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ans.Current
 }
 
 // Changed returns a channel closed at the next answer.

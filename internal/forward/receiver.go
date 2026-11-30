@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/greenbeanorg/skep/internal/agentproto"
@@ -162,8 +163,13 @@ func (rv *Receiver) Check(r *http.Request) (*Accepted, *Refusal) {
 	if p.Target != a.NodeID {
 		return verified(CodeWrongTarget, "the envelope names another node than this one")
 	}
-	// Step 8e-2a, D9: a node parameter names this node, once.
-	if names, ok := r.URL.Query()["node"]; ok && (len(names) != 1 || names[0] == "" || (names[0] != a.NodeID && names[0] != a.NodeName)) {
+	// Step 8e-2a, D9: the query parses (as strictly as at the origin), and
+	// a node parameter names this node, once.
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return verified(CodeBadEnvelope, "the request's query string cannot be parsed")
+	}
+	if names, ok := query["node"]; ok && (len(names) != 1 || names[0] == "" || (names[0] != a.NodeID && names[0] != a.NodeName)) {
 		return verified(CodeWrongTarget, "the request's node parameter names another node than this one, or more than one")
 	}
 	// (e) The method, the path with its query, the body and the

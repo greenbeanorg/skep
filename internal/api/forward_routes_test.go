@@ -13,6 +13,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
 	"github.com/greenbeanorg/skep/internal/cluster/peerapi"
 	"github.com/greenbeanorg/skep/internal/forward"
+	"github.com/greenbeanorg/skep/internal/httpkit"
 	"github.com/greenbeanorg/skep/internal/ids"
 	"github.com/greenbeanorg/skep/pkg/models"
 )
@@ -342,6 +343,63 @@ func TestNoNodeParameterElsewhere(t *testing.T) {
 	}
 	if r.f.count() != 0 || r.agent.calls != 0 {
 		t.Fatal("forwarded or asked")
+	}
+}
+
+// Step 8e-2a fix F1: a query string that cannot be parsed, or a node
+// parameter given more than once, is 400 on every kind of route, before any
+// other node rule; nothing is echoed, sent or asked.
+func TestQueryRefused(t *testing.T) {
+	e := shared(t)
+	r := newFwRig(t, e)
+	r.f.owners[fwGuest] = peerapi.GuestOwnerAnswer{Found: true, Kind: "container", Owner: fwStar, OwnerName: "star"}
+	const bad, twice = "the query string cannot be parsed", "the node parameter is given more than once"
+	for q, msg := range map[string]string{
+		"node=%zz":                  bad,
+		"x=%zz":                     bad,
+		"limit=1;node=star":         bad,
+		"node=star;node=smith":      bad,
+		"node=smith&x=%zz":          bad,
+		"node=star&node=star&x=%zz": bad,
+		"%zz=1&node=nobody":         bad,
+		"node=star&node=smith":      twice,
+		"node=smith&node=star":      twice,
+		"node=star&node=star":       twice,
+		"node=&node=star":           twice,
+		"node&node":                 twice,
+		"%6eode=star&node=smith":    twice,
+		"node=bad_name&node=-x":     twice,
+	} {
+		for _, rq := range []request{
+			{method: http.MethodGet, path: "/containers", role: auth.RoleViewer},
+			{method: http.MethodPost, path: "/containers", role: auth.RoleAdmin, body: `{}`},
+			{method: http.MethodGet, path: "/tasks/" + fwTask, role: auth.RoleViewer},
+			{method: http.MethodGet, path: "/containers/" + fwGuest, role: auth.RoleViewer},
+			{method: http.MethodDelete, path: "/containers/" + fwGuest, role: auth.RoleAdmin},
+			{method: http.MethodGet, path: "/nodes/" + fwStar + "/hardware", role: auth.RoleViewer},
+			{method: http.MethodGet, path: "/users", role: auth.RoleAdmin},
+			{method: http.MethodGet, path: "/health", role: auth.RoleViewer},
+			{method: http.MethodPost, path: "/auth/login", body: `{}`},
+		} {
+			rq.path = Prefix + rq.path + "?" + q
+			rec := e.serve(r.h, rq)
+			b := rec.Body.String()
+			if rec.Code != 400 || !strings.Contains(b, `"`+httpkit.CodeInvalidRequest+`"`) || !strings.Contains(b, msg) ||
+				strings.Contains(b, "zz") || strings.Contains(b, "star") || strings.Contains(b, "nobody") || strings.Contains(b, "bad_name") {
+				t.Errorf("%s %s: %d %s", rq.method, rq.path, rec.Code, b)
+			}
+		}
+	}
+	// Authentication still comes first.
+	if rec := e.serve(r.h, request{method: http.MethodGet, path: Prefix + "/users?x=%zz"}); rec.Code != 401 {
+		t.Errorf("without a session: %d", rec.Code)
+	}
+	if r.f.count() != 0 || r.agent.calls != 0 {
+		t.Fatalf("%d forwards, %d agent calls", r.f.count(), r.agent.calls)
+	}
+	// A query that parses is served as before.
+	if rec := e.serve(r.h, request{method: http.MethodGet, path: Prefix + "/containers?node=star&limit=1&limit=2&x=%25zz", role: auth.RoleViewer}); rec.Code != 202 || r.f.count() != 1 {
+		t.Errorf("a query that parses: %d, %d forwards", rec.Code, r.f.count())
 	}
 }
 
