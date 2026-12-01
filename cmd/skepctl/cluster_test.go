@@ -56,10 +56,41 @@ func TestClusterCommands(t *testing.T) {
 	if _, _, err := skepctl(stateDir, nil, "", "cluster", "remove", "nobody", "--cluster-id", c.ClusterID); err == nil {
 		t.Fatal("removed a member that does not exist")
 	}
+	// Step 8f-2, D11: maintenance on and off, shown while it is on; the
+	// argument and the name are checked.
+	onText := "Maintenance ON for test: its agent refuses every new task except stops; it follows within seconds. Clear it with: skepctl cluster maintenance off test\n"
+	offText := "Maintenance OFF for test: its agent accepts new tasks again; it follows within seconds. Set it with: skepctl cluster maintenance on test\n"
+	for i, step := range []struct{ arg, want string }{{"on", onText}, {"on", onText}, {"off", offText}} {
+		out, _, err := skepctl(stateDir, nil, "", "cluster", "maintenance", step.arg, "test")
+		if err != nil || out != step.want {
+			t.Fatalf("maintenance step %d: %v\n%s", i, err, out)
+		}
+		show, _, err := skepctl(stateDir, nil, "", "cluster", "show")
+		if err != nil || strings.Contains(show, "      MAINTENANCE since 20") != (step.arg == "on") {
+			t.Fatalf("show after %s: %v\n%s", step.arg, err, show)
+		}
+	}
+	mout, _, err := skepctl(stateDir, nil, "", "cluster", "maintenance", "off", "test", "--json")
+	var mres models.ClusterMaintenance
+	if err != nil || json.Unmarshal([]byte(mout), &mres) != nil || mres.Maintenance || mres.Outcome != "unchanged" || mres.Name != "test" || mres.OpID == "" {
+		t.Fatalf("off --json: %v\n%s", err, mout)
+	}
+	if _, _, err := skepctl(stateDir, nil, "", "cluster", "maintenance", "toggle", "test"); err == nil || !strings.Contains(err.Error(), "needs on or off") {
+		t.Fatalf("toggle: %v", err)
+	}
+	if _, _, err := skepctl(stateDir, nil, "", "cluster", "maintenance", "on"); err == nil {
+		t.Fatal("maintenance without a name")
+	}
+	if _, _, err := skepctl(stateDir, nil, "", "cluster", "maintenance", "on", "nobody"); err == nil || !strings.Contains(err.Error(), "no member named nobody") {
+		t.Fatalf("unknown member: %v", err)
+	}
 	viewer := filepath.Join(t.TempDir(), "skepctl")
 	login(t, s, viewer, "vera")
 	if _, _, err := skepctl(viewer, nil, "", "cluster", "show"); err != nil {
 		t.Fatalf("viewer show: %v", err)
+	}
+	if _, _, err := skepctl(viewer, nil, "", "cluster", "maintenance", "on", "test"); err == nil || !strings.Contains(err.Error(), "HTTP 403") {
+		t.Fatalf("viewer maintenance: %v", err)
 	}
 	if _, _, err := skepctl(viewer, nil, "", "cluster", "admit", line); err == nil || !strings.Contains(err.Error(), "HTTP 403") {
 		t.Fatalf("viewer admit: %v", err)
@@ -81,7 +112,7 @@ func TestGuestsPrint(t *testing.T) {
 
 func TestClusterPrintCleans(t *testing.T) {
 	var b strings.Builder
-	printCluster(&b, models.Cluster{ClusterID: "c\x1b[2J", NodeName: "n\u202e", Members: []models.ClusterMember{{Name: "a\nb"}}})
+	printCluster(&b, models.Cluster{ClusterID: "c\x1b[2J", NodeName: "n\u202e", Members: []models.ClusterMember{{Name: "a\nb", Maintenance: true}}})
 	if strings.ContainsAny(b.String(), "\x1b\u202e") || strings.Contains(b.String(), "a\nb") {
 		t.Fatalf("%q", b.String())
 	}

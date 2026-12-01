@@ -73,6 +73,10 @@ type Peer struct {
 	// configuration.
 	RaftServer bool  `json:"raft_server"`
 	Clock      Clock `json:"clock"`
+	// Maintenance is the member's maintenance flag and MaintenanceAt when
+	// it was set, in Unix seconds (step 8f-2, D9).
+	Maintenance   bool  `json:"maintenance,omitempty"`
+	MaintenanceAt int64 `json:"maintenance_at,omitempty"`
 }
 
 // PeersAnswer is the answer of peers-read (D11). A node that is joining,

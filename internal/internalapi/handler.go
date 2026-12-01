@@ -59,8 +59,8 @@ type Options struct {
 	Containers ContainerBackend
 	// Metrics is the resource sampler. Nil leaves the metrics route out.
 	Metrics MetricsBackend
-	// Engine is the task engine's drain and lookup by idempotency key.
-	// Nil leaves the drain and task-by-key routes out.
+	// Engine is the task engine's drain, maintenance mode and lookup by
+	// idempotency key. Nil leaves their routes out.
 	Engine EngineBackend
 	// APIUIDs are the UIDs of the API account, the caller of the
 	// operations whose API column says yes. Nil: every peer the listener
@@ -113,6 +113,7 @@ func NewHandler(backend Backend, opts Options) http.Handler {
 	if h.engine != nil {
 		add("/tasks/by-key/{key}", h.taskByKey)
 		add("/drain", h.drain)
+		add("/maintenance", h.maintenance)
 	}
 	if h.vms != nil {
 		h.registerVMs(add)

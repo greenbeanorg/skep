@@ -420,7 +420,7 @@ func runCheck(ctx context.Context, args []string, e env) error {
 		return err
 	}
 	fmt.Fprintf(e.stdout, "skep-setup check, root %s (read-only; nothing was changed)\n", o.Root)
-	p.Items = append(p.Items, reportAgent(o.Root, f, e)...)
+	p.Items = append(p.Items, reportAgent(ctx, o.Root, f, e)...)
 	p.Items = append(p.Items, reportCluster(ctx, o.Root, f, e)...)
 	fmt.Fprintln(e.stdout, " ", summary(p.Items))
 	printItems(e.stdout, p.Items, false)

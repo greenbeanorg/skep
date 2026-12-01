@@ -239,3 +239,103 @@ func TestMainAuditTakesAnAPIPin(t *testing.T) {
 		t.Fatal("main's lines were changed")
 	}
 }
+
+// D25 of step 8f-2: the log main wrote before this step, an API key in it
+// (testdata/main-4dcaeed, format 7), applies to the same state bytes and
+// the same audit records, and this build's constructors write the same log.
+func TestMainLogWithAnAPIKeyAppliesAsBefore(t *testing.T) {
+	const gdir = "testdata/main-4dcaeed"
+	logBytes, err := os.ReadFile(filepath.Join(gdir, "log.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantState, _ := os.ReadFile(filepath.Join(gdir, "state.json"))
+	dir := t.TempDir()
+	l, err := audit.Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := cs.New()
+	m.SetAuditWriter(l)
+	steps := append(goldenSteps(), struct {
+		typ, op string
+		data    any
+	}{cs.TypeMemberAPIKey, "apikey:a:1", cs.MemberAPIKey{NodeID: "a1a1a1a1-0000-4000-8000-00000000000a", APIPin: "sha256:" + strings.Repeat("e", 64), At: 1007}})
+	var mine bytes.Buffer
+	for i, line := range bytes.Split(bytes.TrimSpace(logBytes), []byte("\n")) {
+		var rec struct {
+			Index uint64          `json:"index"`
+			Entry json.RawMessage `json:"entry"`
+		}
+		if err := json.Unmarshal(line, &rec); err != nil {
+			t.Fatal(err)
+		}
+		m.Apply(rec.Index, rec.Entry)
+		e, err := cs.NewEntry(steps[i].typ, steps[i].op, "root", "a1a1a1a1-0000-4000-8000-00000000000a", steps[i].data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec.Entry, _ = e.Encode()
+		b, _ := json.Marshal(rec)
+		mine.Write(append(b, '\n'))
+	}
+	if !bytes.Equal(mine.Bytes(), logBytes) {
+		t.Fatalf("this build writes another log:\n%s", mine.String())
+	}
+	if got, err := m.Snapshot(); err != nil || !bytes.Equal(got, wantState) {
+		t.Fatalf("state differs from main's: %v\n%s\n%s", err, got, wantState)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	src, _ := os.ReadFile(filepath.Join(gdir, audit.SegmentName(1)))
+	if err := os.MkdirAll(audit.Dir(root), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(audit.Dir(root), audit.SegmentName(1)), src, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := audit.Verify(audit.Dir(root)); err != nil || rep.Break != nil || rep.Records != 19 {
+		t.Fatalf("main's segment: %+v %v", rep, err)
+	}
+	mainRecs, err := audit.ReadAll(audit.Dir(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ourRecs, err := audit.ReadAll(audit.Dir(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b := normalized(t, ourRecs), normalized(t, mainRecs); !bytes.Equal(a, b) {
+		t.Fatalf("the audit records differ from main's:\n%s\n%s", a, b)
+	}
+}
+
+// D4 of step 8f-2: main's segment still verifies, and member.maintenance
+// records appended to it carry "on" and "off".
+func TestMainAuditTakesMaintenance(t *testing.T) {
+	dir := goldenAuditDir(t)
+	l, err := audit.Open(filepath.Dir(dir), goldenNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range []string{"on", "off"} {
+		if err := l.AuditEntry(cs.AuditEntry{Epoch: 1, Index: uint64(19 + i), Type: cs.TypeMemberMaintenance, Version: 1, OpID: "maintenance:a:" + v,
+			Actor: "user:andy", Origin: "a", RequestID: "r1", Outcome: audit.OutcomeApplied, NodeID: "a", Name: "smith", Maintenance: v, At: 5}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := audit.Verify(dir); err != nil || rep.Break != nil || rep.Records != 20 {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, audit.SegmentName(1)))
+	src, _ := os.ReadFile(filepath.Join(goldenDir, audit.SegmentName(1)))
+	if !bytes.Contains(b, []byte(`"maintenance":"on"`)) || !bytes.Contains(b, []byte(`"maintenance":"off"`)) || !bytes.HasPrefix(b, src) ||
+		bytes.Contains(src, []byte("maintenance")) {
+		t.Fatalf("%s", b)
+	}
+}

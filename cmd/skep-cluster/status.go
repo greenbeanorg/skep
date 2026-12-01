@@ -113,6 +113,9 @@ func runStatus(ctx context.Context, args []string, e env) error {
 			}
 		}
 		fmt.Fprintf(e.stdout, "  %s  %s  %s, %s  %s  %s\n", termSafe(m.Name), termSafe(m.ID), termSafe(m.State), role, termSafe(addr), termSafe(m.Pin))
+		if m.Maintenance {
+			fmt.Fprintf(e.stdout, "      in maintenance since %s\n", time.Unix(m.MaintenanceAt, 0).UTC().Format(time.RFC3339))
+		}
 		if m.NextPin != "" {
 			using := "not seen yet"
 			if m.ID == st.NodeID {

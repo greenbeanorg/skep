@@ -37,7 +37,11 @@ type Options struct {
 	Workers int
 	// QueueSize is the number of pending tasks that may wait for a worker.
 	QueueSize int
-	Logger    *slog.Logger
+	// Maintenance is the saved maintenance mode, read from
+	// MaintenanceStore before New (maintenance.go).
+	Maintenance      Maintenance
+	MaintenanceStore MaintenanceStore
+	Logger           *slog.Logger
 	// Now defaults to time.Now. Tests replace it.
 	Now func() time.Time
 }
@@ -83,6 +87,9 @@ type Engine struct {
 	unfinished map[string]struct{}
 	// drain is the active drain, if any (drain.go).
 	drain *Drain
+	// maintenance is the maintenance mode, as maintenanceStore has it.
+	maintenance      Maintenance
+	maintenanceStore MaintenanceStore
 	// dequeued, when set (tests only, before Start), runs in a worker
 	// between taking a task off the queue and running it.
 	dequeued func(id string)
@@ -122,6 +129,9 @@ func New(opts Options) (*Engine, error) {
 		defs:       map[string]Definition{},
 		running:    map[string]*runState{},
 		unfinished: map[string]struct{}{},
+
+		maintenance:      opts.Maintenance,
+		maintenanceStore: opts.MaintenanceStore,
 	}, nil
 }
 
@@ -279,6 +289,22 @@ func (e *Engine) Submit(ctx context.Context, req Request) (task Task, created bo
 			}
 		}
 		rerr := drainRefusal(d)
+		e.refuse(ctx, req, audit.Failure, rerr)
+		return Task{}, false, rerr
+	}
+	// Maintenance refuses every task but the allowed ones; like the drain,
+	// which is wider and wins, it still answers a replay.
+	if e.maintenance.Enabled && !allowedInMaintenance(req) {
+		if req.IdempotencyKey != "" {
+			existing, found, err := e.store.GetByKey(ctx, req.IdempotencyKey)
+			if err != nil {
+				return Task{}, false, err
+			}
+			if found && existing.RequestHash == t.RequestHash {
+				return existing, false, nil
+			}
+		}
+		rerr := maintenanceRefusal(e.maintenance)
 		e.refuse(ctx, req, audit.Failure, rerr)
 		return Task{}, false, rerr
 	}

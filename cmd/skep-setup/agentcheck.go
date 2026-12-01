@@ -43,12 +43,12 @@ func reportAgentWithoutPlan(ctx context.Context, root string, e env) {
 			return
 		}
 	}
-	printItems(e.stdout, reportAgent(root, f, e), false)
+	printItems(e.stdout, reportAgent(ctx, root, f, e), false)
 }
 
 // reportAgent prints whether the agent runs and its start check, and
 // returns the failed check item for a refusal or a check that could not run.
-func reportAgent(root string, f setup.Facts, e env) []setup.Item {
+func reportAgent(ctx context.Context, root string, f setup.Facts, e env) []setup.Item {
 	fsys, why := e.agentStartFS(root)
 	if fsys == nil {
 		fmt.Fprintf(e.stdout, "  agent: state and start check not read (%s)\n", why)
@@ -59,6 +59,9 @@ func reportAgent(root string, f setup.Facts, e env) []setup.Item {
 		state = "running"
 	}
 	fmt.Fprintf(e.stdout, "  agent: %s\n", state)
+	if m, err := e.agentFor(root).Maintenance(ctx); err == nil {
+		fmt.Fprintf(e.stdout, "  agent: %s\n", m)
+	}
 	r := setup.CheckAgentStart(root, fsys)
 	if len(r.Paths) > 0 {
 		fmt.Fprintf(e.stdout, "  agent start check paths (each with its parents up to /): %s\n", strings.Join(r.Paths, ", "))

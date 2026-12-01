@@ -351,6 +351,7 @@ forbidden`.
 | `api-key` | `POST /cluster/v1/api-key` | no | yes |
 | `peers-read` | `GET /cluster/v1/peers` | no | yes |
 | `guest-owner` | `GET /cluster/v1/guests/owner` | no | yes |
+| `maintenance` | `POST /cluster/v1/maintenance` | no | yes |
 
 `backup` (step 8f-1) is root-only: its answer holds every password hash.
 Its errors are `409 removed`, `joining` and `stalled` and `500 too_large`;
@@ -454,6 +455,7 @@ phase.
 | `guests-write` (passed to the leader, step 8d-1) | no | no | yes | no | the leader answers only after its barrier of the current term; the entry's owner is the node of the calling key, never the body |
 | `supports` (whether this build applies an entry type and version, step 8e-1) | no | yes | yes | yes | |
 | `api-key` (passed to the leader, step 8e-1) | no | no | yes | no | the leader answers only after its barrier and after every other member answered `supports` with true; the node is the calling key's, never the body |
+| `maintenance` (passed to the leader, step 8f-2) | no | no | yes | no | the leader answers only after its barrier and after every other member answered `supports` with true; the node it names, the actor and the request ID are the body's |
 
 The table is `raftnet.Operations`; the tests are driven from it. On a
 joining node that its own membership does not list yet, the admission's

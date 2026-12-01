@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -27,7 +28,7 @@ type SupportsAnswer struct {
 	Supported bool `json:"supported"`
 }
 
-// supportsTimeout bounds each supports call of the api-key guard (D8).
+// supportsTimeout bounds each supports call of the guard (D8).
 const supportsTimeout = 5 * time.Second
 
 // handleSupports answers whether this build applies the type and version.
@@ -97,12 +98,12 @@ func (s *Service) handleAPIKey(ctx context.Context, from raftnet.Peer, body json
 	return res, toPeerError(err)
 }
 
-// apiKeyGuard is D8's guard: every other member entry, whatever its state,
-// must answer supports for member.api_key version 1 with true, in this
-// call. Registration is automatic, and a build before step 8e-1 stops its
-// state machine at this entry type. It returns "" when every one did, or
-// the first member (by ID) that did not, with why.
-func (s *Service) apiKeyGuard(ctx context.Context) string {
+// supportsGuard is D8's guard (step 8e-1), for an entry type and version
+// (step 8f-2, D6): every other member entry, whatever its state, must
+// answer supports for it with true, in this call. A build without the type
+// stops its state machine at such an entry. It returns "" when every one
+// did, or the first member (by ID) that did not, with why.
+func (s *Service) supportsGuard(ctx context.Context, typ string, version int) string {
 	var others []clusterstate.Member
 	for _, m := range s.machine.View().Members {
 		if m.ID != s.cfg.NodeID {
@@ -118,12 +119,12 @@ func (s *Service) apiKeyGuard(ctx context.Context) string {
 			cctx, cancel := context.WithTimeout(ctx, supportsTimeout)
 			defer cancel()
 			var a SupportsAnswer
-			err := s.callMember(cctx, m, raftnet.OpSupports, SupportsRequest{Type: clusterstate.TypeMemberAPIKey, Version: 1}, &a)
+			err := s.callMember(cctx, m, raftnet.OpSupports, SupportsRequest{Type: typ, Version: version}, &a)
 			var pe *raftnet.PeerError
 			switch {
 			case err == nil && a.Supported:
 			case err == nil:
-				why[i] = "its build does not apply member.api_key version 1"
+				why[i] = fmt.Sprintf("its build does not apply %s version %d", typ, version)
 			case errors.As(err, &pe) && pe.Code == raftnet.CodeForbidden:
 				why[i] = "its build does not know the operation (an earlier build): upgrade it first"
 			default:
@@ -150,7 +151,7 @@ var apiKeyStatus = map[string]int{
 // operation ID is apikey:<node>:<op_id>, so that no node's request can
 // make another node's a duplicate.
 func (s *Service) apiKeyAsLeader(ctx context.Context, req peerapi.APIKeyRequest, node string) (peerapi.APIKeyResult, error) {
-	if who := s.apiKeyGuard(ctx); who != "" {
+	if who := s.supportsGuard(ctx, clusterstate.TypeMemberAPIKey, 1); who != "" {
 		return peerapi.APIKeyResult{}, &localapi.OpError{HTTPStatus: http.StatusServiceUnavailable, Code: raftnet.CodeUnavailable,
 			Message: "not every member can apply member.api_key: " + who + "; nothing was written"}
 	}
@@ -264,7 +265,8 @@ func (s *Service) PeersRead(ctx context.Context, after uint64, wait time.Duratio
 	for _, m := range view.Members {
 		c := clocks[m.ID]
 		a.Peers = append(a.Peers, peerapi.Peer{NodeID: m.ID, Name: m.Name, Address: m.Address, State: m.State, APIPin: m.APIPin,
-			RaftServer: servers[m.ID], Clock: peerapi.Clock{Known: c.Known, OffsetMillis: c.OffsetMillis, UncertaintyMillis: c.UncertaintyMillis}})
+			RaftServer: servers[m.ID], Maintenance: m.Maintenance, MaintenanceAt: m.MaintenanceAt,
+			Clock: peerapi.Clock{Known: c.Known, OffsetMillis: c.OffsetMillis, UncertaintyMillis: c.UncertaintyMillis}})
 	}
 	return a, nil
 }

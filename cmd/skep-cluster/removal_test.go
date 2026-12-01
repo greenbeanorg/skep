@@ -111,6 +111,8 @@ func TestLeaveWipe(t *testing.T) {
 	for _, want := range []string{newID, newKey.Pin(), "none (no network port)", "skep-cluster remove smith",
 		// F3 (fix round of 8d-2): skep-api follows the new cluster within
 		// about a minute; admin create before that answers "already exists".
+		// D21 of step 8f-2.
+		"If this host was in maintenance mode, it leaves it: the new one-node cluster has no flag, and skep-api clears the agent's within a minute.",
 		"nobody can log in to skep-api until an administrator is created",
 		"up to about a minute to follow the new one-node cluster", `When "skep-api admin list" prints no user`,
 		`(before that it answers "already exists")`, "skep-api admin create --username NAME"} {

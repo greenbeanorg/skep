@@ -54,6 +54,9 @@ func (fakeBackend) PeersRead(_ context.Context, after uint64, wait time.Duration
 func (fakeBackend) GuestOwner(_ context.Context, id string) (peerapi.GuestOwnerAnswer, error) {
 	return peerapi.GuestOwnerAnswer{ClusterID: "c", Found: true, Owner: id}, nil
 }
+func (fakeBackend) Maintenance(_ context.Context, req memberapi.MaintenanceRequest) (memberapi.MaintenanceResult, error) {
+	return memberapi.MaintenanceResult{Name: req.Name, OpID: req.Actor}, nil
+}
 func (fakeBackend) Backup(context.Context) (clusterbackup.Document, error) {
 	return clusterbackup.Document{Format: 1, NodeName: "smith", State: []byte("s")}, nil
 }
@@ -95,7 +98,7 @@ func bodyFor(path string, peer *peercred.Cred) string {
 		return "{}"
 	}
 	switch path {
-	case PathAdmit, PathWithdraw:
+	case PathAdmit, PathWithdraw, PathMaintenance:
 		return `{"actor":"user:andy","request_id":"r1"}`
 	case PathRemove:
 		return `{"actor":"user:andy","request_id":"r1","cluster_id":"c1"}`
@@ -192,8 +195,9 @@ func TestOperationTable(t *testing.T) {
 		"api-key":            {false, true}, // step 8e-1, D10
 		"peers-read":         {false, true},
 		"guest-owner":        {false, true},
+		"maintenance":        {false, true}, // step 8f-2, D7: no root override
 	}
-	writes := map[string]bool{"admit": true, "admit-withdraw": true, "remove": true, "key-rotate": true, "key-abort": true, "users-write": true, "guests-write": true, "api-key": true}
+	writes := map[string]bool{"admit": true, "admit-withdraw": true, "remove": true, "key-rotate": true, "key-abort": true, "users-write": true, "guests-write": true, "api-key": true, "maintenance": true}
 	if len(Operations) != len(want) {
 		t.Fatalf("%d operations, want %d", len(Operations), len(want))
 	}
@@ -403,6 +407,11 @@ func TestMemberOperationCallers(t *testing.T) {
 		{"api forget_guests", api, PathRemove, `{"name":"wu","actor":"user:andy","request_id":"r1","cluster_id":"c1","forget_guests":true,"guests":2}`, 403, "only root's command may remove a member that owns guests"},
 		{"root forget_guests", root, PathRemove, `{"name":"wu","forget_guests":true,"guests":2,"reservations":1}`, 200, `"op_id":"root"`},
 		{"root admit", root, PathAdmit, `{"request":"x"}`, 200, `"op_id":"root"`},
+		{"api maintenance", api, PathMaintenance, `{"name":"wu","on":true,"actor":"user:andy","request_id":"r1"}`, 200, `"op_id":"user:andy"`},
+		{"root maintenance", root, PathMaintenance, `{"name":"wu","on":true}`, 403, "not open to this caller"},
+		{"api maintenance as root", api, PathMaintenance, `{"name":"wu","on":true,"actor":"root","request_id":"r1"}`, 400, "invalid_request"},
+		{"api maintenance without a request ID", api, PathMaintenance, `{"name":"wu","on":true,"actor":"user:andy"}`, 400, "invalid_request"},
+		{"api maintenance with another field", api, PathMaintenance, `{"name":"wu","on":true,"actor":"user:andy","request_id":"r1","node_id":"x"}`, 400, "invalid_request"},
 		{"root with an actor", root, PathAdmit, `{"request":"x","actor":"user:andy"}`, 400, "root's requests name no actor"},
 		{"root with a request id", root, PathRemove, `{"name":"wu","request_id":"r1"}`, 400, "root's requests name no actor"},
 		{"root allow_unanswered", root, PathRemove, `{"name":"wu","allow_unanswered":true,"cluster_id":"c1"}`, 200, `"op_id":"root"`},

@@ -179,6 +179,9 @@ type noDrain struct{}
 func (noDrain) Drain(context.Context) (DrainStatus, error) {
 	return DrainStatus{}, &AgentError{Status: 404, Code: "not_found", Message: "no such endpoint: /internal/v1/drain"}
 }
+func (noDrain) Maintenance(context.Context) (MaintenanceStatus, error) {
+	return MaintenanceStatus{}, &AgentError{Status: 404, Code: "not_found", Message: "no such endpoint: /internal/v1/maintenance"}
+}
 func (n noDrain) SetDrain(ctx context.Context) (DrainStatus, error) { return n.Drain(ctx) }
 func (n noDrain) ClearDrain(ctx context.Context) error {
 	_, err := n.Drain(ctx)

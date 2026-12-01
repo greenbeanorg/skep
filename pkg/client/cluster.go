@@ -51,3 +51,15 @@ func (c *Client) RemoveMember(ctx context.Context, name, clusterID string) (mode
 	err := c.do(ctx, http.MethodPost, "/cluster/members/"+url.PathEscape(name)+"/remove", nil, models.ClusterRemoveRequest{ClusterID: clusterID}, &out)
 	return out, err
 }
+
+// SetMaintenance puts a member, by its name, into maintenance or takes it
+// out (cluster:manage; step 8f-2).
+func (c *Client) SetMaintenance(ctx context.Context, name string, on bool) (models.ClusterMaintenance, error) {
+	var out models.ClusterMaintenance
+	method := http.MethodDelete
+	if on {
+		method = http.MethodPost
+	}
+	err := c.do(ctx, method, "/cluster/members/"+url.PathEscape(name)+"/maintenance", nil, nil, &out)
+	return out, err
+}

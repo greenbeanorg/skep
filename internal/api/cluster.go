@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -26,6 +27,7 @@ type ClusterBackend interface {
 	Admit(ctx context.Context, req memberapi.AdmitRequest) (memberapi.AdmitResult, error)
 	Withdraw(ctx context.Context, req memberapi.WithdrawRequest) (memberapi.WithdrawResult, error)
 	Remove(ctx context.Context, req memberapi.RemoveRequest) (memberapi.RemoveResult, error)
+	Maintenance(ctx context.Context, req memberapi.MaintenanceRequest) (memberapi.MaintenanceResult, error)
 }
 
 // The access audit actions of the member operations (D27).
@@ -33,6 +35,9 @@ const (
 	ActionClusterAdmit    = "cluster.admit"
 	ActionClusterWithdraw = "cluster.admit.withdraw"
 	ActionClusterRemove   = "cluster.member.remove"
+	// Maintenance set and cleared (step 8f-2, D10).
+	ActionClusterMaintenanceSet   = "cluster.member.maintenance.set"
+	ActionClusterMaintenanceClear = "cluster.member.maintenance.clear"
 )
 
 // The error codes of the member operations (D25). no_quorum is
@@ -57,6 +62,8 @@ func (h *handler) clusterRoutes() []route {
 		{http.MethodPost, "/cluster/admissions", auth.PermClusterManage, nil, h.clusterAdmit, needsQuorum, scopeLocal, false},
 		{http.MethodDelete, "/cluster/admissions/{name}", auth.PermClusterManage, nil, h.clusterWithdraw, needsQuorum, scopeLocal, false},
 		{http.MethodPost, "/cluster/members/{name}/remove", auth.PermClusterManage, nil, h.clusterRemove, needsQuorum, scopeLocal, false},
+		{http.MethodPost, "/cluster/members/{name}/maintenance", auth.PermClusterManage, nil, h.clusterMaintenance(true), needsQuorum, scopeLocal, false},
+		{http.MethodDelete, "/cluster/members/{name}/maintenance", auth.PermClusterManage, nil, h.clusterMaintenance(false), needsQuorum, scopeLocal, false},
 	}
 }
 
@@ -78,6 +85,10 @@ func (noCluster) Withdraw(context.Context, memberapi.WithdrawRequest) (memberapi
 }
 func (noCluster) Remove(context.Context, memberapi.RemoveRequest) (memberapi.RemoveResult, error) {
 	return memberapi.RemoveResult{}, memberapi.ErrUnreachable
+}
+
+func (noCluster) Maintenance(context.Context, memberapi.MaintenanceRequest) (memberapi.MaintenanceResult, error) {
+	return memberapi.MaintenanceResult{}, memberapi.ErrUnreachable
 }
 
 // clean drops control and Unicode format characters from text that came
@@ -212,8 +223,13 @@ func (h *handler) clusterView(w http.ResponseWriter, r *http.Request) {
 		voters[s.ID] = s.Voter
 	}
 	for _, m := range v.Members {
-		out.Members = append(out.Members, models.ClusterMember{ID: m.ID, Name: m.Name, State: m.State, Address: m.Address,
-			Pin: m.Pin, NextPin: m.NextPin, APIPin: m.APIPin, Voter: voters[m.ID]})
+		cm := models.ClusterMember{ID: m.ID, Name: m.Name, State: m.State, Address: m.Address,
+			Pin: m.Pin, NextPin: m.NextPin, APIPin: m.APIPin, Voter: voters[m.ID], Maintenance: m.Maintenance}
+		if m.Maintenance {
+			since := time.Unix(m.MaintenanceAt, 0).UTC()
+			cm.MaintenanceSince = &since
+		}
+		out.Members = append(out.Members, cm)
 	}
 	for _, p := range v.Pendings {
 		out.Pendings = append(out.Pendings, models.ClusterPending{NodeID: p.NodeID, Name: p.Name, Address: p.Address, Pin: p.Pin,
@@ -318,4 +334,39 @@ func (h *handler) clusterRemove(w http.ResponseWriter, r *http.Request) {
 	entry.ResourceID, entry.Details["node_id"], entry.Details["op_id"], entry.Details["handed_over"] = res.NodeID, res.NodeID, res.OpID, res.HandedOver
 	h.writeAudit(r, entry)
 	httpkit.WriteJSON(w, r, http.StatusOK, models.ClusterRemoval{NodeID: res.NodeID, Name: res.Name, ClusterID: res.ClusterID, OpID: res.OpID, HandedOver: res.HandedOver})
+}
+
+// noBody refuses a request that carries a body.
+func noBody(w http.ResponseWriter, r *http.Request) bool {
+	if n, err := io.ReadFull(http.MaxBytesReader(w, r.Body, 1), make([]byte, 1)); n == 0 && err == io.EOF {
+		return true
+	}
+	httpkit.WriteError(w, r, http.StatusBadRequest, httpkit.CodeInvalidRequest, "this endpoint takes no request body; nothing was changed")
+	return false
+}
+
+// clusterMaintenance sets (on) or clears a member's maintenance (step 8f-2,
+// D10).
+func (h *handler) clusterMaintenance(on bool) http.HandlerFunc {
+	action := ActionClusterMaintenanceClear
+	if on {
+		action = ActionClusterMaintenanceSet
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		name, ok := memberName(w, r)
+		if !ok || !noBody(w, r) {
+			return
+		}
+		entry := memberEntry(r, action, "", name)
+		actor, requestID := socketActor(r)
+		res, err := h.cluster.Maintenance(r.Context(), memberapi.MaintenanceRequest{Name: name, On: &on, Actor: actor, RequestID: requestID})
+		if err != nil {
+			h.writeClusterFailure(w, r, entry, clusterFailure(err))
+			return
+		}
+		entry.ResourceID, entry.Details["node_id"], entry.Details["op_id"], entry.Details["outcome"] = res.NodeID, res.NodeID, res.OpID, res.Outcome
+		h.writeAudit(r, entry)
+		httpkit.WriteJSON(w, r, http.StatusOK, models.ClusterMaintenance{NodeID: res.NodeID, Name: res.Name, Maintenance: res.On,
+			ClusterID: res.ClusterID, OpID: res.OpID, Outcome: res.Outcome})
+	}
 }

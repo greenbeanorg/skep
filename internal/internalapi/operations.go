@@ -46,7 +46,8 @@ const (
 // Operations is the whole internal API. Every route is registered from
 // it; a route not in it does not exist. The documentation's table is
 // checked against it. Every operation before step 8d-1 is open to both
-// callers; the drain's set and clear are root's alone (D3).
+// callers; the drain's set and clear are root's alone (D3), and the
+// maintenance mode's set is the API account's alone (step 8f-2, D16).
 var Operations = []Operation{
 	{"health", http.MethodGet, "/health", true, true, ""},
 	{"system", http.MethodGet, "/system", true, true, ""},
@@ -58,6 +59,10 @@ var Operations = []Operation{
 	{"drain-get", http.MethodGet, "/drain", true, true, partEngine},
 	{"drain-set", http.MethodPost, "/drain", true, false, partEngine},
 	{"drain-clear", http.MethodDelete, "/drain", true, false, partEngine},
+	{"maintenance-get", http.MethodGet, "/maintenance", true, true, partEngine},
+	// skep-api applies the cluster's flag; there is no root override
+	// (step 8f-2, D16).
+	{"maintenance-set", http.MethodPut, "/maintenance", false, true, partEngine},
 
 	{"vms-list", http.MethodGet, "/vms", true, true, partVMs},
 	{"vm-create", http.MethodPost, "/vms", true, true, partVMs},
@@ -99,13 +104,15 @@ var Operations = []Operation{
 	{"metrics", http.MethodGet, "/metrics", true, true, partMetrics},
 }
 
-// EngineBackend is the task engine's drain and its lookup by idempotency
-// key (*tasks.Engine).
+// EngineBackend is the task engine's drain, its maintenance mode and its
+// lookup by idempotency key (*tasks.Engine).
 type EngineBackend interface {
 	SetDrain(ctx context.Context, reason string, by tasks.DrainActor) (tasks.Drain, int, error)
 	ClearDrain(ctx context.Context, reason string, by tasks.DrainActor) error
 	CurrentDrain(ctx context.Context) (tasks.Drain, bool, int)
 	LookupKey(ctx context.Context, key string) (tasks.Task, bool, error)
+	SetMaintenance(ctx context.Context, on bool, by tasks.DrainActor) (tasks.Maintenance, error)
+	CurrentMaintenance(ctx context.Context) tasks.Maintenance
 }
 
 // DrainStatus is the answer of the drain operations: the active drain, or

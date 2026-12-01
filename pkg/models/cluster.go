@@ -40,6 +40,10 @@ type ClusterMember struct {
 	APIPin string `json:"api_pin,omitempty"`
 	// Voter says whether the member votes in the Raft configuration.
 	Voter bool `json:"voter"`
+	// Maintenance is the member's maintenance flag, MaintenanceSince when
+	// it was set (step 8f-2).
+	Maintenance      bool       `json:"maintenance"`
+	MaintenanceSince *time.Time `json:"maintenance_since,omitempty"`
 }
 
 // ClusterPending is an admitted host that has not joined.
@@ -109,6 +113,20 @@ type ClusterWithdrawal struct {
 // the cluster's (409 cluster_id_mismatch otherwise).
 type ClusterRemoveRequest struct {
 	ClusterID string `json:"cluster_id"`
+}
+
+// ClusterMaintenance is the answer of setting (POST) or clearing (DELETE)
+// /api/v1/cluster/members/{name}/maintenance (step 8f-2). The member's
+// agent follows within seconds.
+type ClusterMaintenance struct {
+	NodeID      string `json:"node_id"`
+	Name        string `json:"name"`
+	Maintenance bool   `json:"maintenance"`
+	ClusterID   string `json:"cluster_id"`
+	OpID        string `json:"op_id"`
+	// Outcome is applied, unchanged (the member already had the value) or
+	// duplicate.
+	Outcome string `json:"outcome"`
 }
 
 // ClusterRemoval is the answer of a removal: its first entry is committed

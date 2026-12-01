@@ -2652,6 +2652,78 @@ paths:
           $ref: "#/components/responses/ClusterRefused"
         "503":
           $ref: "#/components/responses/ClusterNoQuorum"
+  /cluster/members/{name}/maintenance:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: The member's node name.
+        schema:
+          type: string
+    post:
+      tags: [cluster]
+      operationId: setMemberMaintenance
+      x-skep-permission: cluster:manage
+      summary: Put a member into maintenance
+      description: |
+        Requires `cluster:manage`. Takes no request body. The flag is
+        replicated; the member's skep-api applies it to its agent within
+        seconds. Its agent then refuses every new task with `503
+        node_draining` (details `reason` `maintenance` and `since`) except
+        the guest stops; cancellation, reads, running tasks and the agent's
+        own housekeeping go on. Nothing is written while any other member
+        does not answer or runs a build without maintenance mode: `503
+        no_quorum`, `details.outcome` `not_written`, naming it. A member
+        that is joining or being removed is `409 cluster_refused`. A degraded
+        session is refused before anything is sent. A call must not be
+        repeated by itself after `details.outcome` `unknown`: read the
+        cluster first.
+      responses:
+        "200":
+          description: The member is in maintenance (outcome applied or unchanged).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterMaintenance"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ClusterRefused"
+        "503":
+          $ref: "#/components/responses/ClusterNoQuorum"
+    delete:
+      tags: [cluster]
+      operationId: clearMemberMaintenance
+      x-skep-permission: cluster:manage
+      summary: Take a member out of maintenance
+      description: |
+        Requires `cluster:manage`. Takes no request body. The same rules as
+        setting it, the rule about members that do not answer included.
+      responses:
+        "200":
+          description: The member is not in maintenance (outcome applied or unchanged).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterMaintenance"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ClusterRefused"
+        "503":
+          $ref: "#/components/responses/ClusterNoQuorum"
   /metrics:
     get:
       tags: [storage]
@@ -4019,7 +4091,7 @@ components:
         build: {type: string}
     ClusterMember:
       type: object
-      required: [id, name, state, address, pin, voter]
+      required: [id, name, state, address, pin, voter, maintenance]
       properties:
         id: {type: string}
         name: {type: string}
@@ -4041,6 +4113,13 @@ components:
             The SHA-256 pin of the member's skep-api node-to-node key, once
             that skep-api has registered it (step 8e-1); absent before.
         voter: {type: boolean}
+        maintenance:
+          type: boolean
+          description: The member is in maintenance (step 8f-2).
+        maintenance_since:
+          type: string
+          format: date-time
+          description: When it was put into maintenance; absent while it is not.
     ClusterPending:
       type: object
       required: [node_id, name, address, pin, expires_at]
@@ -4110,6 +4189,19 @@ components:
         handed_over:
           type: boolean
           description: The member was the leader and handed the leadership over first.
+    ClusterMaintenance:
+      type: object
+      required: [node_id, name, maintenance, cluster_id, op_id, outcome]
+      properties:
+        node_id: {type: string}
+        name: {type: string}
+        maintenance: {type: boolean}
+        cluster_id: {type: string}
+        op_id: {type: string}
+        outcome:
+          type: string
+          enum: [applied, unchanged, duplicate]
+          description: unchanged means the member already had the value.
     ClusterGuest:
       type: object
       required: [name, kind, owner, state, flagged, time]

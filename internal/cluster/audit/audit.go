@@ -158,6 +158,10 @@ type Record struct {
 	// Omitted when empty, so every record of an earlier build still
 	// verifies.
 	APIPin string `json:"api_pin,omitempty"`
+	// Maintenance is a member.maintenance entry's value, "on" or "off"
+	// (step 8f-2, D4). Omitted for every other entry, so every record of
+	// an earlier build still verifies.
+	Maintenance string `json:"maintenance,omitempty"`
 	// Outcome is applied, refused or duplicate; Reason is why it was
 	// refused and Code the refusal's code, where it has one.
 	Outcome string `json:"outcome,omitempty"`
@@ -632,7 +636,8 @@ func (l *Log) AuditEntry(a clusterstate.AuditEntry) error {
 		NodeID: a.NodeID, Name: a.Name, Address: a.Address, Pins: a.Pins, Outcome: a.Outcome, Reason: a.Reason,
 		UserID: a.UserID, Username: a.Username, Role: a.Role, UserDisabled: a.UserDisabled, Count: a.Count,
 		Usernames: a.Usernames, Code: a.Code, GuestID: a.GuestID, GuestKind: a.GuestKind, GuestName: a.GuestName, GuestOwner: a.GuestOwner,
-		Guests: a.Guests, GuestCount: a.GuestCount, ReservationCount: a.ReservationCount, APIPin: a.APIPin})
+		Guests: a.Guests, GuestCount: a.GuestCount, ReservationCount: a.ReservationCount, APIPin: a.APIPin,
+		Maintenance: a.Maintenance})
 }
 
 // AuditSnapshot implements clusterstate.AuditWriter: a snapshot installed

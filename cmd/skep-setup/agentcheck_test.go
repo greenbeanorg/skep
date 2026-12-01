@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/greenbeanorg/skep/internal/setup"
 	"github.com/greenbeanorg/skep/internal/startcheck"
@@ -88,7 +90,7 @@ func TestReportAgentProblemIsAManualItem(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	items := reportAgent(root, hostFacts(), env{stdout: &out, startFS: startFake{}})
+	items := reportAgent(context.Background(), root, hostFacts(), env{stdout: &out, startFS: startFake{}})
 	if len(items) != 1 || items[0].Kind != setup.Manual || !strings.Contains(items[0].What, "not confirmed") {
 		t.Fatalf("items %+v\n%s", items, out.String())
 	}
@@ -134,5 +136,41 @@ func TestCheckOtherUsageErrorPrintsNoAgent(t *testing.T) {
 	r := runWith(t, env{prober: fakeProber{f: hostFacts()}, startFS: startFake{}}, "check", "-root", stockRoot(t), "-mgmt", "vtnet0", "extra")
 	if r.code != exitUsage || strings.Contains(r.stdout, "agent") {
 		t.Errorf("exit %d:\n%s", r.code, r.stdout)
+	}
+}
+
+// maintenanceAgent answers maintenance-get (step 8f-2, D19).
+type maintenanceAgent struct {
+	okAgent
+	m   setup.MaintenanceStatus
+	err error
+}
+
+func (a maintenanceAgent) Maintenance(context.Context) (setup.MaintenanceStatus, error) {
+	return a.m, a.err
+}
+
+// D19: check prints one line with the agent's maintenance state when it
+// can read it, and nothing when it cannot or when it is not root's check.
+func TestCheckPrintsTheMaintenanceState(t *testing.T) {
+	since := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	f := hostFacts()
+	f.Running = map[string]bool{"skep_agent": true}
+	for _, c := range []struct {
+		agent maintenanceAgent
+		want  string
+	}{
+		{maintenanceAgent{m: setup.MaintenanceStatus{Enabled: true, Since: &since, ChangedBy: "skep-api"}}, "  agent: in maintenance mode since 2026-12-01T12:00:00Z (by skep-api)\n"},
+		{maintenanceAgent{}, "  agent: not in maintenance mode\n"},
+		{maintenanceAgent{err: &setup.AgentError{Status: 404}}, ""},
+	} {
+		r := runWith(t, env{prober: fakeProber{f: f}, startFS: startFake{}, agent: c.agent}, "check", "-root", stockRoot(t))
+		if got := strings.Contains(r.stdout, "maintenance"); got != (c.want != "") || !strings.Contains(r.stdout, c.want) {
+			t.Errorf("want %q in:\n%s", c.want, r.stdout)
+		}
+	}
+	r := runWith(t, env{prober: fakeProber{f: f}, euid: 1000, agent: maintenanceAgent{}}, "check", "-root", stockRoot(t))
+	if strings.Contains(r.stdout, "maintenance") {
+		t.Errorf("not root:\n%s", r.stdout)
 	}
 }

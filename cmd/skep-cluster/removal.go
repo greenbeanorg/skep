@@ -402,6 +402,7 @@ func runLeave(ctx context.Context, args []string, e env) error {
 	fmt.Fprintf(e.stdout, "This node is a one-node cluster again.\n")
 	fmt.Fprintf(e.stdout, "  Cluster ID:   %s\n  Node key pin: %s (new)\n  Listener:     none (no network port)\n", termSafe(done.ClusterID), termSafe(done.Pin))
 	fmt.Fprintf(e.stdout, "skep-api's node-to-node key (API key) was removed; a new one is made when this host gets a listen address again.\n")
+	fmt.Fprintf(e.stdout, "If this host was in maintenance mode, it leaves it: the new one-node cluster has no flag, and skep-api clears the agent's within a minute.\n")
 	fmt.Fprintf(e.stdout, "If it has not been removed on a member of its old cluster yet, remove it there, as root:\n  skep-cluster remove %s\n", cfg.NodeName)
 	fmt.Fprintf(e.stdout, "To join a cluster again: skep-cluster join-request -address ADDR\n")
 	// D21 of step 8c-1: the new cluster has no users, and skep-api's copy

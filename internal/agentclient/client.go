@@ -212,6 +212,21 @@ func (c *Client) TaskByKey(ctx context.Context, key string) (models.Task, error)
 	return task, err
 }
 
+// Maintenance reads the agent's maintenance mode (step 8f-2, D16).
+func (c *Client) Maintenance(ctx context.Context) (agentproto.Maintenance, error) {
+	var m agentproto.Maintenance
+	err := c.do(ctx, http.MethodGet, "/maintenance", nil, nil, &m)
+	return m, err
+}
+
+// SetMaintenance sets or clears the agent's maintenance mode, as the API
+// account.
+func (c *Client) SetMaintenance(ctx context.Context, on bool) (agentproto.Maintenance, error) {
+	var m agentproto.Maintenance
+	err := c.do(ctx, http.MethodPut, "/maintenance", nil, agentproto.MaintenanceRequest{Enabled: &on}, &m)
+	return m, err
+}
+
 // CancelTask asks the agent to cancel a task for the caller in ctx and
 // returns the task as it is after the request.
 func (c *Client) CancelTask(ctx context.Context, id string) (models.Task, error) {

@@ -28,6 +28,8 @@ const (
 	PathAdmit    = "/cluster/v1/admit"
 	PathWithdraw = "/cluster/v1/admit/withdraw"
 	PathRemove   = "/cluster/v1/remove"
+	// PathMaintenance sets or clears a member's maintenance (step 8f-2).
+	PathMaintenance = "/cluster/v1/maintenance"
 )
 
 // RemoveTimeout is the socket's limit of the remove operation; skep-api
@@ -123,6 +125,33 @@ type RemoveResult struct {
 	// Unanswered names the remaining voters that did not answer the
 	// status round of the removal (only with AllowUnanswered).
 	Unanswered []string `json:"unanswered,omitempty"`
+}
+
+// MaintenanceRequest is the body of the maintenance operation (step 8f-2,
+// D7): the API account only. Every field is required.
+type MaintenanceRequest struct {
+	Name      string `json:"name"`
+	On        *bool  `json:"on"`
+	Actor     string `json:"actor"`
+	RequestID string `json:"request_id"`
+}
+
+// Outcomes of the maintenance operation.
+const (
+	MaintenanceApplied   = "applied"
+	MaintenanceUnchanged = "unchanged"
+	MaintenanceDuplicate = "duplicate"
+)
+
+// MaintenanceResult is its answer. OpID is the entry's operation ID.
+type MaintenanceResult struct {
+	NodeID    string `json:"node_id"`
+	Name      string `json:"name"`
+	On        bool   `json:"on"`
+	Index     uint64 `json:"index"`
+	ClusterID string `json:"cluster_id"`
+	OpID      string `json:"op_id"`
+	Outcome   string `json:"outcome"`
 }
 
 // JoinStatus is a joining node's part of the status.
@@ -295,5 +324,13 @@ func (c *Client) Withdraw(ctx context.Context, req WithdrawRequest) (WithdrawRes
 func (c *Client) Remove(ctx context.Context, req RemoveRequest) (RemoveResult, error) {
 	var res RemoveResult
 	err := c.do(ctx, http.MethodPost, PathRemove, req, &res, is200)
+	return res, err
+}
+
+// Maintenance sets or clears a member's maintenance. The client never
+// repeats a call: the service makes the operation ID.
+func (c *Client) Maintenance(ctx context.Context, req MaintenanceRequest) (MaintenanceResult, error) {
+	var res MaintenanceResult
+	err := c.do(ctx, http.MethodPost, PathMaintenance, req, &res, is200)
 	return res, err
 }

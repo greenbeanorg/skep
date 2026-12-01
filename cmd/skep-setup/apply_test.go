@@ -275,6 +275,9 @@ func (okAgent) Health(context.Context) (string, error) { return "ok", nil }
 func (okAgent) Drain(context.Context) (setup.DrainStatus, error) {
 	return setup.DrainStatus{}, &setup.AgentError{Status: 404}
 }
+func (okAgent) Maintenance(context.Context) (setup.MaintenanceStatus, error) {
+	return setup.MaintenanceStatus{}, &setup.AgentError{Status: 404}
+}
 func (a okAgent) SetDrain(ctx context.Context) (setup.DrainStatus, error) { return a.Drain(ctx) }
 func (a okAgent) ClearDrain(ctx context.Context) error                    { _, err := a.Drain(ctx); return err }
 

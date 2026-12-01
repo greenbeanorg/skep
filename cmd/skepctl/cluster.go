@@ -23,7 +23,10 @@ const clusterUsage = `usage:
         withdraw the pending admission of a host
   skepctl cluster remove NAME [--cluster-id ID] [--json] [--server HOST]
         remove a member; without --cluster-id, shows the member and asks for
-        the cluster ID on the terminal`
+        the cluster ID on the terminal
+  skepctl cluster maintenance on|off NAME [--json] [--server HOST]
+        put a member into maintenance, or take it out: its agent then refuses
+        every new task except stops`
 
 // cmdCluster is "skepctl cluster" (step 8c-2, D28): the public API only.
 func cmdCluster(ctx context.Context, args []string, e env) error {
@@ -42,6 +45,8 @@ func cmdCluster(ctx context.Context, args []string, e env) error {
 		return clusterWithdraw(ctx, args[1:], e)
 	case "remove":
 		return clusterRemove(ctx, args[1:], e)
+	case "maintenance":
+		return clusterMaintenance(ctx, args[1:], e)
 	case "help", "-h", "-help", "--help":
 		fmt.Fprintln(e.stdout, clusterUsage)
 		return nil
@@ -146,6 +151,13 @@ func printCluster(w io.Writer, c models.Cluster) {
 		fmt.Fprintf(w, "  %s  %s  %s, %s  %s  %s\n", clean(m.Name), clean(m.ID), clean(m.State), role, clean(addr), clean(m.Pin))
 		if m.APIPin != "" {
 			fmt.Fprintf(w, "      API pin %s\n", clean(m.APIPin))
+		}
+		if m.Maintenance {
+			since := "an unknown time"
+			if m.MaintenanceSince != nil {
+				since = m.MaintenanceSince.UTC().Format(time.RFC3339)
+			}
+			fmt.Fprintf(w, "      MAINTENANCE since %s\n", since)
 		}
 		if m.NextPin != "" {
 			fmt.Fprintf(w, "      next pin %s (rotating)\n", clean(m.NextPin))
@@ -269,6 +281,37 @@ func clusterRemove(ctx context.Context, args []string, e env) error {
 		if res.HandedOver {
 			fmt.Fprintln(w, "It was the leader: it handed the leadership over first.")
 		}
+		return nil
+	})
+}
+
+// clusterMaintenance is "skepctl cluster maintenance on|off NAME" (step
+// 8f-2, D11).
+func clusterMaintenance(ctx context.Context, args []string, e env) error {
+	f := newReadFlags("skepctl cluster maintenance", e)
+	pos, err := f.parse(args, 2)
+	if err != nil {
+		return err
+	}
+	if pos[0] != "on" && pos[0] != "off" {
+		return errors.New("cluster maintenance needs on or off, then the member's name")
+	}
+	s, err := connect(e, *f.server)
+	if err != nil {
+		return err
+	}
+	defer s.client.Close()
+	res, err := s.client.SetMaintenance(ctx, pos[1], pos[0] == "on")
+	if err != nil {
+		return s.explain(err)
+	}
+	return output(e, *f.json, res, func(w io.Writer) error {
+		name := clean(res.Name)
+		if res.Maintenance {
+			fmt.Fprintf(w, "Maintenance ON for %s: its agent refuses every new task except stops; it follows within seconds. Clear it with: skepctl cluster maintenance off %s\n", name, name)
+			return nil
+		}
+		fmt.Fprintf(w, "Maintenance OFF for %s: its agent accepts new tasks again; it follows within seconds. Set it with: skepctl cluster maintenance on %s\n", name, name)
 		return nil
 	})
 }

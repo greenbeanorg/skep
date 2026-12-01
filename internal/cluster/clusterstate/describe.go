@@ -96,6 +96,13 @@ func (s state) describe(e Entry) (nodeID, name, address string, pins []string, a
 			fromMember(d.NodeID)
 			pins, at = nil, d.At
 		}
+	case TypeMemberMaintenance:
+		// The node's ID, name and the entry's time (step 8f-2, D4).
+		var d MemberMaintenance
+		if decodeData(e.Data, &d) == nil {
+			fromMember(d.NodeID)
+			address, pins, at = "", nil, d.At
+		}
 	}
 	return nodeID, name, address, pins, at
 }

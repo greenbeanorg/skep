@@ -46,6 +46,9 @@ type Agent interface {
 	// Health returns the agent's health status ("ok", "degraded",
 	// "unavailable").
 	Health(ctx context.Context) (string, error)
+	// Maintenance reads the agent's maintenance mode (step 8f-2, D19).
+	// Setup never sets it.
+	Maintenance(ctx context.Context) (MaintenanceStatus, error)
 	Drainer
 }
 
@@ -450,6 +453,9 @@ func (u *Upgrader) Upgrade(ctx context.Context) error {
 	drain, err := u.startDrain(ctx)
 	if err != nil {
 		return err
+	}
+	if m, merr := u.Agent.Maintenance(ctx); merr == nil && m.Enabled {
+		u.printf("  this node is in maintenance mode; it stays in maintenance after the upgrade (the flag is kept in agent.db)\n")
 	}
 	var dir string
 	var postponed bool

@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/greenbeanorg/skep/internal/agentproto"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterconf"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
 	"github.com/greenbeanorg/skep/internal/cluster/joincode"
@@ -73,6 +74,10 @@ type world struct {
 	drainUnfinished int
 	drainSetErr     error
 	drainGetErr     error
+	// The fake agent's maintenance mode (step 8f-2, D20).
+	maintenance      bool
+	maintenanceErr   error
+	maintenanceReads int
 	// serviceActions records "stop" and "start"; stages records the
 	// stage commands run as the service account.
 	serviceActions []string
@@ -141,6 +146,12 @@ func (w *world) env(euid int) env {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			return append([]clusterstate.JoinGuest(nil), w.guests...), w.guestErr
+		},
+		agentMaintenance: func(context.Context, string) (agentproto.Maintenance, error) {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			w.maintenanceReads++
+			return agentproto.Maintenance{Enabled: w.maintenance}, w.maintenanceErr
 		},
 		agentDrain: func(_ context.Context, _ string, method string) (drainAnswer, error) {
 			w.mu.Lock()

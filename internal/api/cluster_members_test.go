@@ -114,6 +114,8 @@ type fakeMembers struct {
 	actor   string
 	request string
 	removed memberapi.RemoveRequest
+
+	maintenance memberapi.MaintenanceRequest
 }
 
 func (f *fakeMembers) Status(context.Context) (memberapi.View, error) { return memberapi.View{}, f.err }
@@ -127,6 +129,11 @@ func (f *fakeMembers) Admit(_ context.Context, req memberapi.AdmitRequest) (memb
 func (f *fakeMembers) Withdraw(_ context.Context, req memberapi.WithdrawRequest) (memberapi.WithdrawResult, error) {
 	f.actor = req.Actor
 	return memberapi.WithdrawResult{Name: req.Name, NodeID: "n9", OpID: "op2"}, f.err
+}
+func (f *fakeMembers) Maintenance(_ context.Context, req memberapi.MaintenanceRequest) (memberapi.MaintenanceResult, error) {
+	f.actor, f.request, f.maintenance = req.Actor, req.RequestID, req
+	on := req.On != nil && *req.On
+	return memberapi.MaintenanceResult{Name: req.Name, NodeID: "n9", On: on, ClusterID: "c9", OpID: "op4", Outcome: memberapi.MaintenanceApplied}, f.err
 }
 func (f *fakeMembers) Remove(_ context.Context, req memberapi.RemoveRequest) (memberapi.RemoveResult, error) {
 	f.actor, f.removed = req.Actor, req
@@ -265,6 +272,8 @@ func TestDegradedSessionCannotChangeMembership(t *testing.T) {
 		{http.MethodPost, Prefix + "/cluster/admissions", `{"request":"` + joinRequest(t) + `"}`, ActionClusterAdmit},
 		{http.MethodDelete, Prefix + "/cluster/admissions/wu", "", ActionClusterWithdraw},
 		{http.MethodPost, Prefix + "/cluster/members/wu/remove", `{"cluster_id":"00000000-0000-4000-8000-000000000009"}`, ActionClusterRemove},
+		{http.MethodPost, Prefix + "/cluster/members/wu/maintenance", "", ActionClusterMaintenanceSet},
+		{http.MethodDelete, Prefix + "/cluster/members/wu/maintenance", "", ActionClusterMaintenanceClear},
 	} {
 		rec := e.serve(h, request{method: c.method, path: c.path, role: auth.RoleAdmin, body: c.body})
 		eb := errorOf(t, rec.Body.Bytes())
