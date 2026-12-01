@@ -352,8 +352,8 @@ forbidden`.
 | `guest-owner` | `GET /cluster/v1/guests/owner` | no | yes |
 
 `key-rotate` and `key-abort` (step 8b-2b) are root-only and local: no
-operation of `skep-api` changes a pin; `key rotate --api` arrives with
-forwarding (8e). Their own errors: `409 rotation_in_progress` (this node
+operation of `skep-api` changes a node key's pin; `key rotate --api`
+(step 8e-2b) uses no operation of its own. Their own errors: `409 rotation_in_progress` (this node
 or another member is rotating), `409 no_rotation` (abort without
 `rotate.json`), `409 refused` (abort once `node.key` has the new pin or
 `node.key.next` is gone; the leader or the state machine refused the add,
@@ -960,7 +960,9 @@ for the node; a single host creates none. A host creates its key, opens
 a listen address (`listen`, `join-request`), before it joins, and
 registers again in the cluster it joins. A key file that cannot be used
 is a health warning and is never replaced; a missing or wrong certificate
-is issued again with the same key; it is renewed as the node key is.
+is issued again with the same key; it is renewed as the node key is. Since
+step 8e-2b the key is replaced by `skep-cluster key rotate --api` and
+removed by `leave --wipe` (below).
 
 **The API pin.** Once the node is a member, `skep-api` registers the
 key's pin through the socket operation `api-key`; the entry is
@@ -996,7 +998,7 @@ only the routes this build forwards; every other path answers 404 with
 (served here: health, login, logout, session, password, users, roles,
 audit, cluster), `guest` (the path's ID names a guest; routed by its
 owner) or `node` (served here unless the request names another node with
-`?node=`). Step 8e-2a (below) forwards all but the VM serial console.
+`?node=`). Steps 8e-2a and 8e-2b (below) forward every one of them.
 Forwarded in 8e-1: `GET` of one VM or jail, their power
 actions, `GET /tasks/{id}` and `POST /tasks/{id}/cancel` (the last two
 only with `?node=`). A query string that cannot be parsed and a `node`
@@ -1061,7 +1063,7 @@ as step 8e-1's, with more routes.
 |---|---|---|
 | `local` | this node, never forwarded | health; login, logout, session, password; users; roles; audit; cluster (17 routes) |
 | `guest` | the owner of the path's guest ID | one VM or jail: `GET`, `PUT`, `DELETE`, power actions, snapshots (list, create, get, delete, rollback), clone; a jail's console log (21 routes) |
-| `guest`, not forwarded | this node | the VM serial console (until 8e-2b) |
+| `guest`, a stream | the owner, since 8e-2b | the VM serial console (1 route) |
 | `node` | this node, or the one `?node=` names | system; tasks (list, one, cancel); the VM and jail lists and creates; pools, datasets, media; templates and their sources; metrics (17 routes) |
 | `node path` | the node whose ID is in the path | `/nodes/{id}/hardware` |
 
@@ -1102,6 +1104,62 @@ there for another node's guest is the local `404`. Right after a create
 through another node, a third node may answer `404` for the new guest
 until it has applied the entry. Nothing looks a guest up by name across
 nodes; `skepctl cluster guests` lists them with their owners.
+
+## Step 8e-2b: the console through another node, replacing the API key (ADR 0013 amendment 10)
+
+Facts in
+[0013-evidence/8e2b-facts-20261201.md](../decisions/0013-evidence/8e2b-facts-20261201.md).
+No entry, operation, envelope field or check of a request changed.
+
+**The stream.** `internal/api` routes the console as a guest route
+(`forwardConsole` on the origin, `receiveConsole` on the owner);
+`internal/forward` opens it (`Client.OpenStream`: the same connection,
+envelope and mapping as a forwarded request, with a WebSocket handshake)
+and counts and ends the streams (`Streams`). One relay
+(`internal/api/console_relay.go`) serves a local console, the origin and
+the receiver. The origin accepts its client's WebSocket only after the
+receiver's 101; an error answer of the receiver is read in full by the
+origin's round tripper, since `websocket.Dial` keeps 1024 bytes of it.
+
+```
+client --wss--> skep-api (origin) --mTLS 8445, envelope--> skep-api (owner) --socket--> skep-agent --> guest
+        session, typing, quorum,      pins, pings          pin, user copy, role,
+        receiver's pin, every tick                         quorum, every tick
+```
+
+The checks, the close codes (4001, 4002, the new 4003) and the limits (8
+streams of one origin, 64 in all) are in amendment 10, sections 3 and 4.
+`http.Server.Close` leaves a hijacked connection open, so the node ends
+the streams itself: those it accepted when its listener closes, all of
+them when it stops or its key changes.
+
+**The API node key's files**, in `/var/db/skep/api/nodekey/`:
+
+| File | Written by | Renamed or deleted by |
+|---|---|---|
+| `node.key` | `skep-api`, once; the rename of the next key | `skep-api nodekey remove` deletes it |
+| `node.key.next` | `skep-api nodekey rotate` | the running `skep-api` renames it to `node.key`; `skep-api nodekey remove` deletes it; the service never does |
+| `node.crt` | `skep-api` (issue, renewal, switch) | `skep-api nodekey remove` |
+
+`skep-api nodekey rotate | status | remove` are local commands: as root
+they give up root for the owner of the state directory before anything is
+opened. `skep-cluster key rotate --api` and `leave --wipe` run the fixed
+program `/usr/local/sbin/skep-api` as the API account with fixed arguments
+and environment, 30 s, and at most 64 KiB of each output; a pin is used
+only when it has a pin's shape. The running `skep-api` does the rest
+(`internal/forward/replace.go`, every second and at every peers answer):
+
+1. hold the key in memory against `node.key` (gone: forget it; another
+   key: forwarding off);
+2. while `node.key.next` exists, register its pin, never the current
+   one's;
+3. when the member entry has it: rename, sync, load, check, adopt, end the
+   streams, audit, in this order.
+
+**Limits.** A replacement needs every member up and has no abort; for a
+second or two forwards to and from the node are refused; with a member
+down it waits, with the old key in use. The web interface shows 4002 and
+4003 as any other close.
 
 ## Step 8d-1: the guest inventory
 
@@ -1329,7 +1387,8 @@ root (never in a shipped build).
   it until it returns, is removed, or the rotation is aborted (only while
   the rotating node still uses its old key). One rotation in the cluster
   at a time, and none while an admission is pending or a member joins.
-  `skep-api`'s node-to-node key (`--api`) arrives with 8e-2b.
+  `skep-api`'s node-to-node key (`--api`, step 8e-2b) waits for every
+  member too, and has no abort.
 - The cluster audit can be rewritten from the start by a compromised
   `skep-cluster` on its own node, and a cut-off tail cannot be detected;
   the other members' audits are the cross-check (no external anchor in

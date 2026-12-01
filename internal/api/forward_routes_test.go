@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/coder/websocket"
+
 	"github.com/greenbeanorg/skep/internal/agentproto"
 	"github.com/greenbeanorg/skep/internal/auth"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
@@ -32,6 +34,16 @@ type recAgent struct {
 	got  []agentCall
 	vms  map[string]models.VM
 	cts  map[string]models.Container
+	// console, when set, opens consoles; without it no VM runs.
+	console func(ctx context.Context, id string) (*websocket.Conn, error)
+}
+
+func (a *recAgent) DialConsole(ctx context.Context, id string) (*websocket.Conn, error) {
+	a.rec(ctx, "DialConsole", id)
+	if a.console == nil {
+		return nil, &models.Error{Code: models.CodeVMNotRunning, Message: "the virtual machine is not running"}
+	}
+	return a.console(ctx, id)
 }
 
 func newRecAgent(node string) *recAgent {
@@ -447,14 +459,10 @@ func TestEveryGuestRouteByOwner(t *testing.T) {
 			if rt.fwd && (r.f.count() == 1) != want {
 				t.Errorf("%s %s, %s: %d forwards, %d %s", rt.method, rt.path, c.name, r.f.count(), rec.Code, rec.Body)
 			}
-			if !rt.fwd { // the serial console: local whatever the owner
-				if r.f.count() != 0 || rec.Header().Get(models.NodeHeader) != "" {
-					t.Errorf("%s %s, %s: forwarded", rt.method, rt.path, c.name)
-				}
-				continue
-			}
+			// This node's agent refuses its console: no VM runs.
+			refused := rt.path == consolePath && rec.Code == http.StatusConflict
 			switch {
-			case c.code == 0 && (rec.Code >= 300 || len(agent.take()) == 0):
+			case c.code == 0 && ((rec.Code >= 300 && !refused) || len(agent.take()) == 0):
 				t.Errorf("%s %s, %s: not served here: %d %s", rt.method, rt.path, c.name, rec.Code, rec.Body)
 			case c.code != 0 && rec.Code != c.code:
 				t.Errorf("%s %s, %s: %d %s", rt.method, rt.path, c.name, rec.Code, rec.Body)
@@ -554,7 +562,7 @@ func TestEveryRouteAcrossThreeNodes(t *testing.T) {
 		"POST /vms": `{"name":"new-vm"}`, "POST /containers": `{"name":"new-ct","template_id":"x"}`,
 	}
 	for _, rt := range newHandler(Options{}).routes() {
-		if !rt.fwd {
+		if !rt.fwd || rt.path == consolePath { // a stream: console_forward_test.go
 			continue
 		}
 		key := rt.method + " " + rt.path

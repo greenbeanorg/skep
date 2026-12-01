@@ -131,6 +131,16 @@ func refusedKey(err error) bool {
 	return errors.As(err, &op) && op.Op == "remote error" && strings.Contains(op.Err.Error(), "bad certificate")
 }
 
+// NodeError reports whether code is one of the four public codes of a
+// forward that could not be made (D35).
+func NodeError(code string) bool {
+	switch code {
+	case models.CodeNodeUnreachable, models.CodeNodeBehind, models.CodeNodeClockSkew, models.CodeNodeVersionMismatch:
+		return true
+	}
+	return false
+}
+
 func nodeDetails(p peerapi.Peer, outcome string) map[string]any {
 	return map[string]any{"node_id": p.NodeID, "node_name": p.Name, "outcome": outcome}
 }
@@ -171,14 +181,23 @@ func timeLimit(method string) time.Duration {
 // Forward sends req to the peer's node listener and maps the outcome
 // (D35). The caller has checked that the peer is usable and its clock.
 func (c *Client) Forward(ctx context.Context, p peerapi.Peer, req Request) Result {
-	ctx, cancel := context.WithTimeout(ctx, timeLimit(req.Method))
+	return c.run(ctx, p, req.Method, func(ctx context.Context) (int, http.Header, []byte, error) { return c.send(ctx, p, req) })
+}
+
+// attempt makes one attempt: the receiver's answer, or an error.
+type attempt func(ctx context.Context) (int, http.Header, []byte, error)
+
+// run makes attempts within the method's time limit, repeats included,
+// and maps the outcome (D35).
+func (c *Client) run(ctx context.Context, p peerapi.Peer, method string, send attempt) Result {
+	ctx, cancel := context.WithTimeout(ctx, timeLimit(method))
 	defer cancel()
 	var res Result
 	sentOnce := false
 	deadline := c.now().Add(retryFor)
 	for {
 		res.Attempts++
-		status, header, body, err := c.send(ctx, p, req)
+		status, header, body, err := send(ctx)
 		switch {
 		case errors.Is(err, ErrTooLarge):
 			res.Err = &models.Error{Code: models.CodeInvalidRequest, Message: "the request's envelope would be larger than 4096 bytes (a long idempotency key or path); nothing was sent"}
@@ -244,82 +263,114 @@ func (c *Client) sleep(ctx context.Context) bool {
 	}
 }
 
-// send makes one attempt with a new envelope.
-func (c *Client) send(ctx context.Context, p peerapi.Peer, req Request) (int, http.Header, []byte, error) {
+// prepare makes what one attempt sends: the URL, the headers with a new
+// envelope, and the transport that makes the pinned handshake. Its error
+// is ErrTooLarge or a notSentError.
+func (c *Client) prepare(p peerapi.Peer, req Request) (string, http.Header, *http.Transport, error) {
+	fail := func(err error) (string, http.Header, *http.Transport, error) {
+		return "", nil, nil, &notSentError{err}
+	}
 	key := c.id.Key()
 	if key == nil {
-		return 0, nil, nil, &notSentError{errors.New("this node has no API node key")}
+		return fail(errors.New("this node has no API node key"))
 	}
 	a, _ := c.peers.Current()
 	host, _, err := net.SplitHostPort(p.Address)
 	if err != nil {
-		return 0, nil, nil, &notSentError{fmt.Errorf("the peer's address %q is not ip:port", p.Address)}
+		return fail(fmt.Errorf("the peer's address %q is not ip:port", p.Address))
 	}
 	addr := net.JoinHostPort(host, strconv.Itoa(c.port))
 	u, err := url.Parse("https://" + addr + req.URI)
 	if err != nil {
-		return 0, nil, nil, &notSentError{err}
+		return fail(err)
 	}
 	spki, err := key.PublicKeyDER()
 	if err != nil {
-		return 0, nil, nil, &notSentError{err}
+		return fail(err)
 	}
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
-		return 0, nil, nil, &notSentError{err}
+		return fail(err)
 	}
 	now := c.now().UnixMilli()
 	env, err := Seal(Payload{V: 1, ClusterID: a.ClusterID, Origin: a.NodeID, OriginKey: base64.StdEncoding.EncodeToString(spki),
 		Target: p.NodeID, UserID: req.UserID, Epoch: req.Epoch, RequestID: req.RequestID, IdempotencyKey: req.IdempotencyKey,
 		SourceIP: req.SourceIP, Method: req.Method, Path: u.RequestURI(), BodySHA256: BodyHash(req.Body),
 		IssuedAt: now, ExpiresAt: now + Lifetime.Milliseconds(), Nonce: hex.EncodeToString(nonce)}, key)
-	if err != nil {
-		if errors.Is(err, ErrTooLarge) {
-			return 0, nil, nil, err
-		}
-		return 0, nil, nil, &notSentError{err}
+	if errors.Is(err, ErrTooLarge) {
+		return "", nil, nil, err
 	}
-	hr, err := http.NewRequestWithContext(ctx, req.Method, u.String(), strings.NewReader(string(req.Body)))
 	if err != nil {
-		return 0, nil, nil, &notSentError{err}
+		return fail(err)
 	}
 	// Besides the envelope only these three (D22): never Cookie,
 	// Authorization or Origin.
-	hr.Header = http.Header{}
-	hr.Header.Set(Header, env)
+	h := http.Header{}
+	h.Set(Header, env)
 	if req.ContentType != "" {
-		hr.Header.Set("Content-Type", req.ContentType)
+		h.Set("Content-Type", req.ContentType)
 	}
 	if req.IdempotencyKey != "" {
-		hr.Header.Set(agentproto.HeaderIdempotencyKey, req.IdempotencyKey)
+		h.Set(agentproto.HeaderIdempotencyKey, req.IdempotencyKey)
 	}
 	if req.RequestID != "" {
-		hr.Header.Set("X-Request-ID", req.RequestID)
+		h.Set("X-Request-ID", req.RequestID)
 	}
 	// An empty User-Agent is not sent; with compression off no
 	// Accept-Encoding is added.
-	hr.Header["User-Agent"] = []string{""}
-	tr := &http.Transport{
+	h["User-Agent"] = []string{""}
+	return u.String(), h, &http.Transport{
 		DisableKeepAlives:  true,
 		DisableCompression: true,
 		TLSNextProto:       map[string]func(string, *tls.Conn) http.RoundTripper{},
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			return c.dialTLS(ctx, network, addr, key, p.APIPin)
 		},
+	}, nil
+}
+
+// noRedirect makes a client return a redirect as any other answer.
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// sendError marks an error after which the receiver cannot have parsed
+// the request.
+func sendError(err error) error {
+	var ns *notSentError
+	if errors.As(err, &ns) || refusedKey(err) {
+		return &notSentError{err}
 	}
-	defer tr.CloseIdleConnections()
-	resp, err := (&http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(hr)
+	return err
+}
+
+// readAnswer reads an answer's body in full, up to MaxAnswer.
+func readAnswer(r io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, MaxAnswer+1))
+	if err != nil || len(body) > MaxAnswer {
+		return nil, fmt.Errorf("the answer could not be read in full: %v", err)
+	}
+	return body, nil
+}
+
+// send makes one attempt with a new envelope.
+func (c *Client) send(ctx context.Context, p peerapi.Peer, req Request) (int, http.Header, []byte, error) {
+	u, h, tr, err := c.prepare(p, req)
 	if err != nil {
-		var ns *notSentError
-		if errors.As(err, &ns) || refusedKey(err) {
-			return 0, nil, nil, &notSentError{err}
-		}
 		return 0, nil, nil, err
 	}
+	hr, err := http.NewRequestWithContext(ctx, req.Method, u, strings.NewReader(string(req.Body)))
+	if err != nil {
+		return 0, nil, nil, &notSentError{err}
+	}
+	hr.Header = h
+	defer tr.CloseIdleConnections()
+	resp, err := (&http.Client{Transport: tr, CheckRedirect: noRedirect}).Do(hr)
+	if err != nil {
+		return 0, nil, nil, sendError(err)
+	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxAnswer+1))
-	if err != nil || len(body) > MaxAnswer {
-		return 0, nil, nil, fmt.Errorf("the answer could not be read in full: %v", err)
+	body, err := readAnswer(resp.Body)
+	if err != nil {
+		return 0, nil, nil, err
 	}
 	return resp.StatusCode, resp.Header, body, nil
 }

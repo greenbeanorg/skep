@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/coder/websocket"
+
 	"github.com/greenbeanorg/skep/internal/agentproto"
 	"github.com/greenbeanorg/skep/internal/audit"
 	"github.com/greenbeanorg/skep/internal/auth"
@@ -29,6 +31,13 @@ type Forwarding interface {
 	// Forward sends the request to a usable peer and maps the outcome
 	// (D34, D35).
 	Forward(ctx context.Context, p peerapi.Peer, req forward.Request) forward.Result
+	// OpenStream opens a console on a usable peer (step 8e-2b, D2, D3).
+	OpenStream(ctx context.Context, p peerapi.Peer, req forward.Request) (*websocket.Conn, forward.Result)
+	// Streams counts the streams and ends them.
+	Streams() *forward.Streams
+	// PeerHasKey reports whether the node is a usable peer now whose API
+	// pin is pin.
+	PeerHasKey(nodeID, pin string) bool
 }
 
 // ActionForwardSend is the origin's access audit action of a forwarded
@@ -116,6 +125,10 @@ func (h *handler) routeElsewhere(rt route, w http.ResponseWriter, r *http.Reques
 		}
 		owner := peerapi.Peer{NodeID: g.Owner, Name: g.OwnerName}
 		if !listUsable(a, fresh) {
+			if rt.path == consolePath {
+				h.finishForward(rt, w, r, owner, forward.Result{Err: forward.Unreachable(owner, "this node has no current peer list")})
+				return true
+			}
 			h.writeForwardError(w, r, forward.Unreachable(owner, "this node has no current peer list"))
 			return true
 		}
@@ -199,6 +212,10 @@ func (h *handler) forwardTo(rt route, w http.ResponseWriter, r *http.Request, a 
 		h.finishForward(rt, w, r, p, forward.Result{Err: e})
 		return
 	}
+	if rt.path == consolePath {
+		h.forwardConsole(rt, w, r, p)
+		return
+	}
 	var body []byte
 	var err error
 	// No route reads the body of a GET, HEAD or DELETE: it is not sent,
@@ -240,6 +257,9 @@ func (h *handler) finishForward(rt route, w http.ResponseWriter, r *http.Request
 			e.Outcome = audit.Failure
 		}
 		h.writeAudit(r, e)
+	}
+	if rt.path == consolePath {
+		h.auditConsoleNotOpened(r, p, res)
 	}
 	if res.Err != nil {
 		h.writeForwardError(w, r, res.Err)

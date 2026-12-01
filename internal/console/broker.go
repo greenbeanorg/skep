@@ -168,6 +168,10 @@ type Who struct {
 	PeerUID   uint32
 	RequestID string
 	SourceIP  string
+	// OriginNode and Envelope come with a request another node's skep-api
+	// forwarded (step 8e-2b, D13); they are recorded, not verified here.
+	OriginNode string
+	Envelope   string
 }
 
 // Session is one attached client.
@@ -235,6 +239,9 @@ func (b *Broker) writeAudit(ctx context.Context, e audit.Entry) {
 }
 
 func entry(who Who, vmID, action string, phase audit.Phase, outcome audit.Outcome, details map[string]any) audit.Entry {
+	if who.OriginNode != "" {
+		details["origin_node"], details["envelope"] = who.OriginNode, who.Envelope
+	}
 	return audit.Entry{
 		ActorID: who.Actor.ID, ActorName: who.Actor.Name, PeerUID: who.PeerUID,
 		Action: action, ResourceType: models.VMResource, ResourceID: vmID,

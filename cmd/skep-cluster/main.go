@@ -19,6 +19,7 @@
 //	skep-cluster listen -none                close the listener of a node that is alone (root)
 //	skep-cluster key rotate [-wait D]        rotate this node's key (root)
 //	skep-cluster key rotate --abort          abort this node's key rotation (root)
+//	skep-cluster key rotate --api [-wait D]  replace skep-api's node-to-node key (root)
 //	skep-cluster audit verify [-dir DIR]     verify this node's cluster audit (root)
 //	skep-cluster status [-json]              show the node and its cluster
 //	skep-cluster health                      show the service's health
@@ -128,6 +129,10 @@ type env struct {
 	// hostImportState reads the state of the import of the host's users
 	// ("skep-api admin list --import-state"), the same way.
 	hostImportState func(ctx context.Context) (string, error)
+	// apiNodeKey runs "skep-api nodekey ACTION" as the API account and
+	// returns what it printed (step 8e-2b, D20, D22). Root never opens the
+	// API's state directory itself.
+	apiNodeKey func(ctx context.Context, action string) ([]string, error)
 }
 
 func realEnv() env {
@@ -182,6 +187,7 @@ func realEnv() env {
 			}
 			return lines[0], nil
 		},
+		apiNodeKey: hostNodeKey,
 	}
 }
 
@@ -191,47 +197,76 @@ const skepAPI = "/usr/local/sbin/skep-api"
 // maxHostOutput is the most of skep-api's output hostAdmin reads (F6d).
 const maxHostOutput = 1 << 20
 
-// hostAdmin runs "skep-api admin list" (with or without --import-state)
-// as the API account (the owner of api.db, which the skep-cluster account
-// cannot read), with a fixed program, fixed arguments and a fixed
-// environment, and returns its lines. Its output is shown, never followed,
-// and at most 1 MiB of it is read.
+// maxNodeKeyOutput is the most of each output of "skep-api nodekey" read
+// (step 8e-2b, D20).
+const maxNodeKeyOutput = 64 << 10
+
+// hostAdmin runs "skep-api admin list" (with or without --import-state).
+// Its output is shown, never followed, and at most 1 MiB of it is read.
 func hostAdmin(ctx context.Context, args ...string) ([]string, error) {
+	lines, _, err := runSkepAPI(ctx, skepAPI, maxHostOutput, args...)
+	return lines, err
+}
+
+// hostNodeKey runs "skep-api nodekey ACTION", one of three fixed actions;
+// an error carries what it said, cleaned.
+func hostNodeKey(ctx context.Context, action string) ([]string, error) {
+	switch action {
+	case "rotate", "status", "remove":
+	default:
+		return nil, fmt.Errorf("unknown nodekey action %q", action)
+	}
+	lines, said, err := runSkepAPI(ctx, skepAPI, maxNodeKeyOutput, "nodekey", action)
+	if err != nil && said != "" {
+		err = fmt.Errorf("%w: %s", err, termSafe(said))
+	}
+	return lines, err
+}
+
+// limitedBuffer keeps the first max bytes written to it.
+type limitedBuffer struct {
+	bytes.Buffer
+	max int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if n := b.max - b.Len(); n > 0 {
+		_, _ = b.Buffer.Write(p[:min(n, len(p))])
+	}
+	return len(p), nil
+}
+
+// runSkepAPI runs the installed skep-api as the API account (the owner of
+// its state directory, which neither root opens nor the skep-cluster
+// account can), with a fixed program, fixed arguments and a fixed
+// environment, and returns its lines and what it said on stderr, at most
+// max bytes of each.
+func runSkepAPI(ctx context.Context, program string, max int, args ...string) ([]string, string, error) {
 	acct, err := sysaccount.Lookup(clusterconf.APIAccount)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if acct.UID == 0 {
-		return nil, errors.New("the API account must not be root")
+		return nil, "", errors.New("the API account must not be root")
 	}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, skepAPI, args...)
+	cmd := exec.CommandContext(cctx, program, args...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"}
 	cmd.Dir = "/"
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: acct.UID, Gid: acct.GID, Groups: []uint32{}}}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("skep-api %s: %w", strings.Join(args, " "), err)
-	}
-	out, rerr := io.ReadAll(io.LimitReader(stdout, maxHostOutput))
-	_, _ = io.Copy(io.Discard, stdout) // the rest, so the child is not blocked
-	if err := cmd.Wait(); err != nil {
-		return nil, fmt.Errorf("skep-api %s: %w", strings.Join(args, " "), err)
-	}
-	if rerr != nil {
-		return nil, rerr
+	stdout, stderr := &limitedBuffer{max: max}, &limitedBuffer{max: max}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	if err := cmd.Run(); err != nil {
+		return nil, strings.TrimSpace(stderr.String()), fmt.Errorf("skep-api %s: %w", strings.Join(args, " "), err)
 	}
 	var lines []string
-	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	for _, l := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
 		if l = strings.TrimSpace(l); l != "" && len(lines) < 2000 {
 			lines = append(lines, l)
 		}
 	}
-	return lines, nil
+	return lines, "", nil
 }
 
 // runAsAccount runs this same executable, with a fixed environment, as the
@@ -340,6 +375,7 @@ const usage = `usage:
   skep-cluster leave --wipe [-cluster-id ID]                   wipe: a new one-node cluster, new key, no listener (root)
   skep-cluster key rotate [-wait D]                            rotate this node's key (root, on a member)
   skep-cluster key rotate --abort                              abort it, while this node still uses its old key (root)
+  skep-cluster key rotate --api [-wait D]                      replace skep-api's node-to-node key (root, on a member)
   skep-cluster audit verify [-dir DIR]                         verify this node's cluster audit (root, read-only)
   skep-cluster status [-json]                                  show the node and its cluster (root or skep)
   skep-cluster health                                          show the service's health (root or skep)

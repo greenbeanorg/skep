@@ -293,7 +293,9 @@ client that attaches later sees what came before. Up to four clients can
 attach at once; their input all goes to the guest.
 
 A console is a login on the guest, so it needs its own permission,
-`vm:console`. It ends when the session ends (checked every minute).
+`vm:console`. It ends when the session ends (checked every minute). In a
+cluster any node opens it (since step 8e-2b;
+[the close codes](cluster.md#forwarding-between-nodes-steps-8e-1-to-8e-2b)).
 Typing in it counts as using the session; output from the guest does not,
 so a console left open on an unattended screen logs out like any other
 page. Every attachment is in both audit logs.

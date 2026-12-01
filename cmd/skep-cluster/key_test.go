@@ -61,8 +61,8 @@ const (
 )
 
 // "skep-cluster key rotate": exit 0 once the old pin is gone, 3 when the
-// wait ends first (saying what it waits for), refusals passed on, --api
-// refused, root only.
+// wait ends first (saying what it waits for), refusals passed on, root
+// only.
 func TestKeyRotateCommand(t *testing.T) {
 	w := newWorld(t)
 	k := &keyService{rotate: localapi.RotateResult{OldPin: kOld, NewPin: kNew, OpID: "op", AddIndex: 9}}
@@ -95,9 +95,6 @@ func TestKeyRotateCommand(t *testing.T) {
 	w.out.Reset()
 	if err := run(context.Background(), []string{"key", "rotate", "--abort", "-socket", sock}, w.env(0)); err != nil || !strings.Contains(w.out.String(), "Aborted:") {
 		t.Fatalf("abort: %v\n%s", err, w.out.String())
-	}
-	if err := run(context.Background(), []string{"key", "rotate", "--api"}, w.env(0)); err == nil || !strings.Contains(err.Error(), "step 8e") {
-		t.Fatalf("--api: %v", err)
 	}
 	if err := run(context.Background(), []string{"key", "rotate", "-socket", sock}, w.env(1000)); err == nil || !strings.Contains(err.Error(), "must be run as root") {
 		t.Fatalf("as a user: %v", err)

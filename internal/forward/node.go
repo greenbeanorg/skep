@@ -12,7 +12,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/coder/websocket"
+
+	"github.com/greenbeanorg/skep/internal/auth"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
+	"github.com/greenbeanorg/skep/internal/cluster/layout"
 	"github.com/greenbeanorg/skep/internal/cluster/nodekey"
 	"github.com/greenbeanorg/skep/internal/cluster/peerapi"
 	"github.com/greenbeanorg/skep/internal/ids"
@@ -45,9 +49,12 @@ type NodeOptions struct {
 	Cluster Cluster
 	Users   UserLookup
 	// Port is the node listener's port; 0 is Port.
-	Port   int
-	Now    func() time.Time
-	Logger *slog.Logger
+	Port int
+	// Switched records a replacement of the API node key (step 8e-2b,
+	// D16). Optional.
+	Switched func(ctx context.Context, oldPin, newPin string)
+	Now      func() time.Time
+	Logger   *slog.Logger
 }
 
 // Node is skep-api's forwarding state: the API node key, the peers copy,
@@ -60,10 +67,21 @@ type Node struct {
 	peers  *Peers
 	recv   *Receiver
 	client *Client
+	// streams are the forwarded consoles open now.
+	streams *Streams
+	// syncKeyDir syncs KeyDir; tests stop the switch there.
+	syncKeyDir func() error
 
-	mu        sync.Mutex
-	key       *nodekey.Key
-	keyErr    error
+	mu  sync.Mutex
+	key *nodekey.Key
+	// keyErr is why the key may not be used; Key is nil while it is set.
+	keyErr error
+	// nextPin is the pin of the waiting next key (D16), nextErr why the
+	// next key cannot be used, switching the pin of a next key whose
+	// rename this process did and whose switch is not complete.
+	nextPin   string
+	nextErr   error
+	switching string
 	handler   http.Handler
 	listener  *NodeListener
 	listenErr error
@@ -84,7 +102,8 @@ func NewNode(o NodeOptions) *Node {
 	if o.Port == 0 {
 		o.Port = Port
 	}
-	n := &Node{o: o, log: o.Logger, now: o.Now}
+	n := &Node{o: o, log: o.Logger, now: o.Now, streams: NewStreams()}
+	n.syncKeyDir = func() error { return layout.SyncDir(o.KeyDir) }
 	n.peers = NewPeers(o.Cluster, o.Logger, o.Now)
 	n.recv = NewReceiver(n.peers, o.Users, o.Now)
 	n.client = NewClient(n, n.peers, o.Now)
@@ -114,10 +133,34 @@ func (n *Node) Forward(ctx context.Context, p peerapi.Peer, req Request) Result 
 	return n.client.Forward(ctx, p, req)
 }
 
-// Key implements Identity: the API node key, or nil.
+// OpenStream opens a stream to a usable peer (Client.OpenStream).
+func (n *Node) OpenStream(ctx context.Context, p peerapi.Peer, req Request) (*websocket.Conn, Result) {
+	return n.client.OpenStream(ctx, p, req)
+}
+
+// Streams holds the streams open now.
+func (n *Node) Streams() *Streams { return n.streams }
+
+// PeerHasKey reports whether the peers copy is fresh and the node is a
+// usable peer whose API pin is pin (D5, D9).
+func (n *Node) PeerHasKey(nodeID, pin string) bool {
+	p, ok := n.peers.ByAPIPin(pin)
+	return ok && p.NodeID == nodeID
+}
+
+// StreamUser reads a user from this node's copy (D9).
+func (n *Node) StreamUser(ctx context.Context, id string) (auth.User, error) {
+	return n.o.Users.UserByID(ctx, id)
+}
+
+// Key implements Identity: the API node key, or nil while it may not be
+// used.
 func (n *Node) Key() *nodekey.Key {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.keyErr != nil {
+		return nil
+	}
 	return n.key
 }
 
@@ -141,6 +184,7 @@ func (n *Node) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			n.closeListener()
+			n.streams.stop()
 			<-done
 			return
 		case <-changed:
@@ -155,6 +199,9 @@ func (n *Node) Step(ctx context.Context) {
 	if !fresh {
 		return
 	}
+	if !n.checkKey(ctx, a) {
+		return
+	}
 	if a.ListenAddress == "" {
 		// A host without a listen address opens no port and creates no
 		// key.
@@ -165,7 +212,9 @@ func (n *Node) Step(ctx context.Context) {
 	if key == nil {
 		return
 	}
-	n.register(ctx, a, key)
+	if !n.replaceKey(ctx, a, key) {
+		n.register(ctx, a, key.Pin())
+	}
 	n.ensureListener(a.ListenAddress, key)
 }
 
@@ -186,6 +235,11 @@ func (n *Node) ensureKey(nodeID string) *nodekey.Key {
 	var repaired error
 	if err = os.MkdirAll(n.o.KeyDir, 0o700); err == nil {
 		err = os.Chmod(n.o.KeyDir, 0o700)
+	}
+	if err == nil {
+		// A rename of the next key whose sync an earlier process did not
+		// complete is synced before its key is used.
+		err = n.syncKeyDir()
 	}
 	if err == nil {
 		if nodekey.Exists(n.o.KeyDir) {
@@ -225,12 +279,18 @@ func (n *Node) renew(key *nodekey.Key, nodeID string) {
 	}
 }
 
+// maySetPin reports whether the answer says this node may change its own
+// API pin now, and that pin.
+func maySetPin(a peerapi.PeersAnswer) (string, bool) {
+	self, ok := a.Self()
+	return self.APIPin, ok && !a.Joining && !a.Removed && !a.Stalled && a.Current && self.State == clusterstate.StateMember
+}
+
 // register asks skep-cluster to set this node's API pin (D15), at most
 // once every 10 s, while the answer says this node is a member whose API
-// pin is not the key's.
-func (n *Node) register(ctx context.Context, a peerapi.PeersAnswer, key *nodekey.Key) {
-	self, ok := a.Self()
-	if a.Joining || a.Removed || a.Stalled || !a.Current || !ok || self.State != clusterstate.StateMember || self.APIPin == key.Pin() {
+// pin is not pin.
+func (n *Node) register(ctx context.Context, a peerapi.PeersAnswer, pin string) {
+	if cur, ok := maySetPin(a); !ok || cur == pin {
 		return
 	}
 	n.mu.Lock()
@@ -246,7 +306,7 @@ func (n *Node) register(ctx context.Context, a peerapi.PeersAnswer, key *nodekey
 	if err != nil {
 		return
 	}
-	res, err := n.o.Cluster.APIKey(ctx, peerapi.APIKeyRequest{Pin: key.Pin(), OpID: op})
+	res, err := n.o.Cluster.APIKey(ctx, peerapi.APIKeyRequest{Pin: pin, OpID: op})
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if err != nil {
@@ -257,7 +317,7 @@ func (n *Node) register(ctx context.Context, a peerapi.PeersAnswer, key *nodekey
 		return
 	}
 	n.regErr = ""
-	n.log.Info("the API node key is registered in the membership", "pin", key.Pin(), "index", res.Index, "outcome", res.Outcome)
+	n.log.Info("the API node key is registered in the membership", "pin", pin, "index", res.Index, "outcome", res.Outcome)
 }
 
 // ensureListener opens, moves or keeps the node listener (D16).
@@ -274,6 +334,7 @@ func (n *Node) ensureListener(listen string, key *nodekey.Key) {
 			return
 		}
 		_ = l.Close()
+		n.streams.endAll(true)
 		n.log.Info("node listener closed: the listen address changed", "address", l.Addr().String())
 	}
 	n.mu.Lock()
@@ -309,6 +370,8 @@ func (n *Node) closeListener() {
 	n.mu.Unlock()
 	if l != nil {
 		_ = l.Close()
+		// http.Server.Close leaves the streams it accepted open (D11).
+		n.streams.endAll(true)
 		n.log.Info("node listener closed", "address", l.Addr().String())
 	}
 }
@@ -336,14 +399,33 @@ func (n *Node) Health(context.Context) string {
 	}
 	n.mu.Lock()
 	key, keyErr, l, listenErr, regErr := n.key, n.keyErr, n.listener, n.listenErr, n.regErr
+	nextPin, nextErr, switching := n.nextPin, n.nextErr, n.switching
 	n.mu.Unlock()
+	if nextErr != nil {
+		msg := "the new API node key cannot be used, the current one stays in use: "
+		if switching != "" {
+			msg = "the new API node key is registered but the switch to it is not complete: "
+		}
+		out = append(out, msg+nextErr.Error())
+	}
 	switch {
 	case keyErr != nil:
 		out = append(out, "the API node key cannot be used: "+keyErr.Error())
 	case key == nil:
 		out = append(out, "the API node key does not exist yet")
 	default:
-		if self, ok := a.Self(); ok && self.APIPin != key.Pin() {
+		self, ok := a.Self()
+		waiting := nextPin != "" && self.APIPin != nextPin
+		switch {
+		case switching != "":
+			// nextErr says why it is not complete.
+		case ok && waiting:
+			msg := "a new API node key (" + nextPin + ") waits to be registered; every member must be up"
+			if regErr != "" {
+				msg += " (last answer: " + regErr + ")"
+			}
+			out = append(out, msg)
+		case ok && nextPin == "" && self.APIPin != key.Pin():
 			msg := "the API node key is not registered in the membership yet"
 			if regErr != "" {
 				msg += " (last answer: " + regErr + ")"

@@ -103,9 +103,9 @@ info:
     answer `503 agent_version_mismatch`; restarting both
     (`skep-setup upgrade`) clears it.
 
-    In a cluster (steps 8e-1 and 8e-2a) a request for one VM or one jail
-    by its ID is forwarded to the node that owns the guest (all but the
-    VM's serial console), and the routes about a node (system, tasks, the
+    In a cluster (steps 8e-1 to 8e-2b) a request for one VM or one jail
+    by its ID is forwarded to the node that owns the guest (the VM's
+    serial console as a stream), and the routes about a node (system, tasks, the
     VM and jail lists and creates, storage, templates, metrics) take a
     `node` query parameter (a node ID or name) that sends them to that
     node; `/nodes/{id}/hardware` goes by the ID in its path. Lists are not
@@ -1439,6 +1439,25 @@ paths:
         console the quorum gate would now refuse to open (the node has no
         quorum, or the session is degraded) closes with code 4002 and a
         reason the client can show, recorded as `request.no_quorum`.
+
+        In a cluster the console of a VM on another node is forwarded to
+        the VM's owner: the `101` carries `Skep-Node`, and a refusal of
+        the owner (`409`, `403`, its own `503 no_quorum`) or one of the
+        four `node_*` codes answers before the upgrade. `node_unreachable`
+        with `details.reason` `busy`: the owner already serves 8 consoles
+        to this node, or 64 in all. Both nodes check once a minute. The
+        close codes:
+
+        - `4001`: the session ended, expired or was revoked; for a
+          forwarded console also when, in the owner's copy, the user is
+          gone or disabled, has new credentials, or no longer has
+          `vm:console`.
+        - `4002`: the node has no quorum or the session is degraded; for a
+          forwarded console also when the owner has no quorum or cannot
+          read its copy of the users.
+        - `4003` (only a forwarded console): the connection between the
+          two nodes ended, or one node no longer accepts the other's key.
+          Open the console again.
 
         Attachment and detachment are recorded in the access audit log and
         in the agent's operation audit log (`vm.console.attach`,

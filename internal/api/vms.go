@@ -10,6 +10,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/audit"
 	"github.com/greenbeanorg/skep/internal/auth"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
+	"github.com/greenbeanorg/skep/internal/forward"
 	"github.com/greenbeanorg/skep/internal/httpkit"
 	"github.com/greenbeanorg/skep/pkg/models"
 )
@@ -48,7 +49,7 @@ func (h *handler) vmRoutes() []route {
 		{http.MethodPut, "/vms/{id}", auth.PermVMWrite, nil, h.updateVM, needsQuorum, scopeGuest, true},
 		{http.MethodDelete, "/vms/{id}", auth.PermVMDelete, nil, h.deleteVM, needsQuorum, scopeGuest, true},
 		{http.MethodPost, "/vms/{id}/actions", auth.PermVMPower, nil, h.vmAction, servedWithoutQuorum, scopeGuest, true},
-		{http.MethodGet, "/vms/{id}/console/serial", auth.PermVMConsole, nil, h.vmConsole, needsQuorum, scopeGuest, false},
+		{http.MethodGet, "/vms/{id}/console/serial", auth.PermVMConsole, nil, h.vmConsole, needsQuorum, scopeGuest, true},
 		{http.MethodGet, "/vms/{id}/snapshots", auth.PermVMRead, nil, h.listSnapshots, servedWithoutQuorum, scopeGuest, true},
 		{http.MethodPost, "/vms/{id}/snapshots", auth.PermVMSnapshot, nil, h.createSnapshot, needsQuorum, scopeGuest, true},
 		{http.MethodGet, "/vms/{id}/snapshots/{sid}", auth.PermVMRead, nil, h.getSnapshot, servedWithoutQuorum, scopeGuest, true},
@@ -144,30 +145,41 @@ func withIdempotencyKey(w http.ResponseWriter, r *http.Request) (*http.Request, 
 // operation on which VM, and whether the agent accepted it. The operation
 // itself is in the agent's log, with the same request ID.
 func (h *handler) auditVM(r *http.Request, action, id string, task *models.Task, err error) {
+	var details map[string]any
+	if task != nil && err == nil {
+		details = map[string]any{"task_id": task.ID}
+	}
+	h.auditVMDetails(r, action, id, details, err)
+}
+
+// auditVMDetails is auditVM with the details of a success; the error code
+// of a failure is added to them.
+func (h *handler) auditVMDetails(r *http.Request, action, id string, details map[string]any, err error) {
 	who, _ := identityFrom(r.Context())
 	entry := audit.AccessEntry{
 		ActorID: who.User.ID, ActorName: who.User.Username, Action: action,
-		ResourceType: models.VMResource, ResourceID: id, Outcome: audit.Success,
+		ResourceType: models.VMResource, ResourceID: id, Outcome: audit.Success, Details: details,
 	}
-	switch {
-	case err == nil:
-		if task != nil {
-			entry.Details = map[string]any{"task_id": task.ID}
-		}
-	default:
+	if err != nil {
 		entry.Outcome = audit.Failure
+		code := func(c string) {
+			if entry.Details == nil {
+				entry.Details = map[string]any{}
+			}
+			entry.Details["error_code"] = c
+		}
 		var me *models.Error
 		switch {
 		case errors.As(err, &me):
-			entry.Details = map[string]any{"error_code": me.Code}
+			code(me.Code)
 			// Refused by a rule, not malformed and not broken.
 			if me.Code != models.CodeInvalidRequest && me.Code != models.CodeAgentUnavailable &&
 				me.Code != models.CodeQueueFull && me.Code != models.CodeShuttingDown && me.Code != models.CodeNodeDraining &&
-				me.Code != auth.CodeNoQuorum {
+				me.Code != auth.CodeNoQuorum && !forward.NodeError(me.Code) {
 				entry.Outcome = audit.Denied
 			}
 		case errors.Is(err, models.ErrNotFound):
-			entry.Details = map[string]any{"error_code": httpkit.CodeNotFound}
+			code(httpkit.CodeNotFound)
 		}
 	}
 	h.writeAudit(r, entry)
