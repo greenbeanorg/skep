@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
+	"time"
 
 	"github.com/greenbeanorg/skep/internal/apidb"
 	"github.com/greenbeanorg/skep/internal/audit"
@@ -89,31 +92,131 @@ func auditNodeKey(ctx context.Context, cfg config.API, e env, action string, det
 	}, nil
 }
 
+// An unfinished next key is replaced only when it is at least this old and
+// no larger than this; see unfinishedNext.
+const (
+	unfinishedNextAge = time.Minute
+	maxNextKeyBytes   = 64 << 10
+)
+
+// lockNodeKeyDir takes an flock(2) on the key directory itself, so that of
+// two "nodekey rotate" run at once the second never takes the first one's
+// new key for the unfinished one it saw. Closing releases it.
+func lockNodeKeyDir(dir string) (io.Closer, error) {
+	d, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		if err = syscall.Flock(int(d.Fd()), syscall.LOCK_EX); !errors.Is(err, syscall.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		d.Close()
+		return nil, fmt.Errorf("lock %s: %w", dir, err)
+	}
+	return d, nil
+}
+
+// unfinishedNext looks at node.key.next before a rotation. False and no
+// error: there is none. True: it is an unfinished key, what a host that
+// lost power while it was written keeps: a regular file that this command
+// read in full, that is no usable key, and that nothing has written to for a
+// minute. Everything else is refused, a valid waiting key above all.
+func unfinishedNext(dir string, now time.Time) (bool, error) {
+	path := filepath.Join(dir, nodekey.NextKeyFile)
+	refuse := func(why string) (bool, error) {
+		return false, fmt.Errorf("refused: %s %s; nothing was changed", nodekey.NextKeyFile, why)
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return refuse("is not a regular file")
+	}
+	n, readErr := readNext(path)
+	_, pinErr := nodekey.FilePin(dir, nodekey.NextKeyFile)
+	var pathErr *fs.PathError
+	switch {
+	case pinErr == nil:
+		return false, errors.New("refused: a replacement is already waiting; nothing was changed")
+	case errors.Is(pinErr, fs.ErrNotExist):
+		return false, nil // the running skep-api has just switched to it
+	case readErr != nil:
+		return refuse("cannot be read: " + readErr.Error())
+	case errors.As(pinErr, &pathErr):
+		return refuse("cannot be read: " + pinErr.Error())
+	case n > maxNextKeyBytes:
+		return refuse("is larger than 64 KiB")
+	case info.ModTime().After(now):
+		return refuse("has a modification time in the future; check this host's clock")
+	case now.Sub(info.ModTime()) <= unfinishedNextAge:
+		return false, errors.New("refused: a new key is being written or was interrupted less than a minute ago; try again in a minute; nothing was changed")
+	}
+	return true, nil
+}
+
+// readNext reads the file, at most one byte over the limit, and returns
+// how much there was.
+func readNext(path string) (int64, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	return io.Copy(io.Discard, io.LimitReader(f, maxNextKeyBytes+1))
+}
+
 // nodeKeyRotate writes a new key to node.key.next. The running skep-api
-// registers its pin and switches to it.
+// registers its pin and switches to it. An unfinished next key is replaced.
 func nodeKeyRotate(ctx context.Context, cfg config.API, e env) error {
 	dir := nodeKeyDir(cfg)
 	if !nodekey.Exists(dir) {
 		return errors.New("refused: this host has no API node key: it has no listen address; nothing was changed")
 	}
-	if _, err := os.Lstat(filepath.Join(dir, nodekey.NextKeyFile)); err == nil {
-		return errors.New("refused: a replacement is already waiting; nothing was changed")
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	lock, err := lockNodeKeyDir(dir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	unfinished, err := unfinishedNext(dir, time.Now())
+	if err != nil {
 		return err
 	}
 	old, err := nodekey.FilePin(dir, nodekey.KeyFile)
 	if err != nil {
 		return err
 	}
-	finish, err := auditNodeKey(ctx, cfg, e, actionNodeKeyRotate, map[string]any{"old_pin": old})
+	requested := map[string]any{"old_pin": old}
+	if unfinished {
+		requested["replaced_unfinished_next"] = true
+	}
+	finish, err := auditNodeKey(ctx, cfg, e, actionNodeKeyRotate, requested)
 	if err != nil {
 		return err
 	}
-	next, err := nodekey.CreateNext(dir)
 	d := map[string]any{"old_pin": old}
+	if unfinished {
+		err := os.Remove(filepath.Join(dir, nodekey.NextKeyFile))
+		if err == nil {
+			err = layout.SyncDir(dir)
+		}
+		if err != nil {
+			return finish(d, err)
+		}
+	}
+	next, err := nodekey.CreateNext(dir)
 	if err == nil {
 		d["new_pin"] = next
 		fmt.Fprintf(e.stdout, "old_pin %s\nnew_pin %s\n", old, next)
+		if unfinished {
+			fmt.Fprintf(e.stderr, "an unfinished key file (%s) was replaced\n", nodekey.NextKeyFile)
+		}
 	}
 	return finish(d, err)
 }

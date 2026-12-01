@@ -508,6 +508,23 @@ and a waiting one. Do not delete the files by hand: with `node.key` gone
 `skep-api` makes another key, and with another key in its place it stops
 forwarding until it is restarted.
 
+When the health check `node_forwarding` says **"the new API node key
+cannot be used, the current one stays in use"**, the host usually lost
+power while the new key was written, and `node.key.next` is no key.
+Forwarding goes on with the current key. Wait a minute after the file was
+written and run `key rotate --api` again: it replaces the unfinished file
+(`replaced_unfinished_next` in the access audit; `skep-api nodekey rotate`
+run by itself also says so on stderr). Earlier it is refused with "try
+again in a minute". A valid waiting key is never replaced. The command
+also refuses a `node.key.next` that is not a regular file,
+cannot be read, is larger than 64 KiB or is dated in the future, and says
+which; that is not Skep's doing, so find out where it came from first.
+
+With a `skep-api` from before step 8e-2b next to a newer `skep-cluster`,
+`key rotate --api` ends with `unexpected argument "nodekey"` and nothing
+is changed; `leave --wipe` stops there too, with the service stopped.
+`skep-setup upgrade` installs both together; then run the command again.
+
 The old key is refused at once by every member that applied the change,
 so this does answer a stolen API key. A member that was down during the
 change must be wiped (`leave --wipe`) before it returns. A host that is

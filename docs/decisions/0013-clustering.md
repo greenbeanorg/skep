@@ -3570,7 +3570,16 @@ audits name the origin node.
    account: root never opens the API's state directory.
 2. That command writes `node.key.next` (exclusive create, `0600`, the file
    and the directory synced), prints both pins and records it in the
-   access audit. A second one is refused while it waits.
+   access audit. A second one is refused while a valid key waits: that is
+   never replaced. A `node.key.next` that is **no usable key** (what a host
+   that lost power during the write keeps) is replaced: a regular file, at
+   most 64 KiB, that the command reads in full, that was last modified more
+   than 60 s ago, and that still gives no pin. The requested audit entry
+   carries `replaced_unfinished_next`, the file is removed, the directory
+   synced, and the command goes on (Andy, 2026-12-01). Anything else in its
+   place (not a regular file, unreadable, larger, modified within the last
+   minute or in the future) is refused and nothing is changed. Two of these
+   commands at once are serialized by a lock on the directory.
 3. The running `skep-api` registers the next key's pin through `api-key`,
    at most once every 10 s, and no longer the current one's. The leader's
    guard holds it back until every other member answers. The node goes on
@@ -3586,10 +3595,13 @@ audits name the origin node.
    `skep-api nodekey status` the new key and no next; with 3 when its wait
    ended first (it finishes by itself).
 
-**There is no abort, and the service never deletes `node.key.next`.**
+**There is no abort, and the service never deletes `node.key.next`**, not
+even an unfinished one: only the commands `nodekey rotate` (item 2) and
+`nodekey remove` (section 7) do.
 
 | Stopped | What the next start finds | What it does |
 |---|---|---|
+| during the write of `node.key.next` | a file that is no key | reports it in health and goes on with the current key; the next `nodekey rotate` after a minute replaces it |
 | after `node.key.next` | both files, the old pin registered | registers the next pin, then switches |
 | after the registration | both files, the next pin registered | switches |
 | after the rename, before its sync, the rename kept | `node.key` is the registered key | syncs the directory, issues a certificate, uses it |
@@ -3638,8 +3650,12 @@ once asks to join registers a new pin, never the old one.
 A receiver on a step 8e-2a build answers `no_route` for the console:
 `503 node_version_mismatch` until it is upgraded. A `skep-cluster` of this
 step with an older `skep-api` on the same host: `key rotate --api` is
-refused and `leave --wipe` stops at its new step (the program knows no
-`nodekey`); `skep-setup upgrade` replaces both together.
+refused and `leave --wipe` stops at its new step. The older program knows
+no `nodekey` command: it hands the word to its server's flag check, which
+ends it at once with `unexpected argument "nodekey"` and exit 1, before
+any configuration, file or port is opened; no server is started (run with
+a build of `c832a0f`, 2026-12-01). `skep-setup upgrade` replaces both
+together.
 
 ### 9. Not built
 

@@ -240,6 +240,9 @@ func (b *Broker) writeAudit(ctx context.Context, e audit.Entry) {
 
 func entry(who Who, vmID, action string, phase audit.Phase, outcome audit.Outcome, details map[string]any) audit.Entry {
 	if who.OriginNode != "" {
+		if details == nil {
+			details = map[string]any{}
+		}
 		details["origin_node"], details["envelope"] = who.OriginNode, who.Envelope
 	}
 	return audit.Entry{

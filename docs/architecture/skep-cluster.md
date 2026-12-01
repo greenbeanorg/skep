@@ -1138,7 +1138,7 @@ them when it stops or its key changes.
 | File | Written by | Renamed or deleted by |
 |---|---|---|
 | `node.key` | `skep-api`, once; the rename of the next key | `skep-api nodekey remove` deletes it |
-| `node.key.next` | `skep-api nodekey rotate` | the running `skep-api` renames it to `node.key`; `skep-api nodekey remove` deletes it; the service never does |
+| `node.key.next` | `skep-api nodekey rotate` | the running `skep-api` renames it to `node.key`; `skep-api nodekey remove` deletes it; `skep-api nodekey rotate` deletes one that is no usable key (over a minute old, at most 64 KiB, read in full) and writes a new one; the service never does |
 | `node.crt` | `skep-api` (issue, renewal, switch) | `skep-api nodekey remove` |
 
 `skep-api nodekey rotate | status | remove` are local commands: as root

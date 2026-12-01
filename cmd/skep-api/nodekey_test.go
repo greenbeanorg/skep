@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -166,5 +168,209 @@ func TestNodeKeyRemove(t *testing.T) {
 		env{stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, euid: 0, drop: func(uint32, uint32) error { dropped = true; return errDrop }})
 	if os.Getuid() != 0 && (!dropped || !errors.Is(err, errDrop)) {
 		t.Fatalf("as root: dropped %v, %v", dropped, err)
+	}
+}
+
+// rotateRig is a state directory with a node key; old is its pin.
+func rotateRig(t *testing.T) (data string, cfg config.API, dir, old string) {
+	t.Helper()
+	data = t.TempDir()
+	cfg, dir = nodeKeyState(t, data)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	k, err := nodekey.CreatePrefix(dir, nodekey.PrefixAPI, "n", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data, cfg, dir, k.Pin()
+}
+
+// writeNext writes node.key.next, last modified age ago.
+func writeNext(t *testing.T, dir string, content []byte, mode os.FileMode, age time.Duration) string {
+	t.Helper()
+	p := filepath.Join(dir, nodekey.NextKeyFile)
+	if err := os.WriteFile(p, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, mode); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-age)
+	if err := os.Chtimes(p, at, at); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// validNext is the content of a whole key file.
+func validNext(t *testing.T) []byte {
+	t.Helper()
+	dir := t.TempDir()
+	if _, err := nodekey.CreateNext(dir); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, nodekey.NextKeyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// F2 c: an unfinished next key, older than a minute, is replaced: audited,
+// said on stderr, the old key untouched, a valid next key at the end.
+func TestNodeKeyRotateReplacesUnfinishedNext(t *testing.T) {
+	whole := validNext(t)
+	// "wide" is a whole key that FilePin refuses for its mode: not usable.
+	for name, content := range map[string][]byte{
+		"wide": whole, "empty": {}, "cut": whole[:len(whole)/2], "zeros": make([]byte, len(whole)), "64 KiB": bytes.Repeat([]byte("x"), 64<<10),
+	} {
+		t.Run(name, func(t *testing.T) {
+			data, cfg, dir, old := rotateRig(t)
+			before, err := os.ReadFile(filepath.Join(dir, nodekey.KeyFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			mode := os.FileMode(0o600)
+			if name == "wide" {
+				mode = 0o644
+			}
+			writeNext(t, dir, content, mode, 61*time.Second)
+			out, said, err := nodeKeyRun(t, data, "rotate")
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := nodekey.FilePin(dir, nodekey.NextKeyFile)
+			if err != nil || out != "old_pin "+old+"\nnew_pin "+next+"\n" {
+				t.Fatalf("%q %v", out, err)
+			}
+			if said != "an unfinished key file (node.key.next) was replaced\n" {
+				t.Fatalf("stderr %q", said)
+			}
+			if after, _ := os.ReadFile(filepath.Join(dir, nodekey.KeyFile)); !bytes.Equal(after, before) {
+				t.Fatal("node.key changed")
+			}
+			acts := localActions(t, cfg)
+			if len(acts) != 2 || !strings.Contains(acts[0].Details, `"replaced_unfinished_next":true`) ||
+				!strings.Contains(acts[0].Details, `"phase":"requested"`) || strings.Contains(acts[1].Details, "replaced_unfinished_next") ||
+				!strings.Contains(acts[1].Details, next) {
+				t.Fatalf("recorded %+v", acts)
+			}
+			// The new key waits: it is never replaced, however old.
+			at := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(filepath.Join(dir, nodekey.NextKeyFile), at, at); err != nil {
+				t.Fatal(err)
+			}
+			if out, _, err := nodeKeyRun(t, data, "rotate"); err == nil || out != "" || !strings.Contains(err.Error(), "a replacement is already waiting") {
+				t.Fatalf("a valid waiting key: %q %v", out, err)
+			}
+			if p, _ := nodekey.FilePin(dir, nodekey.NextKeyFile); p != next {
+				t.Fatal("the waiting key changed")
+			}
+		})
+	}
+	// a: without a next key nothing is said and no field is written.
+	data, cfg, _, _ := rotateRig(t)
+	if _, said, err := nodeKeyRun(t, data, "rotate"); err != nil || said != "" {
+		t.Fatalf("%q %v", said, err)
+	}
+	if acts := localActions(t, cfg); len(acts) != 2 || strings.Contains(acts[0].Details, "replaced_unfinished_next") {
+		t.Fatalf("recorded %+v", acts)
+	}
+}
+
+// F2 d: everything else in the way is refused and changes nothing.
+func TestNodeKeyRotateRefusesOtherNextFiles(t *testing.T) {
+	old := 2 * time.Minute
+	for name, c := range map[string]struct {
+		put  func(t *testing.T, dir string)
+		want string
+	}{
+		"directory": {func(t *testing.T, dir string) {
+			if err := os.Mkdir(filepath.Join(dir, nodekey.NextKeyFile), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, "is not a regular file"},
+		"link": {func(t *testing.T, dir string) {
+			if err := os.Symlink(nodekey.CertFile, filepath.Join(dir, nodekey.NextKeyFile)); err != nil {
+				t.Fatal(err)
+			}
+		}, "is not a regular file"},
+		"fifo": {func(t *testing.T, dir string) {
+			if err := syscall.Mkfifo(filepath.Join(dir, nodekey.NextKeyFile), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "is not a regular file"},
+		"unreadable": {func(t *testing.T, dir string) {
+			if os.Getuid() == 0 {
+				t.Skip("root reads everything")
+			}
+			writeNext(t, dir, nil, 0, old)
+		}, "cannot be read"},
+		"large": {func(t *testing.T, dir string) {
+			writeNext(t, dir, make([]byte, 64<<10+1), 0o600, old)
+		}, "is larger than 64 KiB"},
+		"recent": {func(t *testing.T, dir string) {
+			writeNext(t, dir, nil, 0o600, 50*time.Second)
+		}, "try again in a minute"},
+		"future": {func(t *testing.T, dir string) {
+			writeNext(t, dir, nil, 0o600, -time.Hour)
+		}, "in the future"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data, cfg, dir, pin := rotateRig(t)
+			c.put(t, dir)
+			p := filepath.Join(dir, nodekey.NextKeyFile)
+			before, err := os.Lstat(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, said, err := nodeKeyRun(t, data, "rotate")
+			if err == nil || out != "" || said != "" || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "nothing was changed") {
+				t.Fatalf("%q %q %v", out, said, err)
+			}
+			after, err := os.Lstat(p)
+			if err != nil || !os.SameFile(before, after) || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) || after.Mode() != before.Mode() {
+				t.Fatalf("the file changed: %v %v", after, err)
+			}
+			if now, err := nodekey.FilePin(dir, nodekey.KeyFile); err != nil || now != pin {
+				t.Fatalf("node.key: %s %v", now, err)
+			}
+			if _, err := os.Lstat(cfg.Database.Path); err == nil {
+				t.Fatal("a refusal was recorded as a change")
+			}
+		})
+	}
+}
+
+// Two rotations at once over an unfinished key: one replaces it, and the
+// other one refuses the valid key it finds instead.
+func TestNodeKeyRotateTwoAtOnce(t *testing.T) {
+	data, cfg, dir, _ := rotateRig(t)
+	// The database exists, so the two do not race to create it.
+	db, err := openDatabase(context.Background(), cfg, quietLogger(&bytes.Buffer{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	writeNext(t, dir, nil, 0o600, 2*time.Minute)
+	var wg sync.WaitGroup
+	outs, errs := make([]string, 2), make([]error, 2)
+	for i := range 2 {
+		wg.Go(func() { outs[i], _, errs[i] = nodeKeyRun(t, data, "rotate") })
+	}
+	wg.Wait()
+	if (errs[0] == nil) == (errs[1] == nil) {
+		t.Fatalf("%v, %v", errs[0], errs[1])
+	}
+	done := 0
+	if errs[0] != nil {
+		done = 1
+	}
+	if !strings.Contains(errs[1-done].Error(), "already waiting") {
+		t.Fatal(errs[1-done])
+	}
+	if next, err := nodekey.FilePin(dir, nodekey.NextKeyFile); err != nil || !strings.Contains(outs[done], "new_pin "+next) {
+		t.Fatalf("%q %s %v", outs[done], next, err)
 	}
 }
