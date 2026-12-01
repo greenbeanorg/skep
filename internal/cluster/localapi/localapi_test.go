@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/greenbeanorg/skep/internal/cluster/clusterbackup"
 	"github.com/greenbeanorg/skep/internal/cluster/guestapi"
 	"github.com/greenbeanorg/skep/internal/cluster/memberapi"
 	"github.com/greenbeanorg/skep/internal/cluster/peerapi"
@@ -52,6 +53,9 @@ func (fakeBackend) PeersRead(_ context.Context, after uint64, wait time.Duration
 }
 func (fakeBackend) GuestOwner(_ context.Context, id string) (peerapi.GuestOwnerAnswer, error) {
 	return peerapi.GuestOwnerAnswer{ClusterID: "c", Found: true, Owner: id}, nil
+}
+func (fakeBackend) Backup(context.Context) (clusterbackup.Document, error) {
+	return clusterbackup.Document{Format: 1, NodeName: "smith", State: []byte("s")}, nil
 }
 func (fakeBackend) RaftConfiguration(context.Context) (RaftConfiguration, error) {
 	return RaftConfiguration{Servers: []store.Server{{ID: "n1", Address: store.NoAddress, Voter: true}}}, nil
@@ -180,6 +184,7 @@ func TestOperationTable(t *testing.T) {
 		"remove":             {true, true},
 		"key-rotate":         {true, false},
 		"key-abort":          {true, false},
+		"backup":             {true, false}, // step 8f-1, D11: every password hash
 		"users-read":         {false, true},
 		"users-write":        {false, true},
 		"guests-read":        {true, true}, // root since step 8d-2 (D19)

@@ -3,9 +3,11 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -279,4 +281,78 @@ func TestStalledEntryIsAppliedAfterAnUpgrade(t *testing.T) {
 	if err := n.Snapshot(); err != nil {
 		t.Fatalf("snapshot after the upgrade: %v", err)
 	}
+}
+
+// D13 of step 8f-1: ReadMachine reads the store of a stopped node that is
+// alone, and leaves every file in it as it was, byte for byte; a store
+// whose configuration has another server is refused.
+func TestReadMachineChangesNothing(t *testing.T) {
+	dir, n := newCluster(t, "")
+	for i := range 3 {
+		e, err := clusterstate.NewEntry(clusterstate.TypeMemberAddress, fmt.Sprintf("op-%d", i), clusterstate.ActorSystem, nodeA,
+			clusterstate.MemberAddress{NodeID: nodeA, Address: fmt.Sprintf("192.0.2.%d:8444", i+1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := n.Apply(e); err != nil {
+			t.Fatal(err)
+		}
+		if i == 1 { // the rest of the log follows a snapshot
+			if err := n.Snapshot(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	want := n.Machine().View()
+	if err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before := treeContent(t, dir)
+	m, servers, err := ReadMachine(dir, nodeA)
+	if err != nil || len(servers) != 1 || !reflect.DeepEqual(m.View(), want) {
+		t.Fatalf("%+v %v %v\nwant %+v", m, servers, err, want)
+	}
+	if after := treeContent(t, dir); !reflect.DeepEqual(before, after) {
+		t.Fatal("reading the store changed a file in it")
+	}
+	// While another process has the store open it is not read.
+	n2, err := Open(Options{Dir: dir, NodeID: nodeA, Quiet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ReadMachine(dir, nodeA); err == nil {
+		t.Error("a store in use was read")
+	}
+	wctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := n2.WaitLeader(wctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := n2.AddNonvoter("1b5e3a52-7f0e-4c58-9d0b-3f1d6f0a9c11", "127.0.0.1:1"); err != nil {
+		t.Fatal(err)
+	}
+	n2.Close()
+	if _, servers, err := ReadMachine(dir, nodeA); !errors.Is(err, ErrNotAlone) || len(servers) != 2 {
+		t.Fatalf("two servers: %v %v", servers, err)
+	}
+	if _, _, err := ReadMachine(t.TempDir(), nodeA); !errors.Is(err, ErrNotInitialised) {
+		t.Fatalf("no store: %v", err)
+	}
+}
+
+func treeContent(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		out[p] = string(b)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }

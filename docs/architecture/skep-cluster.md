@@ -343,6 +343,7 @@ forbidden`.
 | `remove` | `POST /cluster/v1/remove` | yes | yes |
 | `key-rotate` | `POST /cluster/v1/key/rotate` | yes | no |
 | `key-abort` | `POST /cluster/v1/key/abort` | yes | no |
+| `backup` | `GET /cluster/v1/backup` | yes | no |
 | `users-read` | `GET /cluster/v1/users` | no | yes |
 | `users-write` | `POST /cluster/v1/users/write` | no | yes |
 | `guests-read` | `GET /cluster/v1/guests` | yes | yes |
