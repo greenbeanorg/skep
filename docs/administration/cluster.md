@@ -550,7 +550,7 @@ a member whether the node is still listed; if it is not, run
 if it was joining) and join it again. The warning never shuts anything by
 itself.
 
-## Forwarding between nodes (step 8e-1)
+## Forwarding between nodes (steps 8e-1 and 8e-2a)
 
 On a clustered node `skep-api` opens a second port, **8445**, on the
 cluster's listen address (the address `skep-cluster listen` or
@@ -562,13 +562,40 @@ after the node becomes a member (while any member runs an earlier build,
 it waits: upgrade every node, and the health check `node_forwarding` says
 what it waits for).
 
-From any node's API or `skepctl`, reading one VM or jail and its power
-actions (start, stop, restart) reach the node that owns it; the answer
-carries `Skep-Node`, the ID of the node that served it. The tasks of
-another node are read and cancelled with `?node=NAME` or `?node=NODE_ID`
-(`skepctl` adds it by itself when it waits for a task; a node's own ID
-is served there even while its `skep-cluster` is stopped). Everything else
-is served by the node you talk to; lists are that node's own.
+From any node's API or `skepctl`, everything you do with one VM or jail by
+its ID reaches the node that owns it: reading it, changing and deleting
+it, its power actions, snapshots, clones and a jail's console log. The
+answer carries `Skep-Node`, the ID of the node that served it. Only a VM's
+serial console is still opened on the VM's own node.
+
+To ask another node about itself, add `?node=NAME` or `?node=NODE_ID` to
+the request: its system document, tasks, VM and jail lists, pools,
+datasets, media, templates and metrics (`skepctl system --node NAME`, `tasks
+list --node NAME`, `vm list --node NAME`; `skepctl` adds it by itself when
+it waits for a task). Its hardware is `/api/v1/nodes/NODE_ID/hardware`
+(`skepctl hardware --node NAME`). NAME is the member's name in `skepctl
+cluster show`; a node's own ID is served there even while its
+`skep-cluster` is stopped. Without `?node=` the node you talk to answers
+for itself: **lists are one node's, they are never merged** (`skepctl
+cluster guests` lists every guest with its node). Login, users, roles,
+audit and cluster requests always stay on the node you talk to.
+
+**Creating on another node:** `POST /api/v1/vms?node=NAME` or
+`/containers?node=NAME`, or `skepctl vm create --node NAME`. The named
+node checks your permission and its own quorum, reserves the name and owns
+the guest; the pool, template, media and bridge names in the request are
+that node's. Building and deleting templates with `?node=` works the same
+way.
+
+Each node authorizes with its own copy of your role: **keep the roles the
+same on every node**.
+
+If the other node has no quorum while yours has, its own `503 no_quorum`
+comes back (with `Skep-Node`), and nothing was changed there. If yours has
+none, the request is refused before it is sent. For a moment after a
+create through one node, another node may answer `404` for the new guest.
+While `skep-cluster` is stopped on the node you talk to, another node's
+guest is `404` there: ask another node.
 
 When a forward cannot be made the API answers:
 
@@ -577,13 +604,18 @@ When a forward cannot be made the API answers:
 | `503 node_unreachable` | the owner is down, its `skep-api` is not running or has just restarted, it has not registered its API key yet, it is joining or being removed; `details.outcome` says whether anything may have run (`not_written`, or `unknown` when the request was sent and no answer came) | check `skep-cluster status` and the owner's health; after `unknown`, look at the owner's tasks before trying again |
 | `503 node_behind` | the owner has not yet caught up with the latest change of your account (a password or role change) | try again in a few seconds |
 | `503 node_clock_skew` | the two nodes' clocks are more than 15 s apart | fix NTP on the nodes (`skep-cluster status` shows the offsets) |
-| `503 node_version_mismatch` | the owner's build does not serve this request | finish the upgrade of every node |
+| `503 node_version_mismatch` | the other node's build does not serve this request (a step 8e-1 build forwards only reads, power actions and the task routes) | finish the upgrade of every node |
+
+A write can take up to 50 s before the answer (`skepctl` waits 30 s);
+after `unknown`, or if you gave up, look at the other node's tasks before
+you repeat it. A client that sends an `Idempotency-Key` can repeat safely.
 
 ## What you cannot do yet
 
-- Update, delete, snapshot, clone or open the console of a guest on
-  another node through this node (step 8e-2); create a guest on another
-  node; replace a node's API key (`key rotate --api`, step 8e-2).
+- Open the serial console of a VM on another node through this node, or
+  replace a node's API key (`key rotate --api`; `leave --wipe` keeps it):
+  step 8e-2b.
+- Work with jails in `skepctl` (the API can).
 - Release a name reservation of a live member by hand, rename a guest, or
   remove a member that owns guests through the API (`--forget-guests` is
   root's command on a member).

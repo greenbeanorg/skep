@@ -20,6 +20,7 @@ const (
 	ClusterID = "c0000000-0000-4000-8000-0000000000aa"
 	NodeA     = "c0000000-0000-4000-8000-0000000000a1"
 	NodeB     = "c0000000-0000-4000-8000-0000000000b1"
+	NodeC     = "c0000000-0000-4000-8000-0000000000c1"
 )
 
 // Cluster is a two-member cluster's state machine (smith = NodeA,
@@ -48,6 +49,23 @@ func New() *Cluster {
 	must(c.apply(clusterstate.TypeMemberJoin, "i-3", "system", NodeA, clusterstate.MemberJoin{NodeID: NodeB, Pin: pin("b"), At: 1_800_000_000}))
 	must(c.apply(clusterstate.TypeMemberPromoted, "i-4", "system", NodeA, clusterstate.MemberPromoted{NodeID: NodeB}))
 	return c
+}
+
+// AddStar makes NodeC, named star, the third member.
+func (c *Cluster) AddStar() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	pin := "sha256:" + strings.Repeat("c", 64)
+	for _, r := range []clusterstate.Result{
+		c.apply(clusterstate.TypePendingCreate, "i-5", "system", NodeA, clusterstate.PendingCreate{NodeID: NodeC, Name: "star",
+			Address: "10.0.0.3:8444", Pin: pin, ExpiresAt: 2_000_000_000}),
+		c.apply(clusterstate.TypeMemberJoin, "i-6", "system", NodeA, clusterstate.MemberJoin{NodeID: NodeC, Pin: pin, At: 1_800_000_000}),
+		c.apply(clusterstate.TypeMemberPromoted, "i-7", "system", NodeA, clusterstate.MemberPromoted{NodeID: NodeC}),
+	} {
+		if r.Err != nil {
+			panic(r.Err)
+		}
+	}
 }
 
 func (c *Cluster) apply(typ, op, actor, origin string, data any) clusterstate.Result {

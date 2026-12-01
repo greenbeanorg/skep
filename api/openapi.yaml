@@ -103,12 +103,16 @@ info:
     answer `503 agent_version_mismatch`; restarting both
     (`skep-setup upgrade`) clears it.
 
-    In a cluster (step 8e-1) a request for one VM or one jail by its ID
-    (its read and its power actions) is forwarded to the node that owns
-    the guest, and the task routes take a `node` query parameter (a node
-    ID or name) that sends them to that node; every other route is served
-    by the node the client talks to, and a `node` parameter on it is
-    `400 invalid_request`. The answer of a forwarded request carries the
+    In a cluster (steps 8e-1 and 8e-2a) a request for one VM or one jail
+    by its ID is forwarded to the node that owns the guest (all but the
+    VM's serial console), and the routes about a node (system, tasks, the
+    VM and jail lists and creates, storage, templates, metrics) take a
+    `node` query parameter (a node ID or name) that sends them to that
+    node; `/nodes/{id}/hardware` goes by the ID in its path. Lists are not
+    merged: each is one node's. Login, users, roles, audit and cluster
+    routes are never forwarded, and a `node` parameter on them or on a
+    guest's route is `400 invalid_request`. The answer of a forwarded
+    request carries the
     `Skep-Node` header, the serving node's ID. A forward that cannot be
     made answers one of four codes, each with `details.node_id`,
     `details.node_name` and `details.outcome` (`not_written`: nothing
@@ -378,6 +382,7 @@ paths:
       summary: Local node description
       x-skep-permission: system:read
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
       description: |
         Identity of the local node, its operating system, the Skep build, and
@@ -387,6 +392,8 @@ paths:
         "200":
           description: The system document.
           headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
             X-Request-ID:
               $ref: "#/components/headers/RequestID"
           content:
@@ -403,6 +410,10 @@ paths:
           $ref: "#/components/responses/InternalError"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /nodes/{id}/hardware:
     get:
       tags: [nodes]
@@ -410,8 +421,12 @@ paths:
       summary: Hardware and capabilities of a node
       x-skep-permission: node:read
       description: |
-        Result of read-only host discovery. Only the local node exists in
-        0.1.0; use the `node_id` from `/system`. Results are cached briefly
+        Result of read-only host discovery of the node whose ID is in the
+        path: a node ID (the `node_id` of `/system`, or a member's `id` in
+        `/cluster`), never a name, and the route takes no `node` parameter.
+        Another member's ID forwards the request to that node (step 8e-2a).
+        Without a current list of members, any node ID but this node's is
+        `503 node_unreachable`. Results are cached briefly
         (`discovery.cache_ttl`, 10 seconds by default).
 
         A probe that fails does not fail the request: the capability is
@@ -430,6 +445,8 @@ paths:
         "200":
           description: The hardware document.
           headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
             X-Request-ID:
               $ref: "#/components/headers/RequestID"
           content:
@@ -463,6 +480,7 @@ paths:
         Collections are paginated with a cursor. Pass the `next_cursor` of
         one page as `cursor` to get the next; it is absent on the last page.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
         - name: status
           in: query
@@ -486,6 +504,8 @@ paths:
         "200":
           description: One page of tasks.
           headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
             X-Request-ID:
               $ref: "#/components/headers/RequestID"
           content:
@@ -502,6 +522,10 @@ paths:
           $ref: "#/components/responses/MethodNotAllowed"
         "500":
           $ref: "#/components/responses/InternalError"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /tasks/{id}:
     get:
       tags: [tasks]
@@ -547,6 +571,8 @@ paths:
           $ref: "#/components/responses/MethodNotAllowed"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /tasks/{id}/cancel:
     parameters:
       - name: id
@@ -820,6 +846,7 @@ paths:
         the configuration) and what the agent last observed (`observed`),
         never mixed in one field.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
         - name: state
           in: query
@@ -835,6 +862,9 @@ paths:
       responses:
         "200":
           description: One page of VMs.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -847,6 +877,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "404":
+          $ref: "#/components/responses/NotFound"
     post:
       tags: [vms]
       operationId: createVM
@@ -875,6 +907,7 @@ paths:
         `held_by_name`) and the NIC (`slot`, `mac_address`), as
         `container_mac_in_use` does for a jail.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
@@ -886,6 +919,8 @@ paths:
         "202":
           description: The VM, not yet provisioned, and the task that provisions it.
           headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
             Location:
               schema: { type: string }
           content:
@@ -906,6 +941,8 @@ paths:
           $ref: "#/components/responses/NotImplemented"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /vms/{id}:
     parameters:
       - $ref: "#/components/parameters/VMID"
@@ -975,6 +1012,9 @@ paths:
       responses:
         "202":
           description: The task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1009,6 +1049,9 @@ paths:
       responses:
         "202":
           description: The task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1114,6 +1157,9 @@ paths:
       responses:
         "200":
           description: The snapshots.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1158,6 +1204,9 @@ paths:
       responses:
         "202":
           description: The snapshot, not yet taken, and its task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1190,6 +1239,9 @@ paths:
       responses:
         "200":
           description: The snapshot.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1218,6 +1270,9 @@ paths:
       responses:
         "202":
           description: The task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1271,6 +1326,9 @@ paths:
       responses:
         "202":
           description: The task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1328,6 +1386,9 @@ paths:
       responses:
         "202":
           description: The clone, not yet provisioned, and its task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1408,10 +1469,14 @@ paths:
         (`storage.pools` in `agent.json`), as observed now. A pool that
         cannot be read is listed with health `UNAVAILABLE` and an `error`.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
       responses:
         "200":
           description: The allow-listed pools.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1422,6 +1487,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /storage/datasets:
     get:
       tags: [storage]
@@ -1445,6 +1514,7 @@ paths:
         have no datasets and are not listed; naming one in `pool` is
         `storage_feature_unsupported`.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
         - name: pool
           in: query
@@ -1459,6 +1529,9 @@ paths:
       responses:
         "200":
           description: One page of the inventory.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1475,6 +1548,8 @@ paths:
           $ref: "#/components/responses/VMUnprocessable"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /storage/template-sources:
     get:
       tags: [storage]
@@ -1489,10 +1564,14 @@ paths:
         a compiled package-script allowlist for the host's major.minor;
         `dist` needs `base.txz` and `MANIFEST` in `storage.dist_dir`.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
       responses:
         "200":
           description: The template sources of this host.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1503,6 +1582,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /storage/templates:
     get:
       tags: [storage]
@@ -1515,6 +1598,7 @@ paths:
         `patch_differs` when the two share major.minor but not the patch
         level (ADR 0010 step 6, item 6).
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
         - name: limit
           in: query
@@ -1525,6 +1609,9 @@ paths:
       responses:
         "200":
           description: One page of templates.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1537,6 +1624,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "404":
+          $ref: "#/components/responses/NotFound"
     post:
       tags: [storage]
       operationId: createTemplate
@@ -1565,6 +1654,7 @@ paths:
         failure, cancel, or timeout removes the build jail and destroys the
         template. Templates are built in ZFS pools only in this release.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
@@ -1576,6 +1666,8 @@ paths:
         "202":
           description: The template, not yet provisioned, and its build task.
           headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
             Location:
               schema: { type: string }
           content:
@@ -1594,6 +1686,8 @@ paths:
           $ref: "#/components/responses/VMUnprocessable"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /storage/templates/{id}:
     parameters:
       - name: id
@@ -1607,10 +1701,14 @@ paths:
       x-skep-permission: storage:read
       description: Requires `storage:read`.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
       responses:
         "200":
           description: The template.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1635,10 +1733,14 @@ paths:
         which destroys the template's dataset and snapshot and its work
         area. A template with linked clones is `snapshot_has_clones`.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/IdempotencyKey"
       responses:
         "202":
           description: The delete task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1668,6 +1770,7 @@ paths:
         does a jail that runs although it should be stopped (with the
         reason its stop failed, when one was recorded).
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
         - name: limit
           in: query
@@ -1678,6 +1781,9 @@ paths:
       responses:
         "200":
           description: One page of jails.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1690,6 +1796,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "404":
+          $ref: "#/components/responses/NotFound"
     post:
       tags: [containers]
       operationId: createContainer
@@ -1741,6 +1849,7 @@ paths:
         addressing describes what Skep wrote; changing it is the jail's own
         business. No IPv6 addressing yet.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
@@ -1752,6 +1861,8 @@ paths:
         "202":
           description: The jail, not yet provisioned, and its task.
           headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
             Location:
               schema: { type: string }
           content:
@@ -1770,6 +1881,8 @@ paths:
           $ref: "#/components/responses/VMUnprocessable"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /containers/{id}:
     parameters:
       - name: id
@@ -1835,6 +1948,9 @@ paths:
       responses:
         "202":
           description: The update task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1874,6 +1990,9 @@ paths:
       responses:
         "202":
           description: The delete task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -2018,6 +2137,9 @@ paths:
       responses:
         "200":
           description: The log tail.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -2052,6 +2174,9 @@ paths:
       responses:
         "200":
           description: The snapshots.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -2092,6 +2217,9 @@ paths:
       responses:
         "202":
           description: The snapshot, not yet taken, and its task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -2127,6 +2255,9 @@ paths:
       responses:
         "200":
           description: The snapshot.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -2154,6 +2285,9 @@ paths:
       responses:
         "202":
           description: The task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -2213,6 +2347,9 @@ paths:
       responses:
         "202":
           description: The task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -2288,6 +2425,9 @@ paths:
       responses:
         "202":
           description: The clone, not yet provisioned, and its task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -2514,10 +2654,14 @@ paths:
         sample older than a minute is replaced before answering.
         `observed_at` says when the values were read.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
       responses:
         "200":
           description: The latest sample.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -2528,6 +2672,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /storage/media:
     get:
       tags: [storage]
@@ -2539,10 +2687,14 @@ paths:
         the agent's media directory. Names only; the path is not exposed.
         There is no upload.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
       responses:
         "200":
           description: The media, ordered by name.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -2553,6 +2705,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
 components:
   parameters:
     Node:
@@ -2560,12 +2716,19 @@ components:
       in: query
       required: false
       description: |
-        The node that runs the task, by node ID or name (a task's
+        The node the request is about, by node ID or name (for a task, its
         `node_id`). This node's own ID or name, or no parameter, serves the
         request here; another member's forwards it (`Skep-Node` names it);
         a name or ID no member has is `404`; a member that cannot be
-        forwarded to is `503 node_unreachable`. Only the two task routes
-        take it in this build.
+        forwarded to is `503 node_unreachable`. Every route about a node
+        takes it but `/nodes/{id}/hardware`, whose path names the node. A
+        create is handed over whole: the named node reserves the name and
+        owns the guest. A route that names a guest takes none (the guest's
+        owner serves it), nor does one that is never forwarded: `400
+        invalid_request`. It is given at most once: given twice, it is
+        `400 invalid_request` on every route, and so is a query string
+        that cannot be parsed (such as `%zz`, or a `;` between
+        parameters), whatever parameter it is in.
       schema:
         type: string
     IdempotencyKey:
@@ -2622,7 +2785,8 @@ components:
         type: string
     SkepNode:
       description: |
-        The ID of the node that served a forwarded request (step 8e-1).
+        The ID of the node that served a forwarded request (steps 8e-1 and
+        8e-2a).
         Absent when the node the client talks to served it.
       schema:
         type: string

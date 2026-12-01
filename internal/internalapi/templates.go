@@ -31,7 +31,7 @@ func (h *handler) registerTemplates(add func(string, http.HandlerFunc)) {
 func templateSubmission(r *http.Request) templates.Submission {
 	s := submission(r)
 	return templates.Submission{Actor: s.Actor, PeerUID: s.PeerUID, RequestID: s.RequestID,
-		SourceIP: s.SourceIP, IdempotencyKey: s.IdempotencyKey}
+		SourceIP: s.SourceIP, IdempotencyKey: s.IdempotencyKey, OriginNode: s.OriginNode, Envelope: s.Envelope}
 }
 
 func (h *handler) templateSources(w http.ResponseWriter, r *http.Request) {

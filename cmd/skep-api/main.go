@@ -320,9 +320,10 @@ func runServer(ctx context.Context, args []string, e env) error {
 	}
 	handler := api.NewHandler(apiOpts)
 	// The node listener's handler shares the backends and the audit, and
-	// never forwards.
+	// never forwards. It keeps TLS, which a forwarded GET /system reports
+	// as a local one does.
 	nodeOpts := apiOpts
-	nodeOpts.Forward, nodeOpts.UI, nodeOpts.TLS = nil, nil, nil
+	nodeOpts.Forward, nodeOpts.UI = nil, nil
 	node.SetHandler(api.NewNodeHandler(nodeOpts, node.Receiver()))
 	nodeCtx, stopNode := context.WithCancel(ctx)
 	nodeDone := make(chan struct{})

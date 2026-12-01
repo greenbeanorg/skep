@@ -99,6 +99,9 @@ type stack struct {
 	srv      *httptest.Server
 	fakeVMs  *fakeVMs
 	requests atomic.Int32
+	// other answers a request instead of this node's skep-api (the
+	// forwarding to another node, in the --node tests); nil never does.
+	other func(w http.ResponseWriter, r *http.Request) bool
 }
 
 func newStack(t *testing.T) *stack { return newStackWith(t, nil) }
@@ -152,6 +155,9 @@ func newStackWith(t *testing.T, cert **tls.Certificate) *stack {
 	s := &stack{db: db, authn: authn, fakeVMs: vms}
 	s.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.requests.Add(1)
+		if s.other != nil && s.other(w, r) {
+			return
+		}
 		h.ServeHTTP(w, r)
 	}))
 	if cert == nil {
@@ -318,7 +324,7 @@ func TestLoginTrustOnFirstUseAndReadCommands(t *testing.T) {
 	if strings.Contains(out, "\u202e") || !strings.Contains(out, "a bidi override") {
 		t.Errorf("a format character from the server reached the terminal:\n%s", out)
 	}
-	if _, _, err = skepctl(stateDir, nil, "", "hardware", "--node", "node-9"); err == nil || !strings.Contains(err.Error(), "404") {
+	if _, _, err = skepctl(stateDir, nil, "", "hardware", "--node", "00000000-0000-4000-8000-000000000009"); err == nil || !strings.Contains(err.Error(), "404") {
 		t.Errorf("hardware of an unknown node: %v", err)
 	}
 	out, errOut, err = skepctl(stateDir, nil, "", "tasks", "list", "--status", "succeeded", "--limit", "5")

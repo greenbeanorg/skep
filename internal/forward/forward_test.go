@@ -300,6 +300,59 @@ func TestReceiverChecksInOrder(t *testing.T) {
 	}
 }
 
+// Step 8e-2a, D9 and D22: a node parameter on a forwarded request has
+// exactly one value, this node's ID or name; anything else is
+// wrong_target, after the signature has verified. A query that cannot be
+// parsed is bad_envelope there (its fix F2).
+func TestReceiverNodeParameter(t *testing.T) {
+	for uri, code := range map[string]string{
+		"/api/v1/containers?node=star":                                "",
+		"/api/v1/containers?limit=1&node=" + starID:                   "",
+		"/api/v1/containers":                                          "",
+		"/api/v1/containers?node=langrishe":                           CodeWrongTarget,
+		"/api/v1/containers?node=" + langID:                           CodeWrongTarget,
+		"/api/v1/containers?node=smith":                               CodeWrongTarget,
+		"/api/v1/containers?node=star&node=star":                      CodeWrongTarget,
+		"/api/v1/containers?node=star&node=" + langID:                 CodeWrongTarget,
+		"/api/v1/containers?node=":                                    CodeWrongTarget,
+		"/api/v1/containers?node":                                     CodeWrongTarget,
+		"/api/v1/containers?%6eode=langrishe":                         CodeWrongTarget,
+		"/api/v1/containers?node=STAR":                                CodeWrongTarget,
+		"/api/v1/containers?node=%zz":                                 CodeBadEnvelope,
+		"/api/v1/containers?x=%zz":                                    CodeBadEnvelope,
+		"/api/v1/containers?limit=1;node=star":                        CodeBadEnvelope,
+		"/api/v1/containers?node=star&x=%zz":                          CodeBadEnvelope,
+		"/api/v1/containers?node=star&node=star&x=%zz":                CodeBadEnvelope,
+		"/api/v1/containers?node=langrishe&x=%zz":                     CodeBadEnvelope,
+		"/api/v1/containers/" + userID + "?x=%zz":                     CodeBadEnvelope,
+		"/api/v1/nodes/" + langID + "/hardware?node=" + langID:        CodeWrongTarget,
+		"/api/v1/containers/" + userID + "/snapshots?node=" + smithID: CodeWrongTarget,
+	} {
+		r := newRig(t)
+		a, ref := r.recv.Check(r.request(t, r.smith, r.smith, r.payload("GET", uri, nil), "GET", uri, nil))
+		if code == "" {
+			if ref != nil || a == nil {
+				t.Errorf("%s: %+v", uri, ref)
+			}
+			continue
+		}
+		wantRefusal(t, uri, a, ref, code, true)
+		// Not signed by the connection's key: refused before the check.
+		a, ref = r.recv.Check(r.request(t, r.smith, r.lang, r.payload("GET", uri, nil), "GET", uri, nil))
+		wantRefusal(t, uri+" (bad signature)", a, ref, CodeBadEnvelope, false)
+	}
+}
+
+// D7 (step 8e-2a): the time limit of a forward by its method.
+func TestForwardTimeLimit(t *testing.T) {
+	for m, want := range map[string]time.Duration{"GET": 30 * time.Second, "HEAD": 30 * time.Second,
+		"POST": 50 * time.Second, "PUT": 50 * time.Second, "DELETE": 50 * time.Second} {
+		if got := timeLimit(m); got != want || got >= writeTimeout {
+			t.Errorf("%s: %s", m, got)
+		}
+	}
+}
+
 // 8e-1 fix F2: a field without its shape is bad_envelope, verified (so
 // audited), right after the signature and the origin checks.
 func TestPayloadShape(t *testing.T) {
@@ -465,6 +518,70 @@ func TestPeersFailClosed(t *testing.T) {
 	_ = p.Sync(context.Background())
 	if p.AcceptPin(pin) {
 		t.Fatal("an empty list: usable")
+	}
+}
+
+// timedSource answers from a list, then the last answer, and records each
+// call's wait and time. A wait is kept as skep-cluster keeps it while the
+// membership index does not change, shortened for the test.
+type timedSource struct {
+	mu   sync.Mutex
+	ans  []peerapi.PeersAnswer
+	errs []error
+	wait []time.Duration
+	at   []time.Time
+}
+
+func (s *timedSource) Peers(ctx context.Context, _ uint64, wait time.Duration) (peerapi.PeersAnswer, error) {
+	s.mu.Lock()
+	i := min(len(s.wait), len(s.ans)-1)
+	s.wait, s.at = append(s.wait, wait), append(s.at, time.Now())
+	s.mu.Unlock()
+	if wait > 0 {
+		select {
+		case <-ctx.Done():
+		case <-time.After(wait / 20):
+		}
+	}
+	return s.ans[i], s.errs[i]
+}
+
+// Step 8e-2a fix F4: while the last answer is not current, and after an
+// error, the next read asks with wait 0 after a pause of one second, even
+// though the membership index does not change; a current answer is
+// long-polled.
+func TestPeersPauseUntilCurrent(t *testing.T) {
+	old := peerapi.PeersAnswer{NodeID: starID, MembershipIndex: 7}
+	stalled, joining, removed, good := old, old, old, old
+	stalled.Stalled, joining.Joining, removed.Removed, good.Current = true, true, true, true
+	boom := errors.New("socket gone")
+	src := &timedSource{ans: []peerapi.PeersAnswer{good, {}, old, stalled, joining, removed, good, good},
+		errs: []error{nil, boom, nil, nil, nil, nil, nil, nil}}
+	p := NewPeers(src, quiet, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	p.Run(ctx)
+	src.mu.Lock()
+	defer src.mu.Unlock()
+	// The first read; its current answer, long-polled; then the error and
+	// the four answers that are not current, each followed by a pause of
+	// 1 s and a read without a wait; then long polls again.
+	if len(src.wait) < 9 {
+		t.Fatalf("%d calls: %v", len(src.wait), src.wait)
+	}
+	want := []time.Duration{0, peersWait, 0, 0, 0, 0, 0, peersWait, peersWait}
+	for i, w := range want {
+		if src.wait[i] != w {
+			t.Errorf("call %d waits %s, want %s", i, src.wait[i], w)
+		}
+		if i >= 2 && i <= 6 {
+			if d := src.at[i].Sub(src.at[i-1]); d < peersPause {
+				t.Errorf("call %d came %s after the one before, want at least %s", i, d, peersPause)
+			}
+		}
+	}
+	if d := src.at[8].Sub(src.at[7]); d < peersWait/20 || d >= peersPause {
+		t.Errorf("a current answer is followed by a pause or no long poll: %s", d)
 	}
 }
 

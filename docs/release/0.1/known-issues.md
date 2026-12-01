@@ -114,6 +114,12 @@ procedure, and results recorded as it describes are welcome.
   one by itself for every guest it finds
   ([upgrading](../../installation/upgrading.md#to-step-8d-1-or-later-the-guest-inventory)).
   A cluster holds at most **10000 guests and name reservations**.
+  Steps 8e-1 and 8e-2a forward requests between the nodes (port 8445):
+  everything on one VM or jail but a VM's serial console, and every
+  request about another node with `?node=`; lists are not merged, the web
+  interface shows one node, `skepctl` has no jail commands, and a node's
+  API key cannot be replaced yet (step 8e-2b)
+  ([forwarding](../../administration/cluster.md#forwarding-between-nodes-steps-8e-1-and-8e-2a)).
 
 ## Installation and upgrade
 

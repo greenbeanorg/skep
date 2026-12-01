@@ -26,6 +26,7 @@ const (
 	fwJoin  = "c3c3c3c3-0000-4000-8000-00000000000c"
 	fwGuest = "dddddddd-0000-4000-8000-00000000000d"
 	fwTask  = "eeeeeeee-0000-4000-8000-00000000000e"
+	fwSnap  = "ffffffff-0000-4000-8000-00000000000f"
 )
 
 // fakeForwarding is the origin's forwarding: a fixed peer list, guest
@@ -127,20 +128,52 @@ func newFwRig(t *testing.T, e *env) *fwRig {
 	return r
 }
 
-// D29: every route declares a scope, and exactly the six routes of this
-// step are forwardable.
+// d1Guest, d1Node and d1Path are the forwardable routes of step 8e-2a's D1,
+// by scope, the six of step 8e-1 included.
+var (
+	d1Guest = []string{
+		"GET /vms/{id}", "POST /vms/{id}/actions", "PUT /vms/{id}", "DELETE /vms/{id}", "GET /vms/{id}/snapshots",
+		"POST /vms/{id}/snapshots", "GET /vms/{id}/snapshots/{sid}", "DELETE /vms/{id}/snapshots/{sid}",
+		"POST /vms/{id}/snapshots/{sid}/rollback", "POST /vms/{id}/clone",
+		"GET /containers/{id}", "POST /containers/{id}/actions", "PUT /containers/{id}", "DELETE /containers/{id}",
+		"GET /containers/{id}/console-log", "GET /containers/{id}/snapshots", "POST /containers/{id}/snapshots",
+		"GET /containers/{id}/snapshots/{sid}", "DELETE /containers/{id}/snapshots/{sid}",
+		"POST /containers/{id}/snapshots/{sid}/rollback", "POST /containers/{id}/clone",
+	}
+	d1Node = []string{
+		"GET /tasks/{id}", "POST /tasks/{id}/cancel", "GET /system", "GET /tasks", "GET /vms", "POST /vms", "GET /containers",
+		"POST /containers", "GET /storage/pools", "GET /storage/datasets", "GET /storage/media", "GET /metrics",
+		"GET /storage/template-sources", "GET /storage/templates", "POST /storage/templates", "GET /storage/templates/{id}",
+		"DELETE /storage/templates/{id}",
+	}
+	d1Path = []string{"GET /nodes/{id}/hardware"}
+)
+
+// D29, and step 8e-2a's D1 and V1: every route declares a scope; exactly
+// D1's routes are forwardable, with their scopes; the node listener
+// registers those and no other.
 func TestRouteScopes(t *testing.T) {
 	h := newHandler(Options{})
-	want := map[string]bool{"GET /vms/{id}": true, "POST /vms/{id}/actions": true, "GET /containers/{id}": true,
-		"POST /containers/{id}/actions": true, "GET /tasks/{id}": true, "POST /tasks/{id}/cancel": true}
+	want := map[string]routeScope{}
+	for sc, list := range map[routeScope][]string{scopeGuest: d1Guest, scopeNode: d1Node, scopeNodePath: d1Path} {
+		for _, k := range list {
+			want[k] = sc
+		}
+	}
+	if len(want) != 39 { // 8 + 9 + 15 new, the six of step 8e-1, the hardware route
+		t.Fatalf("%d routes listed", len(want))
+	}
+	nodeHandler, recv, _, _ := nodeRig(t, shared(t), true)
+	recv.ref = &forward.Refusal{Code: forward.CodeNotMember, Message: "no"}
 	got := 0
 	for _, rt := range h.routes() {
 		key := rt.method + " " + rt.path
+		sc, fwd := want[key]
 		if rt.scope == scopeUndeclared {
 			t.Errorf("%s declares no scope", key)
 		}
-		if rt.fwd != want[key] {
-			t.Errorf("%s: forwardable %v", key, rt.fwd)
+		if rt.fwd != fwd || (fwd && rt.scope != sc) {
+			t.Errorf("%s: forwardable %v, scope %d", key, rt.fwd, rt.scope)
 		}
 		if rt.fwd {
 			got++
@@ -150,8 +183,19 @@ func TestRouteScopes(t *testing.T) {
 		if local != (rt.scope == scopeLocal) {
 			t.Errorf("%s: scope %d", key, rt.scope)
 		}
+		// The node listener: a forwardable route reaches the receiver's
+		// checks, any other is no_route.
+		n := recv.n
+		rec := shared(t).serve(nodeHandler, request{method: rt.method, path: concretePath(rt), role: auth.RoleAdmin})
+		code := forward.CodeNoRoute
+		if fwd {
+			code = forward.CodeNotMember
+		}
+		if rec.Header().Get(forward.RefusalHeader) != code || (recv.n > n) != fwd {
+			t.Errorf("%s on the node listener: %q", key, rec.Header().Get(forward.RefusalHeader))
+		}
 	}
-	if got != 6 {
+	if got != len(want) {
 		t.Fatalf("%d forwardable routes", got)
 	}
 	// A route that declares none is refused for everyone.
@@ -160,6 +204,11 @@ func TestRouteScopes(t *testing.T) {
 	if !h.routeElsewhere(route{method: "GET", path: "/x"}, rec, newRequest("GET", "/api/v1/x")) || rec.Code != http.StatusForbidden {
 		t.Fatalf("undeclared: %d", rec.Code)
 	}
+}
+
+// concretePath is a route's path with IDs filled in.
+func concretePath(rt route) string {
+	return Prefix + strings.NewReplacer("{id}", fwGuest, "{sid}", fwSnap, "{name}", "x").Replace(rt.path)
 }
 
 // D30: the node parameter.
@@ -172,8 +221,11 @@ func TestNodeParameter(t *testing.T) {
 	if c, b := get("/containers/" + fwGuest + "?node=star"); c != 400 || !strings.Contains(b, "this route takes no node parameter") {
 		t.Fatalf("a node parameter on a guest route: %d %s", c, b)
 	}
-	if c, _ := get("/vms?node=" + fwSelf); c != 400 {
-		t.Fatalf("on a list: %d", c)
+	if c, _ := get("/roles?node=" + fwSelf); c != 400 && c != 403 {
+		t.Fatalf("on a local route: %d", c)
+	}
+	if c, _ := get("/nodes/" + fwSelf + "/hardware?node=" + fwSelf); c != 400 {
+		t.Fatalf("on the hardware route: %d", c)
 	}
 	for _, self := range []string{fwSelf, "smith"} {
 		if c, _ := get("/tasks/" + fwTask + "?node=" + self); c != 200 || r.f.count() != 0 {
@@ -284,12 +336,13 @@ func TestGuestRoutedByOwner(t *testing.T) {
 	}
 	// A power action: forwarded, and audited on the origin (D36); a GET
 	// is not.
-	before := e.auditCount(t, "action = ?", ActionForwardSend)
+	const sentOK = "action = ? AND details LIKE ? AND details LIKE ?"
+	before := e.auditCount(t, sentOK, ActionForwardSend, "%"+fwStar+"%", "%\"status\":202%")
 	rec = r.e.serve(r.h, request{method: http.MethodPost, path: path + "/actions", role: auth.RoleOperator, body: `{"action":"stop"}`})
 	if rec.Code != 202 || r.f.count() != 2 || string(r.f.sent[1].Body) != `{"action":"stop"}` || r.f.sent[1].ContentType != "application/json" {
 		t.Fatalf("power action: %d %+v", rec.Code, r.f.sent)
 	}
-	if e.auditCount(t, "action = ? AND details LIKE ? AND details LIKE ?", ActionForwardSend, "%"+fwStar+"%", "%\"status\":202%") != before+1 {
+	if e.auditCount(t, sentOK, ActionForwardSend, "%"+fwStar+"%", "%\"status\":202%") != before+1 {
 		t.Fatal("forward.send not audited")
 	}
 	// A viewer's power action is refused here, never forwarded.
@@ -376,10 +429,10 @@ func TestNodeHandler(t *testing.T) {
 	serve := func(method, path, body string) *httptestResponse {
 		return e.serve(h, request{method: method, path: path, body: body})
 	}
-	// Nothing outside the six routes, whatever the credentials.
+	// Nothing outside the forwardable routes, whatever the credentials.
 	for _, p := range []struct{ m, p string }{{"GET", "/api/v1/health"}, {"POST", "/api/v1/auth/login"}, {"GET", "/api/v1/users"},
-		{"GET", "/api/v1/cluster"}, {"GET", "/api/v1/audit"}, {"GET", "/"}, {"PUT", "/api/v1/containers/" + fwGuest}, {"GET", "/api/v1/vms"},
-		{"GET", "/api/v1/containers/" + fwGuest + "/snapshots"}} {
+		{"GET", "/api/v1/cluster"}, {"GET", "/api/v1/audit"}, {"GET", "/"}, {"PATCH", "/api/v1/containers/" + fwGuest}, {"GET", "/api/v1/roles"},
+		{"GET", "/api/v1/vms/" + fwGuest + "/console/serial"}} {
 		rec := e.serve(h, request{method: p.m, path: p.p, role: auth.RoleAdmin})
 		if rec.Code != 404 || rec.Header().Get(forward.RefusalHeader) != forward.CodeNoRoute {
 			t.Errorf("%s %s: %d %v", p.m, p.p, rec.Code, rec.Header())
@@ -440,34 +493,136 @@ func TestNodeHandler(t *testing.T) {
 	}
 }
 
-// D46, A5: a receiver without quorum serves a forwarded read and power
-// action, and refuses a forwarded route that needs quorum (a test-only
-// route: the six of this step are all served without quorum).
+// D46, A5, and step 8e-2a's D22: a receiver without quorum serves every
+// forwarded route that needs none, and refuses every other forwardable
+// route with its own 503 no_quorum before its handler runs.
 func TestNodeHandlerWithoutQuorum(t *testing.T) {
-	testRoutes = func(h *handler) []route {
-		return []route{{http.MethodPost, "/test/needs-quorum", auth.PermContainerPower, nil, func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(299)
-		}, needsQuorum, scopeNode, true}}
-	}
-	defer func() { testRoutes = func(*handler) []route { return nil } }()
 	e := shared(t)
-	h, _, _, _ := nodeRig(t, e, false)
+	h, recv, agent, _ := nodeRig(t, e, false)
+	admin, err := e.stack.Store.UserByID(context.Background(), e.ids[auth.RoleAdmin])
+	if err != nil {
+		t.Fatal(err)
+	}
+	recv.acc.User = admin
+	needs := 0
+	for _, rt := range newHandler(Options{}).routes() {
+		if !rt.fwd {
+			continue
+		}
+		n := agent.calls
+		before := e.auditCount(t, "action = ? AND details LIKE ?", ActionNoQuorum, "%\"origin_node\":\""+fwStar+"\"%")
+		rec := e.serve(h, request{method: rt.method, path: concretePath(rt), body: `{}`})
+		refused := rec.Code == 503 && strings.Contains(rec.Body.String(), auth.CodeNoQuorum)
+		if refused != (rt.quorum == needsQuorum) || rec.Header().Get(QuorumHeader) != "none" || rec.Header().Get(forward.RefusalHeader) != "" {
+			t.Errorf("%s %s: %d %v %s", rt.method, rt.path, rec.Code, rec.Header(), rec.Body)
+		}
+		if rt.quorum == needsQuorum {
+			needs++
+			if agent.calls != n || e.auditCount(t, "action = ? AND details LIKE ?", ActionNoQuorum, "%\"origin_node\":\""+fwStar+"\"%") != before+1 {
+				t.Errorf("%s %s: the agent was asked, or the refusal lacks origin_node", rt.method, rt.path)
+			}
+		}
+	}
+	if needs != 16 {
+		t.Errorf("%d forwardable routes need quorum", needs)
+	}
 	for _, c := range []struct {
 		m, p, body string
 		code       int
 	}{
 		{"GET", "/api/v1/containers/" + fwGuest, "", 200},
+		{"GET", "/api/v1/containers", "", 200},
 		{"POST", "/api/v1/containers/" + fwGuest + "/actions", `{"action":"start"}`, 202},
-		{"POST", "/api/v1/test/needs-quorum", `{}`, 503},
 	} {
-		rec := e.serve(h, request{method: c.m, path: c.p, body: c.body})
-		if rec.Code != c.code || rec.Header().Get(QuorumHeader) != "none" {
-			t.Fatalf("%s %s: %d %v %s", c.m, c.p, rec.Code, rec.Header(), rec.Body)
-		}
-		if c.code == 503 && !strings.Contains(rec.Body.String(), auth.CodeNoQuorum) {
-			t.Fatalf("not no_quorum: %s", rec.Body)
+		if rec := e.serve(h, request{method: c.m, path: c.p, body: c.body}); rec.Code != c.code {
+			t.Errorf("%s %s: %d %s", c.m, c.p, rec.Code, rec.Body)
 		}
 	}
+}
+
+// V6 of step 8e-2a: no handler of the node listener reaches the forwarding
+// client, although the options name one, the guest's owner is another node
+// and the request names another node.
+func TestNodeHandlerNeverForwards(t *testing.T) {
+	e := shared(t)
+	h, recv, _, f := nodeRig(t, e, true)
+	admin, err := e.stack.Store.UserByID(context.Background(), e.ids[auth.RoleAdmin])
+	if err != nil {
+		t.Fatal(err)
+	}
+	recv.acc.User = admin
+	for _, rt := range newHandler(Options{}).routes() {
+		if !rt.fwd {
+			continue
+		}
+		f.owners[fwGuest] = peerapi.GuestOwnerAnswer{Found: true, Kind: routeKind(rt.path), Owner: fwStar, OwnerName: "star"}
+		path := concretePath(rt) + "?node=star"
+		if rt.scope == scopeNodePath {
+			path = Prefix + "/nodes/" + fwStar + "/hardware"
+		}
+		rec := e.serve(h, request{method: rt.method, path: path, body: `{}`})
+		if f.count() != 0 || rec.Header().Get(models.NodeHeader) != "" || rec.Header().Get(forward.RefusalHeader) != "" {
+			t.Fatalf("%s %s: %d, %d forwards", rt.method, rt.path, rec.Code, f.count())
+		}
+	}
+}
+
+// Step 8e-2a, D12: the origin's quorum gate on every forwardable route that
+// needs quorum: a node without quorum and a degraded session get 503
+// no_quorum, and nothing is sent, although the guest's owner and the named
+// node are another node that could be forwarded to.
+func TestOriginGateOnForwardableRoutes(t *testing.T) {
+	e := freshEnv(t)
+	r := newFwRig(t, e)
+	serve := func(rt route) *httptestResponse {
+		kind := routeKind(rt.path)
+		r.f.owners[fwGuest] = peerapi.GuestOwnerAnswer{Found: true, Kind: kind, Owner: fwStar, OwnerName: "star"}
+		path := concretePath(rt)
+		if rt.scope == scopeNode {
+			path += "?node=star"
+		}
+		rq := request{method: rt.method, path: path, role: auth.RoleAdmin}
+		if rt.method != http.MethodGet {
+			rq.body = `{}`
+		}
+		return e.serve(r.h, rq)
+	}
+	var gated []route
+	for _, rt := range newHandler(Options{}).routes() {
+		if rt.fwd && rt.quorum == needsQuorum {
+			gated = append(gated, rt)
+		}
+	}
+	if len(gated) != 16 {
+		t.Fatalf("%d routes", len(gated))
+	}
+	// With quorum and a normal session each is forwarded.
+	for i, rt := range gated {
+		if rec := serve(rt); rec.Code != 202 || r.f.count() != i+1 {
+			t.Fatalf("%s %s is not forwarded: %d %s", rt.method, rt.path, rec.Code, rec.Body)
+		}
+	}
+	sent := r.f.count()
+	check := func(reason string) {
+		t.Helper()
+		for _, rt := range gated {
+			rec := serve(rt)
+			eb := errorOf(t, rec.Body.Bytes())
+			if rec.Code != 503 || eb.Code != auth.CodeNoQuorum || eb.Details["reason"] != reason || eb.Details["outcome"] != auth.OutcomeNotWritten {
+				t.Errorf("%s %s (%s): %d %s", rt.method, rt.path, reason, rec.Code, rec.Body)
+			}
+		}
+		if r.f.count() != sent || r.agent.calls != 0 {
+			t.Fatalf("%s: something was sent", reason)
+		}
+	}
+	r.quorum = false
+	check("no_quorum")
+	r.quorum = true
+	if _, err := e.db.Exec(`UPDATE sessions SET degraded = 1 WHERE token_hash = ?`, auth.HashToken(e.tokens[auth.RoleAdmin])); err != nil {
+		t.Fatal(err)
+	}
+	check("degraded_session")
 }
 
 type httptestResponse = httptest.ResponseRecorder
