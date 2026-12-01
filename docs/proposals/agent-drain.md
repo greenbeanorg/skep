@@ -7,7 +7,8 @@ through the cluster, with one error code (`node_draining`, reason `upgrade` or
 `maintenance`). This page is kept for the options and risks it records; the
 accepted design is in ADR 0013. **Built in step 8f-1** (ADR 0013
 amendment 11): what "Today" describes below is now only the fallback for
-an agent without the drain.
+an agent without the drain. Maintenance mode was built in step 8f-2
+(amendment 12), as a mode of its own rather than a drain reason.
 
 ## Today
 

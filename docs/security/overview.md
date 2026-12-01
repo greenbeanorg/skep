@@ -348,10 +348,20 @@ implemented:
   by the kernel's peer UID (root first) runs before the handler. No
   header takes part in that decision. The drain's set and clear
   (`POST`/`DELETE /internal/v1/drain`) are the first **root-only**
-  operations: a compromised `skep-api` cannot stop a node from accepting
-  tasks this way (it can read the drain); a drain lasts 60 seconds unless
+  operations: a compromised `skep-api` cannot set or clear a drain (it can
+  read it), but it can put nodes into maintenance (below); a drain lasts 60 seconds unless
   renewed, an agent restart clears it, and a clear names the reason it
   clears (step 8f-1).
+- **Maintenance mode** (step 8f-2) is the other way round: the agent's set
+  operation (`PUT /internal/v1/maintenance`) and skep-cluster's `maintenance`
+  are the API account's alone, with no root override; `GET` is open to both.
+  A compromised `skep-api` can put every node of the cluster into
+  maintenance, or take it out, under any administrator's name, and the
+  `skep` account can set or clear its own agent's directly. Maintenance
+  refuses new work; it stops no guest, and stopping guests stays possible.
+  Accepted by Andy, 2026-12-01 (ADR 0013 amendment 12). A change of the
+  cluster's flag is in every node's cluster audit with the user, a change of
+  the agent's mode in that agent's audit with the peer UID.
 - For a cancellation the agent writes its own audit entry with the actor
   the API named, the peer UID it read from the kernel, the client's
   address, and the request ID. That entry is in `agent.db`, which

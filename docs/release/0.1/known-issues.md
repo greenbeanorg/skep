@@ -99,6 +99,13 @@ procedure, and results recorded as it describes are welcome.
   the agent instead of stopping `skep_api`; a backup adds a `backup.taken`
   record to the cluster audit, which an older build's `audit verify`
   accepts. Restoring the copy is step 8g, not built yet.
+  Step 8f-2 adds **maintenance mode** (`skepctl cluster maintenance on|off
+  NAME`): while any member of the cluster does not answer, no node can enter
+  or leave it; an upgrade of a node in maintenance ends with exit 4 (health
+  degraded) although it ran; no web page and no command on the host sets it;
+  and after it was used, going back to an earlier package needs more than
+  clearing it
+  ([upgrading](../../installation/upgrading.md#to-step-8f-2-or-later-maintenance-mode)).
   A cluster holds at most **2000 users**, and an import at most what fits
   in one 192 KiB entry.
   Step 8d-1 adds the cluster's **guest inventory**: VM and jail names are

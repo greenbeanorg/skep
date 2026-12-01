@@ -68,6 +68,11 @@
   backup of the cluster store and the drain clear by reason, splits step
   8f into 8f-1 and 8f-2, and holds Andy's rules for maintenance mode
   (8f-2). The passages it changes are marked "Amended (amendment 11)".
+- **Amendment 12 (2026-12-01)** is **Proposed** (accepted by approving the
+  merge of the step 8f-2 PR). It records maintenance mode: the replicated
+  flag `member.maintenance`, `skep-api` applying it to its own agent, the
+  agent's persisted mode and its refusal rule. It is at the end of this
+  document; the passages it changes are marked "Amended (amendment 12)".
 - Date: 2026-11-23 (evaluation draft), 2026-11-24 (rewritten as the design)
 - Depends on: [ADR 0004](0004-privilege-boundary.md) (privilege boundary),
   [ADR 0005](0005-agent-task-engine.md) (task engine),
@@ -797,6 +802,11 @@ permission on the receiver (amendment 9, section 6).
 serial console of any VM on another node as any user who has
 `vm:console` there (amendment 10, section 5).
 
+**Amended (amendment 12):** a compromised `skep-api` can put every node
+into maintenance, or take it out, under any administrator's name; it
+cannot stop a guest that way. The `skep` account can set or clear its own
+agent's maintenance directly (amendment 12, section 5).
+
 ### B3. Joining a host that already has guests and users (proposed; answered in Part C)
 
 **Options:**
@@ -1157,6 +1167,7 @@ stop; the upgrade path on a lab VM with a running task.
 
 **Amended (amendment 6):** built in step 8d-1 as the agent's operation table and the upgrade/join drain (amendment 6, section 9); maintenance mode is step 8f.
 **Amended (amendment 11):** `skep-setup upgrade` drains since step 8f-1; the clear names the reason it clears; maintenance mode is step 8f-2. The refusal's details carry the reason and the expiry, not who set the drain (that is in the audit entry `node.drain.set`).
+**Amended (amendment 12):** maintenance mode is built (step 8f-2). Beside the three stops it also allows the agent's own housekeeping, the discovery refresh and retention, with the actor `system` (so, unlike a drain, maintenance does not skip retention); the refusal's details carry `reason` and `since`; a drain that is active at the same time is the refusal given; the flag comes from the member entry, applied by `skep-api`, and there is no root override (amendment 12, sections 2 to 4).
 
 ### B8. How a request reaches another node, and who the caller is (proposed; answered in Part C)
 
@@ -1466,7 +1477,7 @@ green, and the lab test listed, on smith (UFS), langrishe (ZFS) and star
 | 8c | Replicated identity: users and roles in the store, the API's read copy, credential epochs, degraded login without quorum or without `skep-cluster` (B9); `skep-api admin` through the cluster; the 0.1 migration of users and roles by `skep-setup upgrade` (B3). **Amended (amendment 4):** users only (roles are not replicated), built in two steps: **8c-1** users in the log, the read copy, credential epochs, degraded login, `skep-api admin` through the cluster and the import of a 0.1 host's users as a command (`skep-api admin import-users`); **8c-2** `skep-setup` and `skep_cluster`, and admit, withdraw and remove in the public API | Login on any node; password change revokes sessions on all; a cut-off node's login rules |
 | 8d | Guest inventory and owner (A7): the owner's API publishes its guests; cluster-wide names; the agent's root-only, expiring drain operation with the reason `join` (B7, moved here from 8f because the join needs it); join with guests, the atomic name check and user replacement (B3); the agent's read of a task by idempotency key; automatic reconciliation by the owner (B8); a new guest entry owned by a `removing` member refused (amendment 1) | langrishe joins with guests; names unique; guests keep running; a failed create leaves no entry |
 | 8e | Forwarding (B8): the node-to-node listener on port 8445 with the pinned node-to-node keys, signed envelope verified in the receiving API and recorded in the agent's audit, re-authorization, `node_unreachable`, `node_clock_skew`, the versioned forwarding protocol and `node_version_mismatch` (B5); one view in the interface. **Amended (amendment 8):** built as 8e-1 (the key, its pin, the listener, the envelope, reads and power actions of one guest and the two task routes) and 8e-2 (the other guest routes, `?node=` everywhere, creates on another node, `key rotate --api`); no interface change in 8e-1. **Amended (amendment 9):** 8e-2 is built as 8e-2a (everything that is one request and one answer) and 8e-2b (the serial console stream, `key rotate --api`, `leave --wipe` replacing the API node key). **Amended (amendment 10):** 8e-2b is built | A VM on langrishe managed from smith's interface; replay refused; the user-facing listener requests no client certificate and serves no forwarding path |
-| 8f | Drain (B7): the agent's refusal rule with both scopes, the upgrade drain (the root-only operation exists since 8d, here with the reason `upgrade` and the full refusal scopes), maintenance mode persisted in `agent.db`; `skep-setup upgrade` backs up the cluster store (root, `0600`) and drains. **Amended (amendment 11):** built as 8f-1 (the upgrade drain, the backup, the clear by reason) and 8f-2 (maintenance mode) | Upgrade a lab VM with a running task; kill setup mid-drain, drain expires; stops accepted in maintenance, refused in an upgrade drain |
+| 8f | Drain (B7): the agent's refusal rule with both scopes, the upgrade drain (the root-only operation exists since 8d, here with the reason `upgrade` and the full refusal scopes), maintenance mode persisted in `agent.db`; `skep-setup upgrade` backs up the cluster store (root, `0600`) and drains. **Amended (amendment 11):** built as 8f-1 (the upgrade drain, the backup, the clear by reason) and 8f-2 (maintenance mode). **Amended (amendment 12):** 8f-2 is built | Upgrade a lab VM with a running task; kill setup mid-drain, drain expires; stops accepted in maintenance, refused in an upgrade drain |
 | 8g | Recovery (B4), the feature-level operation (B5), backup and restore (B6), and the partition suite with pf | Recovery of one survivor; old-epoch node refused; full restore; the prototype's partition cases with real cuts |
 
 **Partition testing with pf (Part C answer 21, follow-up answers 7 and
@@ -3821,3 +3832,162 @@ did before this step (`internal/api/guests.go`); the step adds tests.
 
 Maintenance mode (8f-2); restore (8g); a copy of the cluster audit; the
 name of who set a drain in the refusal's details.
+
+## Amendment 12 (2026-12-01, Proposed)
+
+Written with the build of step 8f-2, from the fixed decisions D1 to D30 of
+that run. **Status: Proposed; accepted by approving the merge of the step
+8f-2 PR.** The facts it rests on are in
+[0013-evidence/8f2-facts-20261201.md](0013-evidence/8f2-facts-20261201.md).
+The passages it changes are marked "Amended (amendment 12)".
+
+Added: one entry type (`member.maintenance` version 1), one peer operation
+(`maintenance`), one socket operation (`maintenance`, the API account only),
+two public routes, two agent operations, one agent migration (`0006`).
+No existing entry type changes, no new permission, no new HTTP error code,
+and nothing in the join request, the admission, the join call's messages or
+`membership.json`.
+
+### 1. Andy's decisions of 2026-12-01
+
+| # | Decision |
+|---|---|
+| – | Amendment 11, section 1, row 4: set and cleared by an administrator through the API and `skepctl` with `cluster:manage`; setting and clearing need quorum; the agent persists it in `agent.db`; it allows `vm.stop`, `vm.force_stop`, `container.stop`, reads and cancellation, and everything else is `503 node_draining` with the reason `maintenance`; a guard like `member.api_key`'s until every member runs a build that has it; no local root override in 0.2; no web page in 8f-2 |
+| 1 | 8f-2 is one run and one PR |
+| 2 | The agent's own housekeeping (the discovery refresh and retention, actor `system`) also runs in maintenance. This widens row 4's list |
+| 3 | The guard's cost is accepted: while any member is down or does not answer, no node can enter or leave maintenance, until step 8g's feature level replaces the guard |
+| 4 | `skep-cluster join` is refused while the host is in maintenance, and `leave --wipe` ends maintenance |
+
+**Risk accepted with them:** a compromised `skep-api` can put every node
+into maintenance, or take it out, under any administrator's name (it cannot
+stop a guest that way); and the `skep` account can set or clear its own
+agent's maintenance directly.
+
+### 2. `member.maintenance`
+
+Version 1, data `{node_id, on, at}` (`at`: the proposing leader's clock).
+Applying it, in this order: refused when the node is not a member
+(`not_found`) or not in state `member` (`invalid`); the value the member
+already has is a success that changes nothing; otherwise the member's
+`maintenance` and `maintenance_at` change, as a membership change, with the
+event "member maintenance on" or "member maintenance off". `cluster.init`
+refuses a member that carries either field, and a join makes a member
+without them. `member.removed` removes them with the member entry; nothing
+else touches them. `membership.json` does not carry them: its bytes are
+those of the same membership without them. The snapshot is format 8 while a
+member is in maintenance, and as before otherwise. The cluster audit
+records the node's ID, name, the entry's time and `maintenance` with `on`
+or `off`, a field omitted for every other entry.
+
+### 3. The operation and the guard
+
+`POST /cluster/v1/maintenance {name, on, actor, request_id}`, the API account
+alone (root is refused), every field required, `on` too: a body without it
+is never a clear. A removed node answers `503 removed`, a joining one `503
+joining`. The leader handles it itself after its term's barrier; a member
+passes it on as the peer operation `maintenance` (member keys), whose body
+also carries the operation's UUID, which the receiving service makes for
+each call. A caller therefore never repeats a call by itself. The leader
+finds the member by its name (`404 not_found`), asks the guard, and writes
+the entry with the operation ID `maintenance:<node ID>:<uuid>`, the actor
+`user:NAME` and the request ID. The answer names the node, the value, the
+index, the cluster, the operation ID and the outcome (`applied`, `unchanged`
+or `duplicate`).
+
+**The guard** is `member.api_key`'s, generalised to an entry type and
+version: every other member entry, whatever its state, must answer `supports`
+with true in the same call, 5 s each, or the answer is `503 unavailable`
+naming the first that did not, and nothing is written. **Its cost, plainly:
+while any member is down or does not answer, no node can enter or leave
+maintenance.** A member that stays down is removed first, or the node stays
+as it is. Step 8g's feature level replaces the guard.
+
+**The public routes** are `POST` and `DELETE
+/api/v1/cluster/members/{name}/maintenance`: `cluster:manage`, quorum, never
+forwarded, no body. `GET /api/v1/cluster` carries `maintenance` and
+`maintenance_since` per member. The access audit has
+`cluster.member.maintenance.set` and `cluster.member.maintenance.clear`.
+
+### 4. B7 as built: the applier and the agent
+
+**`skep-api` applies its own node's flag** (`internal/maintenance`, one
+goroutine on every node). It reads this node's member entry from the
+peers copy it keeps for forwarding, which runs on a single host too, and
+acts only on an answer that is at most 15 s old, current, not joining, not
+removed, not stalled, and lists this node. It reads the agent's value and
+sets it when the two differ: at start, after every answer, every 60 s, and 5
+s after an error. On any other answer, or none, it changes nothing: **a
+node without quorum, or without `skep-cluster`, keeps the value its agent
+has saved.** It never writes to the cluster. The health check
+`cluster_maintenance` says when the two have differed for more than 10 s, or
+that the agent cannot be read.
+
+**The agent** has `GET /internal/v1/maintenance` (root and the API account)
+and `PUT` (the API account alone). It writes `agent.db` (`node_maintenance`,
+one row) first and changes its memory only when that succeeded; a change is
+audited (`node.maintenance.set`, `node.maintenance.cleared`), a value it
+already has is not. The saved value is read before the engine exists, so it
+holds before the first submission of a start. `Submit` decides in this
+order: shutting down, an active drain, maintenance, a full queue. A drain
+refuses every task, so it is the wider scope and its refusal is the one
+given, for the stops too; maintenance is not a drain reason and the drain
+operations are unchanged. The refusal is `503 node_draining`, "this node is
+in maintenance mode: only stops, cancellation and reads are served", details
+`reason` `maintenance` and `since`; a replay by idempotency key is answered.
+The allowed types, one list: `vm.stop`, `vm.force_stop`, `container.stop` from
+any actor; `discovery.refresh` and `maintenance.retention` only with the actor
+ID `system`. Running tasks are not touched. The agent's health check
+`maintenance` (not critical) says since when and by whom.
+
+**There is no root override by design:** neither the agent's set operation
+nor the socket's is open to root, and no command calls either. Root on the
+host can of course change `agent.db` with the agent stopped.
+
+### 5. B2 extended
+
+A compromised `skep-api` can put every node of the cluster into maintenance,
+or take it out, under any administrator's name. That refuses new work; it
+stops no guest, and every guest can still be stopped. The `skep` account can
+set or clear its own agent's maintenance directly on the agent's socket,
+which it could already approximate by submitting tasks; the applier of an
+honest `skep-api` sets it back within seconds. The agent's audit names the
+peer UID, the cluster audit on every node the user and the request.
+
+### 6. Join, wipe, removal
+
+`skep-cluster join` reads the agent's maintenance right after its root check
+and before the admission: in maintenance it is refused (exit 1) and nothing
+changed; an agent that cannot be read is refused as for the guest list.
+`leave --wipe` makes a new one-node cluster without the flag, and
+`skep-api` clears the agent's within a minute; its closing text says so. A
+member removed while in maintenance: its flag goes with its member entry,
+the removed node's `skep-api` changes nothing (its answer is `removed`), and
+its agent stays in maintenance until `leave --wipe`.
+
+### 7. Upgrade
+
+`skep-setup upgrade` prints one line when the node is in maintenance and
+goes on; `skep-setup check` prints the state. **As built, an upgrade of a
+node in maintenance ends with exit code 4** although every step ran: its
+last check wants the agent's health `ok`, and the check `maintenance` makes
+it `degraded` (the import of a 0.1 host's users, after it, is then not run).
+Not changed here (nothing else in `skep-setup` changes in this step): see
+the backlog.
+
+### 8. Mixed builds and going back
+
+The guard holds the entry back until every member answers. Snapshot format 8
+and the two member fields stop an older build only while a member is in
+maintenance, so **maintenance is cleared on every node before a rollback to
+an earlier package**. That is needed and not enough, as with
+`member.api_key` since step 8e-1: the `member.maintenance` entries stay in
+the log, and an older build's state machine stops at the first one it
+replays after its last Raft snapshot; and an older build's `audit verify`
+refuses a line with the field `maintenance`, and so does its service when it
+opens its cluster audit. After a first maintenance a node goes back to an
+earlier package only through its backups, or with `leave --wipe` and a new
+join.
+
+### 9. Not built
+
+A web page; a root override; maintenance set by a command on the host.
