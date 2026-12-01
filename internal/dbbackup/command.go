@@ -7,7 +7,8 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"regexp"
+
+	"github.com/greenbeanorg/skep/internal/dbbackup/backupdir"
 )
 
 // Paths are what a program's configuration says about its database.
@@ -32,14 +33,8 @@ of the audit archive (not a copy). Keeps the newest N backups (default %d)
 and removes older ones made by this command.`, program, DefaultKeep)
 }
 
-var versionLabelRE = regexp.MustCompile(`[^A-Za-z0-9._+-]`)
-
-// Label is a backup directory's label for a build: <version>+<commit>,
-// the form skep-setup upgrade uses for the build it backs up, with any
-// character unsafe in a file name replaced by "_".
-func Label(version, commit string) string {
-	return versionLabelRE.ReplaceAllString(version+"+"+commit, "_")
-}
+// Label is a backup directory's label for a build (backupdir.Label).
+func Label(version, commit string) string { return backupdir.Label(version, commit) }
 
 // RunCommand is "<program> db ..." for skep-agent (name "agent") and
 // skep-api (name "api"). label names the running build (Label).
@@ -70,7 +65,7 @@ func RunCommand(ctx context.Context, program, name, label string, args []string,
 	r, err := Backup(ctx, Options{
 		Name: name, DBPath: p.DBPath, ArchiveDir: p.ArchiveDir,
 		Parent: filepath.Join(p.DataDir, "backup"), Dir: *dir,
-		Label: versionLabelRE.ReplaceAllString(label, "_"), Keep: *keep,
+		Label: backupdir.CleanLabel(label), Keep: *keep,
 	})
 	if err != nil {
 		return err

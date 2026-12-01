@@ -270,7 +270,9 @@ type fakeCluster struct {
 	inits       int
 }
 
-func (f *fakeCluster) Build(context.Context) (string, error) { return selfBuild(), nil }
+func (f *fakeCluster) Build(context.Context) (string, error)             { return selfBuild(), nil }
+func (f *fakeCluster) Backup(context.Context, string, int) (string, int) { return "", 0 }
+
 func (f *fakeCluster) Initialised(context.Context) (bool, error) {
 	return f.initialised, nil
 }

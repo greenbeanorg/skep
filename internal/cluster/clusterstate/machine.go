@@ -962,6 +962,24 @@ func (m *Machine) Snapshot() ([]byte, error) {
 	return json.Marshal(s)
 }
 
+// SnapshotInfo is what a snapshot says about itself.
+type SnapshotInfo struct {
+	Format    int    `json:"format"`
+	ClusterID string `json:"cluster_id"`
+	Applied   uint64 `json:"applied"`
+}
+
+// ReadSnapshotInfo reads a snapshot's format, cluster ID and applied index
+// from its bytes, so that they belong to exactly this snapshot (the
+// machine may have applied entries since).
+func ReadSnapshotInfo(b []byte) (SnapshotInfo, error) {
+	var i SnapshotInfo
+	if err := json.Unmarshal(b, &i); err != nil {
+		return SnapshotInfo{}, fmt.Errorf("clusterstate: snapshot: %w", err)
+	}
+	return i, nil
+}
+
 // Restore replaces the state with a snapshot's. A snapshot changes the
 // membership too: the applied-membership file is written first, by the
 // same rules as for an entry, and a failed write leaves the state as it

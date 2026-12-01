@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/greenbeanorg/skep/internal/cluster/clusterbackup"
 	"github.com/greenbeanorg/skep/internal/cluster/guestapi"
 	"github.com/greenbeanorg/skep/pkg/models"
 )
@@ -75,7 +76,25 @@ func (c *Client) getLimit(ctx context.Context, path string, limit int64, okStatu
 		_ = json.Unmarshal(body, &e)
 		return &StatusError{HTTPStatus: resp.StatusCode, Code: e.Error.Code, Message: e.Error.Message}
 	}
+	if raw, ok := out.(*[]byte); ok {
+		*raw = body
+		return nil
+	}
 	return json.Unmarshal(body, out)
+}
+
+// Backup returns the backup of the cluster store as the service answered
+// it, unchecked (root only; step 8f-1, D11): at most
+// clusterbackup.MaxDocument bytes, a longer answer is an error.
+func (c *Client) Backup(ctx context.Context) ([]byte, error) {
+	var body []byte
+	if err := c.getLimit(ctx, PathBackup, clusterbackup.MaxDocument+1, is200, &body); err != nil {
+		return nil, err
+	}
+	if len(body) > clusterbackup.MaxDocument {
+		return nil, fmt.Errorf("skep-cluster's backup answer is longer than %d bytes; nothing was written", clusterbackup.MaxDocument)
+	}
+	return body, nil
 }
 
 func is200(s int) bool { return s == http.StatusOK }

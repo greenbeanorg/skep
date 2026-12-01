@@ -46,6 +46,22 @@ type upgradeHost struct {
 	// "skep-cluster init".
 	importTo string
 	initErr  error
+	// backupErr answers "skep-cluster db backup" in turn; nil is success,
+	// as is a list that has run out.
+	backupErr []error
+}
+
+// exitErr is a runner error of a command that exited with a code.
+type exitErr struct {
+	code int
+	said string
+}
+
+func (e exitErr) Error() string { return fmt.Sprintf("exit status %d", e.code) }
+func (e exitErr) ExitCode() int { return e.code }
+
+func exitWith(code int, said string) error {
+	return fmt.Errorf("skep-cluster db backup: %w: skep-cluster: %s", exitErr{code: code}, said)
 }
 
 func (h *upgradeHost) Run(ctx context.Context, c Cmd) (string, error) {
@@ -99,6 +115,16 @@ func (h *upgradeHost) Run(ctx context.Context, c Cmd) (string, error) {
 			}{v, map[string]string{"status": v.Health}})
 			return string(b), nil
 		}
+		if len(c.Args) > 1 && c.Args[0] == "db" {
+			var err error
+			if len(h.backupErr) > 0 {
+				err, h.backupErr = h.backupErr[0], h.backupErr[1:]
+			}
+			if err != nil {
+				return "", err
+			}
+			return "skep-cluster db backup: done\n", nil
+		}
 		return "", fmt.Errorf("fake skep-cluster: %v", c.Args)
 	case strings.HasSuffix(c.Name, apiBin) && len(c.Args) > 1 && c.Args[0] == "admin":
 		switch c.Args[1] {
@@ -150,7 +176,20 @@ func (h *upgradeHost) Run(ctx context.Context, c Cmd) (string, error) {
 	return "", nil
 }
 
+// noDrain is an agent built before the drain operation: the API-stop path.
+type noDrain struct{}
+
+func (noDrain) Drain(context.Context) (DrainStatus, error) {
+	return DrainStatus{}, &AgentError{Status: 404, Code: "not_found", Message: "no such endpoint: /internal/v1/drain"}
+}
+func (n noDrain) SetDrain(ctx context.Context) (DrainStatus, error) { return n.Drain(ctx) }
+func (n noDrain) ClearDrain(ctx context.Context) error {
+	_, err := n.Drain(ctx)
+	return err
+}
+
 type fakeAgent struct {
+	noDrain
 	build, health       string
 	buildErr, healthErr error
 }
@@ -161,6 +200,7 @@ func (a fakeAgent) Health(context.Context) (string, error) { return a.health, a.
 // seqAgent answers Build from a sequence: an error until the sequence
 // says otherwise, the old build before the restart, the new one after.
 type seqAgent struct {
+	noDrain
 	builds []string // "" means no answer
 	n      *int
 	health string
@@ -241,6 +281,7 @@ func TestUpgradeInOrder(t *testing.T) {
 		clusterBin + " init -check", clusterBin + " status -json",
 		"service skep_api status", "service skep_api stop",
 		agentBin + " db backup -dir " + dir + " -keep 3", apiBin + " db backup -dir " + dir + " -keep 3",
+		clusterBin + " db backup -dir " + dir + " -keep 3",
 		"service skep_agent status", "service skep_agent stop",
 		"service skep_agent start", "fstat -p 1001", agentBin + " -version",
 		// D11 step 6: skep_cluster before skep_api, verified, then a leader.
@@ -987,7 +1028,7 @@ func TestUpgradeRefusesAnAnsweringAgentWithoutItsDatabase(t *testing.T) {
 	// An agent that does not answer and has no database never started.
 	u, h = newUpgrade(t)
 	os.RemoveAll(hostPath(h.root, "/var/db/skep/agent"))
-	u.Agent = startedAgent{h}
+	u.Agent = startedAgent{h: h}
 	if err := u.Upgrade(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -995,7 +1036,10 @@ func TestUpgradeRefusesAnAnsweringAgentWithoutItsDatabase(t *testing.T) {
 
 // startedAgent answers, as the new build, only once skep_agent has been
 // started.
-type startedAgent struct{ h *upgradeHost }
+type startedAgent struct {
+	noDrain
+	h *upgradeHost
+}
 
 func (a startedAgent) up() bool { return slices.Contains(a.h.calls, "service skep_agent start") }
 

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/greenbeanorg/skep/internal/cluster/clusterbackup"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
 	"github.com/greenbeanorg/skep/internal/cluster/guestapi"
 	"github.com/greenbeanorg/skep/internal/cluster/memberapi"
@@ -34,6 +35,7 @@ const (
 	PathRemove            = Prefix + "/remove"
 	PathKeyRotate         = Prefix + "/key/rotate"
 	PathKeyAbort          = Prefix + "/key/abort"
+	PathBackup            = Prefix + "/backup"
 	PathUsersRead         = userapi.PathUsersRead
 	PathUsersWrite        = userapi.PathUsersWrite
 	PathGuestsRead        = guestapi.PathGuestsRead
@@ -93,6 +95,9 @@ var Operations = []Operation{
 	// arrives with forwarding, step 8e).
 	{Name: "key-rotate", Method: http.MethodPost, Path: PathKeyRotate, Root: true, API: false},
 	{Name: "key-abort", Method: http.MethodPost, Path: PathKeyAbort, Root: true, API: false},
+	// A backup of the cluster store (step 8f-1, D11): it holds every
+	// password hash, so it is root's alone; skep-api must never get it.
+	{Name: "backup", Method: http.MethodGet, Path: PathBackup, Root: true, API: false},
 	// The replicated users (step 8c-1, D11): skep-api's read copy and
 	// its writes. Root has no use for them; "skep-api admin" runs as the
 	// API account.
@@ -236,6 +241,9 @@ type Backend interface {
 	Remove(ctx context.Context, req RemoveRequest, actor string) (RemoveResult, error)
 	Rotate(ctx context.Context, actor string) (RotateResult, error)
 	AbortRotation(ctx context.Context, actor string) (RotateResult, error)
+	// Backup answers a backup of the cluster store; an *OpError for a
+	// refusal.
+	Backup(ctx context.Context) (clusterbackup.Document, error)
 	// UsersRead waits up to wait for the users index to differ from
 	// after, then answers the users.
 	UsersRead(ctx context.Context, after uint64, wait time.Duration) (UsersAnswer, error)
@@ -342,6 +350,14 @@ func NewHandler(b Backend, o HandlerOptions) http.Handler {
 			}
 			res, err := b.AbortRotation(r.Context(), actorOf(r))
 			writeResult(w, r, res, err)
+		},
+		PathBackup: func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.RawQuery != "" {
+				httpkit.WriteError(w, r, http.StatusBadRequest, "invalid_request", "backup takes no query")
+				return
+			}
+			d, err := b.Backup(r.Context())
+			writeResult(w, r, d, err)
 		},
 		PathUsersRead: func(w http.ResponseWriter, r *http.Request) {
 			after, wait, ok := usersReadQuery(r)
@@ -452,10 +468,13 @@ func authorize(op Operation, apiUID uint32, log *slog.Logger, next http.HandlerF
 // make a status round, hand the leadership over, wait for a new leader
 // and pass the removal on to it.
 const (
-	// RequestTimeout is the limit of every operation but remove.
+	// RequestTimeout is the limit of every operation but remove and
+	// backup.
 	RequestTimeout = 15 * time.Second
 	// RemoveTimeout is the limit of the remove operation.
 	RemoveTimeout = 60 * time.Second
+	// BackupTimeout is the limit of the backup operation.
+	BackupTimeout = 60 * time.Second
 	// UsersReadTimeout is the limit of users-read: its longest wait and
 	// the time to answer.
 	UsersReadTimeout = MaxUsersWait + 5*time.Second
@@ -471,6 +490,8 @@ func withTimeout(next http.Handler) http.Handler {
 		switch r.URL.Path {
 		case PathRemove:
 			limit = RemoveTimeout
+		case PathBackup:
+			limit = BackupTimeout
 		case PathUsersRead, PathPeers:
 			limit = UsersReadTimeout
 		}

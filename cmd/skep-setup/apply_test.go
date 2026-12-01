@@ -272,6 +272,11 @@ type okAgent struct{}
 
 func (okAgent) Build(context.Context) (string, error)  { return selfBuild(), nil }
 func (okAgent) Health(context.Context) (string, error) { return "ok", nil }
+func (okAgent) Drain(context.Context) (setup.DrainStatus, error) {
+	return setup.DrainStatus{}, &setup.AgentError{Status: 404}
+}
+func (a okAgent) SetDrain(ctx context.Context) (setup.DrainStatus, error) { return a.Drain(ctx) }
+func (a okAgent) ClearDrain(ctx context.Context) error                    { _, err := a.Drain(ctx); return err }
 
 // V1: a failed skep-cluster init is "may have changed", so apply's exit
 // is 4 (incomplete), not 3.

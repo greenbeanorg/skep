@@ -159,7 +159,7 @@ func TestUpgradeFrom01(t *testing.T) {
 	if rc, _ := ReadRCConf(h.root); rc.Main.Vals["skep_cluster_enable"] != "YES" {
 		t.Fatal("no enable line")
 	}
-	for _, w := range []string{"the cluster store (/var/db/skep/cluster) is not backed up by this version", "users: import state done"} {
+	for _, w := range []string{"this host had no cluster before this upgrade: nothing to back up", "users: import state done"} {
 		if !strings.Contains(out.String(), w) {
 			t.Fatalf("no %q in\n%s", w, out.String())
 		}
@@ -289,7 +289,7 @@ func TestUpgradeClusterFailures(t *testing.T) {
 // V6: the non-interruptible part's limit is the sum of its bounded waits.
 func TestUpgradeUninterruptibleLimit(t *testing.T) {
 	u := &Upgrader{PIDWait: 20e9, SocketWait: DefaultSocketWait, LeaderWait: DefaultUpgradeLeaderWait, ImportWait: importWait}
-	if got := u.uninterruptibleLimit().String(); got != "18m50s" {
+	if got := u.uninterruptibleLimit().String(); got != "21m50s" {
 		t.Fatalf("%s", got)
 	}
 }

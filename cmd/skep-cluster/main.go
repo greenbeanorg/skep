@@ -20,6 +20,7 @@
 //	skep-cluster key rotate [-wait D]        rotate this node's key (root)
 //	skep-cluster key rotate --abort          abort this node's key rotation (root)
 //	skep-cluster key rotate --api [-wait D]  replace skep-api's node-to-node key (root)
+//	skep-cluster db backup [-dir DIR] [-keep N] [-offline]  back up the cluster store (root)
 //	skep-cluster audit verify [-dir DIR]     verify this node's cluster audit (root)
 //	skep-cluster status [-json]              show the node and its cluster
 //	skep-cluster health                      show the service's health
@@ -47,6 +48,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/greenbeanorg/skep/internal/cluster/clusterbackup"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterconf"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
 
@@ -133,6 +135,8 @@ type env struct {
 	// returns what it printed (step 8e-2b, D20, D22). Root never opens the
 	// API's state directory itself.
 	apiNodeKey func(ctx context.Context, action string) ([]string, error)
+	// backupParent is the directory of the backup directories.
+	backupParent string
 }
 
 func realEnv() env {
@@ -187,7 +191,8 @@ func realEnv() env {
 			}
 			return lines[0], nil
 		},
-		apiNodeKey: hostNodeKey,
+		apiNodeKey:   hostNodeKey,
+		backupParent: backupParent,
 	}
 }
 
@@ -290,8 +295,20 @@ func runAsAccount(ctx context.Context, uid, gid uint32, args []string, stdin []b
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: gid, Groups: []uint32{}}}
-	return cmd.Output()
+	// Root reads at most maxStageOutput (and one byte, which says that
+	// there was more).
+	out := &limitedBuffer{max: maxStageOutput + 1}
+	cmd.Stdout = out
+	err = cmd.Run()
+	if err == nil && out.Len() > maxStageOutput {
+		err = fmt.Errorf("the stage printed more than %d bytes", maxStageOutput)
+	}
+	return out.Bytes(), err
 }
+
+// maxStageOutput is the most of a stage's output root reads (D13 of step
+// 8f-1): a backup document.
+const maxStageOutput = clusterbackup.MaxDocument
 
 func interfaceAddrs() ([]netip.Addr, error) {
 	addrs, err := net.InterfaceAddrs()
@@ -338,6 +355,8 @@ func run(ctx context.Context, args []string, e env) error {
 			return runStatus(ctx, args[1:], e)
 		case "audit":
 			return runAudit(ctx, args[1:], e)
+		case "db":
+			return runDB(ctx, args[1:], e)
 		case "key":
 			return runKey(ctx, args[1:], e)
 		case "health":
@@ -376,6 +395,7 @@ const usage = `usage:
   skep-cluster key rotate [-wait D]                            rotate this node's key (root, on a member)
   skep-cluster key rotate --abort                              abort it, while this node still uses its old key (root)
   skep-cluster key rotate --api [-wait D]                      replace skep-api's node-to-node key (root, on a member)
+  skep-cluster db backup [-dir DIR] [-keep N] [-offline]       back up the cluster store under /var/db/skep/backup (root)
   skep-cluster audit verify [-dir DIR]                         verify this node's cluster audit (root, read-only)
   skep-cluster status [-json]                                  show the node and its cluster (root or skep)
   skep-cluster health                                          show the service's health (root or skep)

@@ -61,6 +61,18 @@ func runStageCmd(ctx context.Context, args []string, e env) error {
 		res = stageAbandon(*configPath, *dataDir, false)
 	case "abandon-check":
 		res = stageAbandon(*configPath, *dataDir, true)
+	case "backup-read":
+		// The document itself, not a stage result (D13 of step 8f-1).
+		d, err := stageBackupRead(e, *configPath, *dataDir)
+		if err == nil {
+			b, merr := json.Marshal(d)
+			if merr != nil {
+				return merr
+			}
+			fmt.Fprintln(e.stdout, string(b))
+			return nil
+		}
+		res = fail(err.Error())
 	default:
 		return fmt.Errorf("stage: unknown action %q", args[0])
 	}

@@ -175,6 +175,10 @@ func TestApplyClusterInit(t *testing.T) {
 // agentFunc is an agent whose Health is f.
 type agentFunc func() error
 
+func (agentFunc) Drain(ctx context.Context) (DrainStatus, error)    { return noDrain{}.Drain(ctx) }
+func (agentFunc) SetDrain(ctx context.Context) (DrainStatus, error) { return noDrain{}.Drain(ctx) }
+func (agentFunc) ClearDrain(ctx context.Context) error              { return noDrain{}.ClearDrain(ctx) }
+
 func (f agentFunc) Build(context.Context) (string, error)  { return "", f() }
 func (f agentFunc) Health(context.Context) (string, error) { return "ok", f() }
 

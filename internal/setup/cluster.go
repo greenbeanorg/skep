@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -196,7 +197,21 @@ type Cluster interface {
 	Init(ctx context.Context) error
 	// Status runs "skep-cluster status -json" against the running service.
 	Status(ctx context.Context) (ClusterView, error)
+	// Backup runs "skep-cluster db backup" into dir and returns what it
+	// said and its exit code; -1 when it did not exit by itself (killed,
+	// timed out, not started). Setup decides by the code alone.
+	Backup(ctx context.Context, dir string, keep int) (out string, code int)
 }
+
+// Exit codes of "skep-cluster db backup" setup acts on (step 8f-1, D12);
+// every other code is a failed backup.
+const (
+	clusterBackupOK     = 0
+	clusterBackupNotNow = 3
+)
+
+// clusterBackupTimeout bounds "skep-cluster db backup" (D16).
+const clusterBackupTimeout = 2 * time.Minute
 
 // HostCluster runs the installed skep-cluster as root, by absolute path,
 // with setup's fixed environment, reading at most 1 MiB of its output.
@@ -265,6 +280,32 @@ func (h HostCluster) Status(ctx context.Context) (ClusterView, error) {
 		return ClusterView{}, fmt.Errorf("skep-cluster status: %w", err)
 	}
 	return parseClusterStatus(out)
+}
+
+// Backup implements Cluster.
+func (h HostCluster) Backup(ctx context.Context, dir string, keep int) (string, int) {
+	cctx, cancel := context.WithTimeout(ctx, clusterBackupTimeout)
+	defer cancel()
+	out, err := h.Runner.Run(cctx, Cmd{Name: hostPath(h.Root, clusterBin), Args: []string{"db", "backup", "-dir", dir, "-keep", strconv.Itoa(keep)}, Limit: maxCommandOutput})
+	if err == nil {
+		return CleanLines(out), clusterBackupOK
+	}
+	// The runner's error wraps the *exec.ExitError (facts F4); what the
+	// command said on its standard error follows it.
+	code, said := -1, err.Error()
+	var exit interface {
+		error
+		ExitCode() int
+	}
+	if errors.As(err, &exit) {
+		if c := exit.ExitCode(); c != 0 {
+			code = c
+		}
+		if _, tail, ok := strings.Cut(said, exit.Error()+": "); ok {
+			said = tail
+		}
+	}
+	return CleanLines(strings.TrimSpace(out + "\n" + said)), code
 }
 
 // parseClusterStatus decodes "skep-cluster status -json": {"status": …,

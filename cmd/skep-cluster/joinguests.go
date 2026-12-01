@@ -146,14 +146,19 @@ type drainAnswer struct {
 }
 
 // agentDrain sets or renews (POST), reads (GET) or clears (DELETE) the
-// agent's drain with the reason "join" (D11).
+// agent's drain with the reason "join" (D11). The clear names its reason,
+// so it never clears another command's drain (amendment 11, D1).
 func agentDrain(ctx context.Context, socket, method string) (drainAnswer, error) {
 	var body []byte
-	if method == http.MethodPost {
+	path := "/drain"
+	switch method {
+	case http.MethodPost:
 		body = []byte(`{"reason":"join"}`)
+	case http.MethodDelete:
+		path += "?reason=join"
 	}
 	var a drainAnswer
-	err := agentCall(ctx, socket, method, "/drain", body, &a)
+	err := agentCall(ctx, socket, method, path, body, &a)
 	return a, err
 }
 
@@ -169,7 +174,7 @@ const drainRenewEvery = 20 * time.Second
 
 // joinDrain is the join's drain (D11): set once, renewed every
 // drainRenewEvery, cleared at most once and only while it is the join's
-// own (the agent's clear removes a drain of any reason).
+// own (the agent refuses to clear a drain of another reason).
 type joinDrain struct {
 	e      env
 	socket string
@@ -192,6 +197,9 @@ func setJoinDrain(ctx context.Context, e env, socket string) (*joinDrain, error)
 		// The answer may have been lost after the drain was set: clear
 		// it, which is harmless when it was not.
 		_, cerr := e.agentDrain(context.WithoutCancel(ctx), socket, http.MethodDelete)
+		if isDrainActive(cerr) {
+			cerr = nil // another command's drain: the join's was never set
+		}
 		return nil, errors.Join(fmt.Errorf("refused: setting skep-agent's drain failed (%s); the drain was cleared if it had been set; nothing else was changed", termSafe(err.Error())), cerr)
 	}
 	rctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -252,7 +260,7 @@ func (d *joinDrain) clear(ctx context.Context) error {
 		return nil
 	}
 	d.cleared = true
-	if _, err := d.e.agentDrain(context.WithoutCancel(ctx), d.socket, http.MethodDelete); err != nil {
+	if _, err := d.e.agentDrain(context.WithoutCancel(ctx), d.socket, http.MethodDelete); err != nil && !isDrainActive(err) {
 		return fmt.Errorf("clearing skep-agent's drain failed (%s); it expires by itself within 60 s", termSafe(err.Error()))
 	}
 	return nil

@@ -124,11 +124,31 @@ func TestDrainRenewExpireClearAndAudit(t *testing.T) {
 	if _, created, err := d.engine.Submit(ctx, tasks.Request{Type: "test.ok", Actor: andy, PeerUID: peerUID}); err != nil || !created {
 		t.Fatalf("submit after expiry: %v %v", created, err)
 	}
-	d.engine.ClearDrain(ctx, rootDrain) // no drain: no change
+	for _, reason := range []string{tasks.DrainUpgrade, tasks.DrainJoin} { // no drain: no change
+		if err := d.engine.ClearDrain(ctx, reason, rootDrain); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.engine.ClearDrain(ctx, "maintenance", rootDrain); err == nil {
+		t.Fatal("clear: reason maintenance was accepted")
+	}
 	if _, _, err := d.engine.SetDrain(ctx, tasks.DrainUpgrade, rootDrain); err != nil {
 		t.Fatal(err)
 	}
-	d.engine.ClearDrain(ctx, rootDrain)
+	// Another reason's clear is refused and leaves the drain (D1).
+	before, _, _ := d.engine.CurrentDrain(ctx)
+	err = d.engine.ClearDrain(ctx, tasks.DrainJoin, rootDrain)
+	wantCode(t, err, models.CodeDrainActive)
+	var de *models.Error
+	if !errors.As(err, &de) || de.Details["reason"] != tasks.DrainUpgrade || de.Details["expires_at"] != before.ExpiresAt {
+		t.Fatalf("details: %+v", de)
+	}
+	if cur, ok, _ := d.engine.CurrentDrain(ctx); !ok || cur != before {
+		t.Fatalf("a refused clear changed the drain: %+v %v", cur, ok)
+	}
+	if err := d.engine.ClearDrain(ctx, tasks.DrainUpgrade, rootDrain); err != nil {
+		t.Fatal(err)
+	}
 	if _, ok, _ := d.engine.CurrentDrain(ctx); ok {
 		t.Fatal("clear left the drain")
 	}
