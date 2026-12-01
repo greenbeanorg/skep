@@ -3752,7 +3752,8 @@ entry the node had stored when the call came. A machine that has then
 applied nothing is an error; otherwise the copy is as of its applied
 index, which is in the document. A node without quorum that restarted from
 a Raft snapshot therefore answers the snapshot's state, after the wait,
-with a warning in its log. It answers one JSON document: `format` 1, `cluster_id`, `node_id`,
+with a warning in its log and a warning line from the command; Andy decided
+on 2026-12-01 not to refuse it. It answers one JSON document: `format` 1, `cluster_id`, `node_id`,
 `node_name`, `build`, `applied_index`, `taken_at`, `state_format`, `state`
 (base64 of the state machine's snapshot) and `state_sha256`. It writes
 nothing in `state/`: no Raft snapshot, no compaction. The local event

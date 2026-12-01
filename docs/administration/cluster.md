@@ -550,8 +550,11 @@ you would keep `api.db`.
 
 A follower's copy is as good as the leader's, as of the index it prints.
 On a node that has just been started without quorum the copy can be older
-(the last Raft snapshot): compare the index with another member's. A
-node that was removed or is joining refuses.
+(the last Raft snapshot). The command does not refuse it: when the node has
+no leader, its state machine is not up to date, or its status cannot be
+read, it prints a warning line after the file's line and still exits 0.
+Compare the index with another member's. A node that was removed or is
+joining refuses.
 
 With `skep_cluster` stopped, `skep-cluster db backup -offline` reads the
 store instead. It works only on a host that is alone in its cluster: a

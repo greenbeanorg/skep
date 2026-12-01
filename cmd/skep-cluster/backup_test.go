@@ -24,8 +24,20 @@ import (
 	"github.com/greenbeanorg/skep/pkg/models"
 )
 
-// backupService answers "backup" with a status and a body, and health.
+// upToDate is the status answer of a node with a leader that has applied
+// everything.
+const upToDate = `{"raft":{"leader_id":"x"},"state_machine":{"up_to_date":true}}`
+
+// backupService answers "backup" with a status and a body, health, and
+// status as an up-to-date node.
 func backupService(t *testing.T, status int, body string) string {
+	t.Helper()
+	return backupServiceStatus(t, status, body, http.StatusOK, upToDate)
+}
+
+// backupServiceStatus is backupService with the answer to "status".
+func backupServiceStatus(t *testing.T, status int, body string, nodeCode int, nodeStatus string) string {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "c.sock")
 	ln, err := net.Listen("unix", path)
 	if err != nil {
@@ -34,6 +46,11 @@ func backupService(t *testing.T, status int, body string) string {
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == localapi.PathHealth {
 			json.NewEncoder(w).Encode(models.Health{Status: models.HealthOK})
+			return
+		}
+		if r.URL.Path == localapi.PathStatus {
+			w.WriteHeader(nodeCode)
+			w.Write([]byte(nodeStatus))
 			return
 		}
 		if status == 0 { // the answer breaks off
@@ -145,6 +162,38 @@ func TestBackupCommand(t *testing.T) {
 	}
 }
 
+// F1 of step 8f-1's fix run: a copy from a node that may be behind its
+// cluster is written with a warning on standard output, and exit 0.
+func TestBackupWarnsWhenTheNodeMayBeBehind(t *testing.T) {
+	_, body := goodDocument(t)
+	const tail = " (applied index 3); the cluster may be ahead of this copy: compare its index with another member's\n"
+	const behind = "skep-cluster db backup: warning: this node has no leader or its state machine is not up to date" + tail
+	const unread = "skep-cluster db backup: warning: the node's status could not be read" + tail
+	for _, c := range []struct {
+		name   string
+		code   int
+		status string
+		want   string
+	}{
+		{"up to date", 200, upToDate, ""},
+		{"no leader", 200, `{"raft":{"leader_id":""},"state_machine":{"up_to_date":true,"applied_index":99}}`, behind},
+		{"not up to date", 200, `{"raft":{"leader_id":"x"},"state_machine":{"up_to_date":false}}`, behind},
+		{"status refused", 503, opError("unavailable", "secret text"), unread},
+		{"status not JSON", 200, "x", unread},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			if err := w.backup(0, backupServiceStatus(t, 200, body, c.code, c.status)); exitCode(err) != 0 {
+				t.Fatal(err)
+			}
+			first, rest, _ := strings.Cut(w.out.String(), "\n")
+			if !strings.HasSuffix(first, "(applied index 3)") || rest != c.want || len(w.backups()) != 3 {
+				t.Fatalf("printed %q, want %q after the first line", w.out.String(), c.want)
+			}
+		})
+	}
+}
+
 // D12: the refusals and their exit codes; nothing is written.
 func TestBackupCommandRefusals(t *testing.T) {
 	good, body := goodDocument(t)
@@ -245,6 +294,9 @@ func TestBackupOffline(t *testing.T) {
 	}
 	if len(w.stages) != 1 || w.stages[0][0] != stageCommand || w.stages[0][1] != "backup-read" {
 		t.Fatalf("stages %v", w.stages)
+	}
+	if strings.Contains(w.out.String(), "warning") {
+		t.Fatalf("-offline warned: %s", w.out.String())
 	}
 	if after := stateTree(t, layout.State(w.dataDir)); !reflect.DeepEqual(before, after) {
 		t.Fatal("state/ changed")

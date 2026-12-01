@@ -109,10 +109,27 @@ func takeBackup(ctx context.Context, e env, where backupdir.Options, offline boo
 	for _, d := range res.Pruned {
 		fmt.Fprintf(e.stdout, "skep-cluster db backup: removed the old backup %s\n", d)
 	}
+	if res.File != "" && !offline {
+		warnBehind(ctx, e, client, doc.AppliedIndex)
+	}
 	if err != nil && res.File != "" {
 		return fmt.Errorf("the backup %s is written, but finishing its directory failed: %w", res.File, err)
 	}
 	return err
+}
+
+// warnBehind prints a warning when the node may be behind its cluster: the
+// copy is not refused (Andy, 2026-12-01). Nothing from the status is printed.
+func warnBehind(ctx context.Context, e env, client *localapi.Client, index uint64) {
+	why := "this node has no leader or its state machine is not up to date"
+	st, err := client.Status(ctx)
+	switch {
+	case err != nil:
+		why = "the node's status could not be read"
+	case st.Raft.LeaderID != "" && st.StateMachine.UpToDate:
+		return
+	}
+	fmt.Fprintf(e.stdout, "skep-cluster db backup: warning: %s (applied index %d); the cluster may be ahead of this copy: compare its index with another member's\n", why, index)
 }
 
 // onlineBackup asks the running service.
