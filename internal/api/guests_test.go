@@ -419,3 +419,32 @@ func TestCreateChecksTheNameFirst(t *testing.T) {
 		t.Errorf("a valid 63-character name: %d", code)
 	}
 }
+
+// D19 of step 8f-1: the engine's refusals (made under its lock before
+// anything is written) release the reservation, decoded from the agent's
+// answer as agentclient decodes it; another 5xx is an unknown outcome and
+// keeps it.
+func TestEngineRefusalReleasesTheReservation(t *testing.T) {
+	for _, code := range []string{models.CodeNodeDraining, models.CodeQueueFull, models.CodeShuttingDown} {
+		g := newGuestRig(t, shared(t))
+		g.host.refuse = &models.Error{Code: code, Message: "refused"}
+		if st, eb, _ := g.create(t, "web1", ""); st != http.StatusServiceUnavailable || eb.Code != code || len(g.inventory().Reservations) != 0 {
+			t.Errorf("%s: %d %+v %+v", code, st, eb, g.inventory())
+		}
+		g.host.refuse = nil
+		if st, eb, _ := g.create(t, "web1", ""); st != http.StatusAccepted {
+			t.Errorf("%s: the next create: %d %+v", code, st, eb)
+		}
+	}
+	for what, err := range map[string]error{
+		"internal error":   fmt.Errorf("agentclient: the agent answered 500 internal_error: boom"),
+		"no answer":        agentclient.ErrUnavailable,
+		"version mismatch": &models.Error{Code: models.CodeAgentVersionMismatch, Message: "x"},
+	} {
+		g := newGuestRig(t, shared(t))
+		g.host.refuse = err
+		if st, _, _ := g.create(t, "web1", ""); st < 500 || len(g.inventory().Reservations) != 1 {
+			t.Errorf("%s: %d %+v", what, st, g.inventory())
+		}
+	}
+}

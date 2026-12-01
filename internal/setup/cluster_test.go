@@ -34,6 +34,8 @@ func (f *fakeCluster) Build(context.Context) (string, error) {
 	return f.build, nil
 }
 
+func (f *fakeCluster) Backup(context.Context, string, int) (string, int) { return "", clusterBackupOK }
+
 func (f *fakeCluster) Initialised(context.Context) (bool, error) { return f.initialised, f.checkErr }
 
 func (f *fakeCluster) Init(context.Context) error {

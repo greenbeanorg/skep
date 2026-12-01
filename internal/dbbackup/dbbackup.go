@@ -22,27 +22,18 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/greenbeanorg/skep/internal/dbbackup/backupdir"
 
 	// The pure-Go SQLite driver, as everywhere in Skep.
 	_ "modernc.org/sqlite"
 )
 
 // DefaultKeep is how many backups are kept (answer 10).
-const DefaultKeep = 3
-
-// marker is in every backup directory; only such directories are pruned.
-const marker = ".skep-backup"
-
-// dirRE is a backup directory's name: <label>-<UTC timestamp>.
-var dirRE = regexp.MustCompile(`^[A-Za-z0-9._+]+(-[A-Za-z0-9._+]+)*-([0-9]{8}T[0-9]{6}Z)$`)
-
-// labelRE limits the label to characters safe in a file name.
-var labelRE = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
+const DefaultKeep = backupdir.DefaultKeep
 
 // Options says what to copy and where.
 type Options struct {
@@ -78,36 +69,25 @@ func Backup(ctx context.Context, o Options) (Result, error) {
 	if o.Name != "agent" && o.Name != "api" {
 		return Result{}, fmt.Errorf("backup name %q: want agent or api", o.Name)
 	}
+	where := backupdir.Options{Parent: o.Parent, Dir: o.Dir, Label: o.Label, Keep: o.Keep, Now: o.Now}
 	if o.Keep < 1 {
 		return Result{}, errors.New("keep must be at least 1")
-	}
-	if o.Now == nil {
-		o.Now = time.Now
 	}
 	if st, err := os.Stat(o.DBPath); err != nil {
 		return Result{}, fmt.Errorf("database %s: %w", o.DBPath, err)
 	} else if !st.Mode().IsRegular() {
 		return Result{}, fmt.Errorf("database %s is not a file", o.DBPath)
 	}
-	dir := o.Dir
-	if dir == "" {
-		if !labelRE.MatchString(o.Label) {
-			return Result{}, fmt.Errorf("label %q: use letters, digits, . _ + -", o.Label)
-		}
-		dir = filepath.Join(o.Parent, o.Label+"-"+o.Now().UTC().Format("20060102T150405Z"))
-	}
-	if filepath.Dir(filepath.Clean(dir)) != filepath.Clean(o.Parent) || !dirRE.MatchString(filepath.Base(dir)) {
-		return Result{}, fmt.Errorf("backup directory %s: must be %s/<label>-<UTC timestamp>", dir, o.Parent)
-	}
-	if err := os.MkdirAll(o.Parent, 0o700); err != nil {
+	dir, err := where.Path()
+	if err != nil {
 		return Result{}, err
 	}
-	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+	if err := where.Make(dir); err != nil {
 		return Result{}, err
 	}
 	r := Result{Dir: dir, File: filepath.Join(dir, o.Name+".db")}
-	if _, err := os.Lstat(r.File); err == nil {
-		return Result{}, fmt.Errorf("%s exists; a backup is never overwritten", r.File)
+	if err := backupdir.Free(r.File); err != nil {
+		return Result{}, err
 	}
 	if err := vacuumInto(ctx, o.DBPath, r.File); err != nil {
 		os.Remove(r.File)
@@ -124,7 +104,7 @@ func Backup(ctx context.Context, o Options) (Result, error) {
 		return Result{}, err
 	}
 	r.SHA256 = sum
-	if err := os.WriteFile(r.File+".sha256", []byte(sum+"  "+o.Name+".db\n"), 0o600); err != nil {
+	if err := backupdir.WriteSum(r.File, sum); err != nil {
 		return Result{}, err
 	}
 	if o.ArchiveDir != "" {
@@ -139,13 +119,7 @@ func Backup(ctx context.Context, o Options) (Result, error) {
 			}
 		}
 	}
-	// The marker last: a directory with it holds a finished backup, and
-	// only such directories are counted and pruned. One that failed half
-	// way is left for the operator, never pruned as if it were complete.
-	if err := os.WriteFile(filepath.Join(dir, marker), nil, 0o600); err != nil {
-		return Result{}, err
-	}
-	r.Pruned, err = prune(o.Parent, o.Keep)
+	r.Pruned, err = where.Finish(dir)
 	return r, err
 }
 
@@ -248,41 +222,4 @@ func listArchive(dir string) (string, error) {
 		return "", nil
 	}
 	return "# Audit archive " + dir + " (listed, not copied)\n" + b.String(), nil
-}
-
-// prune removes the oldest backup directories beyond keep. Only
-// directories with the marker and a backup name are counted or removed.
-func prune(parent string, keep int) ([]string, error) {
-	entries, err := os.ReadDir(parent)
-	if err != nil {
-		return nil, err
-	}
-	type bdir struct{ name, stamp string }
-	var dirs []bdir
-	for _, e := range entries {
-		m := dirRE.FindStringSubmatch(e.Name())
-		if !e.IsDir() || m == nil {
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(parent, e.Name(), marker)); err != nil {
-			continue
-		}
-		dirs = append(dirs, bdir{e.Name(), m[2]})
-	}
-	sort.Slice(dirs, func(a, b int) bool {
-		if dirs[a].stamp != dirs[b].stamp {
-			return dirs[a].stamp < dirs[b].stamp
-		}
-		return dirs[a].name < dirs[b].name
-	})
-	var pruned []string
-	for len(dirs) > keep {
-		p := filepath.Join(parent, dirs[0].name)
-		if err := os.RemoveAll(p); err != nil {
-			return pruned, err
-		}
-		pruned = append(pruned, p)
-		dirs = dirs[1:]
-	}
-	return pruned, nil
 }

@@ -194,6 +194,7 @@ func (w *world) env(euid int) env {
 			}
 			return w.importState, w.importErr
 		},
+		backupParent: filepath.Join(w.dir, "db", "backup"),
 		apiNodeKey: func(_ context.Context, action string) ([]string, error) {
 			w.mu.Lock()
 			defer w.mu.Unlock()

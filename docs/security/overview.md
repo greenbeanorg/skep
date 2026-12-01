@@ -350,7 +350,8 @@ implemented:
   (`POST`/`DELETE /internal/v1/drain`) are the first **root-only**
   operations: a compromised `skep-api` cannot stop a node from accepting
   tasks this way (it can read the drain); a drain lasts 60 seconds unless
-  renewed and an agent restart clears it.
+  renewed, an agent restart clears it, and a clear names the reason it
+  clears (step 8f-1).
 - For a cancellation the agent writes its own audit entry with the actor
   the API named, the peer UID it read from the kernel, the client's
   address, and the request ID. That entry is in `agent.db`, which
@@ -661,6 +662,18 @@ of a clock until forwarding (8e).
 
 **Not built yet:** replicated users (8c), forwarding (8e), skep-api's
 node-to-node key.
+
+**The cluster-store backup (step 8f-1).** `skep-cluster db backup` and the
+socket operation `backup` are root's alone: the copy holds every user's
+password hash, and the `skep` account must not get it. It holds no private
+key. It is written `0600` under `/var/db/skep/backup` (`0700`, root). Root
+opens nothing under `/var/db/skep/cluster`: the running service hands the
+state over its socket, and with the service stopped a stage reads it as
+the `skep-cluster` account. Root believes neither: it decodes strictly and
+checks the SHA-256 and that the state restores before it writes, and reads
+at most 64 MiB. Each backup is recorded in the node's cluster audit
+(`backup.taken`). A backup is as sensitive as `api.db`; keep copies as
+such.
 
 ## Host operations and confinement (Milestone 6)
 

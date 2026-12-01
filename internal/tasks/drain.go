@@ -14,7 +14,7 @@ import (
 // and act on a quiet node. It lives in the engine's memory only: an agent
 // restart clears it, and it expires by the engine's clock unless renewed.
 
-// Drain reasons. "maintenance" is not one (step 8f).
+// Drain reasons. "maintenance" is not one (step 8f-2).
 const (
 	DrainUpgrade = "upgrade"
 	DrainJoin    = "join"
@@ -59,9 +59,7 @@ func (e *Engine) SetDrain(ctx context.Context, reason string, by DrainActor) (Dr
 	defer e.mu.Unlock()
 	cur, active := e.activeDrainLocked(ctx)
 	if active && cur.Reason != reason {
-		return Drain{}, 0, &models.Error{Code: models.CodeDrainActive,
-			Message: "a drain with another reason is active; nothing was changed",
-			Details: map[string]any{"reason": cur.Reason, "expires_at": cur.ExpiresAt}}
+		return Drain{}, 0, drainActive(cur)
 	}
 	d := Drain{Reason: reason, ExpiresAt: e.now().UTC().Add(DrainFor)}
 	e.drain = &d
@@ -72,17 +70,34 @@ func (e *Engine) SetDrain(ctx context.Context, reason string, by DrainActor) (Dr
 	return d, e.unfinishedLocked(), nil
 }
 
-// ClearDrain clears the drain. Without one it changes nothing.
-func (e *Engine) ClearDrain(ctx context.Context, by DrainActor) {
+// ClearDrain clears the drain of the given reason (ADR 0013 amendment 11,
+// D1). Without a drain it changes nothing; while a drain of another reason
+// is active it is refused with drain_active and changes nothing.
+func (e *Engine) ClearDrain(ctx context.Context, reason string, by DrainActor) error {
+	if !ValidDrainReason(reason) {
+		return models.Invalid(`reason must be "upgrade" or "join"`)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	d, active := e.activeDrainLocked(ctx)
 	if !active {
-		return
+		return nil
+	}
+	if d.Reason != reason {
+		return drainActive(d)
 	}
 	e.drain = nil
 	e.auditDrainLocked(ctx, ActionDrainCleared, by, d)
 	e.log.Info("drain cleared", "reason", d.Reason, "peer_uid", by.PeerUID)
+	return nil
+}
+
+// drainActive is the refusal of a set or clear while a drain of another
+// reason is active.
+func drainActive(d Drain) *models.Error {
+	return &models.Error{Code: models.CodeDrainActive,
+		Message: "a drain with another reason is active; nothing was changed",
+		Details: map[string]any{"reason": d.Reason, "expires_at": d.ExpiresAt}}
 }
 
 // CurrentDrain returns the active drain, if any, and the number of

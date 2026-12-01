@@ -46,19 +46,27 @@ type Agent interface {
 	// Health returns the agent's health status ("ok", "degraded",
 	// "unavailable").
 	Health(ctx context.Context) (string, error)
+	Drainer
 }
 
 // SocketAgent talks to the agent's internal API on its Unix socket.
 type SocketAgent struct{ Path string }
 
 func (s SocketAgent) get(ctx context.Context, path string) (*http.Response, error) {
+	return s.call(ctx, http.MethodGet, path, nil)
+}
+
+func (s SocketAgent) call(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
 	hc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", s.Path)
 		}}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://agent"+agentproto.Prefix+path, nil)
+	req, err := http.NewRequestWithContext(ctx, method, "http://agent"+agentproto.Prefix+path, body)
 	if err != nil {
 		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	agentproto.Caller{ActorID: setupActor, ActorName: setupActor}.SetHeaders(req.Header)
 	return hc.Do(req)
@@ -95,8 +103,10 @@ func (s SocketAgent) Health(ctx context.Context) (string, error) {
 }
 
 // Upgrader is skep-setup upgrade: after "pkg upgrade skep" replaced the
-// files, it checks the new programs, backs up both databases, and
-// restarts the services in order (ADR 0012 Decision 5).
+// files, it checks the new programs, drains the running agent (or, with an
+// agent that has no drain operation, stops skep_api), waits for unfinished
+// tasks, backs up both databases and the cluster store, and restarts the
+// services in order (ADR 0012 Decision 5, ADR 0013 amendment 11).
 type Upgrader struct {
 	Root   string
 	Runner Runner
@@ -109,10 +119,14 @@ type Upgrader struct {
 	// Force upgrades although tasks are pending or running: they become
 	// interrupted and must be resubmitted.
 	Force bool
-	// Wait is how long, after skep_api is stopped, upgrade waits for
-	// pending and running tasks to finish (default DefaultTaskWait).
+	// Wait is how long upgrade waits for pending and running tasks to
+	// finish with the agent drained, or with skep_api stopped (default
+	// DefaultTaskWait).
 	// Negative means do not wait.
 	Wait time.Duration
+	// DrainRenew is how often the drain is renewed (default
+	// DefaultDrainRenew).
+	DrainRenew time.Duration
 	// Keep is how many database backups are kept: at least 1; 0 means
 	// dbbackup.DefaultKeep.
 	Keep int
@@ -135,6 +149,9 @@ type Upgrader struct {
 
 	// dbPath is the agent's database, from its configuration.
 	dbPath string
+	// drained is set on the drain path once the agent's stop begins:
+	// skep_api was never stopped, so a failure restarts it (D9).
+	drained bool
 }
 
 // DefaultUpgradeLeaderWait is how long upgrade waits, after skep_cluster's
@@ -157,16 +174,16 @@ const DefaultSocketWait = 200 * time.Second
 // line saying why the agent may be slow.
 const socketNoticeAfter = 30 * time.Second
 
-// DefaultTaskWait is how long upgrade waits for tasks after stopping
-// skep_api.
+// DefaultTaskWait is how long upgrade waits for tasks with the agent
+// drained, or with skep_api stopped.
 const DefaultTaskWait = 60 * time.Second
 
 // forceHint is what --force does to tasks, in every message about them.
 const forceHint = "or use --force (pending and running tasks are then interrupted and must be resubmitted)"
 
-// UpgradeRefusal is a reason upgrade did not upgrade. Before skep_api is
-// stopped nothing has changed; after, skep_api has been started again and
-// After says so.
+// UpgradeRefusal is a reason upgrade did not upgrade. Before the drain is
+// set or skep_api is stopped nothing has changed; after, the drain has been
+// cleared or skep_api started again, and After says so.
 type UpgradeRefusal struct {
 	Reason string
 	After  string
@@ -218,6 +235,9 @@ const (
 	// again would fail the same way until the cause is found.
 	stateAPIStopFailed = "skep_agent was not restarted; find out why skep_api could not be stopped " +
 		"(service skep_api status, and the API's log in /var/log/daemon.log), then run skep-setup upgrade again"
+	// againAPIRestartFailed: skep_api's stop at the end of the drain path.
+	againAPIRestartFailed = "Until skep_api is restarted it may still run the old build; once the cause is fixed run service skep_api restart, " +
+		"or skep-setup upgrade again (it also imports this host's users where that is due)"
 	// againAPIStopFailed: upgrade again repeats the stop that failed.
 	againAPIStopFailed = "Running skep-setup upgrade again repeats the same stop and helps only once the cause is fixed"
 	// againAgentFailed: skep_agent's stop, start or check failed, so it is
@@ -424,45 +444,30 @@ func (u *Upgrader) Upgrade(ctx context.Context) error {
 		u.printf("  the running agent's build is unknown (%v)\n", err)
 		old = "unknown"
 	}
-	// 3. Stop the API, so no new task can be submitted, and look again.
-	// From here on, every refusal or failure starts skep_api again
-	// (restoreAPI), except a failure of its own final start.
-	u.printf("  service skep_api stop\n")
-	if err := stopService(ctx, u.Runner, "skep_api", u.printf); err != nil {
-		return u.apiStopFailed(ctx, want, err)
-	}
-	tc, err = u.waitForTasks(ctx)
+	// 3. No new task from here on: the drain path, or the API-stop path
+	// with an agent that has no drain operation (D3 of step 8f-1). Then
+	// the unfinished tasks, and 4. the backups.
+	drain, err := u.startDrain(ctx)
 	if err != nil {
-		return u.restoreAPI(ctx, want, fmt.Errorf("read the agent's tasks after stopping skep_api: %w", err), "no database was backed up; "+stateAgentUntouched)
+		return err
 	}
-	if tc.total() > 0 {
-		if !u.Force {
-			return u.restoreAPI(ctx, want, &UpgradeRefusal{
-				Reason: fmt.Sprintf("%s after waiting %s with skep_api stopped; wait for them, ", tc, max(u.Wait, 0)) + forceHint},
-				"no database was backed up; "+stateAgentUntouched+" once the tasks have finished")
-		}
-		u.printf("  --force: %s are interrupted by the agent restart and must be resubmitted\n", tc)
+	var dir string
+	var postponed bool
+	if drain != nil {
+		dir, postponed, err = u.drainPhase(ctx, drain, cs, parent, old)
+	} else {
+		dir, postponed, err = u.apiStopPhase(ctx, want, cs, parent, old)
 	}
-	// 4. Backups, labelled with the running (old) build.
-	label := labelSafeRE.ReplaceAllString(old, "_")
-	dir := parent + "/" + label + "-" + u.Now().UTC().Format("20060102T150405Z")
-	for _, bin := range []string{agentBin, apiBin} {
-		out, err := u.Runner.Run(ctx, Cmd{Name: hostPath(u.Root, bin), Args: []string{"db", "backup", "-dir", dir, "-keep", strconv.Itoa(u.Keep)}})
-		if err != nil {
-			return u.restoreAPI(ctx, want, fmt.Errorf("backup failed: %w", err), stateAgentUntouched)
-		}
-		u.printf("%s", indent(out))
+	if err != nil {
+		return err
 	}
-	u.printf("  the cluster store (%s) is not backed up by this version\n", clusterDataDir)
+	u.drained = drain != nil
 	// 5. Restart the agent, then the cluster, then the API, each
 	// verified. From the agent's stop on, Ctrl-C (or SIGTERM) no longer
 	// cancels anything: stopping half way would leave the host without an
 	// agent. The commands run in their own process group, so the
 	// terminal's signal does not reach them either; every wait below is
 	// bounded, and the context's limit is their sum (V6 of step 8c-2).
-	if err := ctx.Err(); err != nil {
-		return u.restoreAPI(ctx, want, err, "backups in "+dir+"; "+stateAgentUntouched)
-	}
 	nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), u.uninterruptibleLimit())
 	defer cancel()
 	u.printf("  service skep_agent stop (from here on, Ctrl-C does not interrupt the upgrade)\n")
@@ -472,8 +477,9 @@ func (u *Upgrader) Upgrade(ctx context.Context) error {
 		restored := u.restoreAPI(nctx, want, fmt.Errorf("stop skep_agent: %w", err), "backups in "+dir)
 		return &UpgradeIncomplete{
 			Problem: stopFailedText("skep_agent", err) + ", so the agent may be down or still the old build: " + restored.Error(),
-			Check:   "service skep_agent status and the agent's log (/var/log/daemon.log)",
-			Again:   againAgentFailed}
+			Check: "service skep_agent status and the agent's log (/var/log/daemon.log)" +
+				map[bool]string{true: "; an agent that still runs refuses new tasks until its drain expires, within 60 s"}[u.drained],
+			Again: againAgentFailed}
 	}
 	// The agent was stopped: from here on a failure has changed the host
 	// and is incomplete (exit 4), not a refusal.
@@ -490,9 +496,13 @@ func (u *Upgrader) Upgrade(ctx context.Context) error {
 	if err := u.verify(nctx, "skep_agent", agentBin, agentPID, want); err != nil {
 		return agentDown(err)
 	}
-	// clusterDown is a failure of steps 4 to 6 (D12): skep_api is started
-	// again before it returns, and the text says what works meanwhile.
+	// clusterDown is a failure of steps 6 to 8 (D12): skep_api is started
+	// again (or restarted) before it returns, and the text says what works
+	// meanwhile.
 	clusterDown := func(problem, check, again string) error {
+		if postponed {
+			problem += "; the cluster store was not backed up"
+		}
 		restored := u.restoreAPI(nctx, want, errors.New(problem), "backups in "+dir)
 		return &UpgradeIncomplete{Problem: restored.Error() + ". " + loginsWithoutCluster, Check: check, Again: again}
 	}
@@ -528,10 +538,44 @@ func (u *Upgrader) Upgrade(ctx context.Context) error {
 			"service skep_cluster status, skep-cluster status, and skep-cluster's log (/var/log/daemon.log)",
 			"Running skep-setup upgrade again is safe: it restarts skep_cluster again, but does not fix the cause")
 	}
+	// 8b. The cluster store's backup, where the running build could not
+	// hand one out (D17): before skep_api. A failure is reported at the
+	// end; the remaining steps run.
+	backupFailed := ""
+	if postponed {
+		if _, err := u.takeClusterBackup(nctx, dir); err != nil {
+			backupFailed = err.Error()
+			u.printf("  the cluster store was not backed up: %s\n", backupFailed)
+		}
+	}
+	err = u.finish(nctx, want, dir, agentAnswered)
+	if backupFailed == "" {
+		return err
+	}
+	const notBackedUp = "the cluster store was not backed up: run skep-cluster db backup as root"
+	var inc *UpgradeIncomplete
+	if errors.As(err, &inc) {
+		inc.Problem += "; and " + notBackedUp
+		return inc
+	}
+	return &UpgradeIncomplete{Problem: "the services run the new build, but " + notBackedUp,
+		Check: "why the backup failed: " + backupFailed,
+		Again: "Upgrade need not run again; the backup command alone is enough"}
+}
+
+// finish is the upgrade's last steps: skep_api, the agent's socket and
+// health, the import.
+func (u *Upgrader) finish(nctx context.Context, want, dir string, agentAnswered bool) error {
 	apiDown := func(err error) error {
 		return &UpgradeIncomplete{
 			Problem: fmt.Sprintf("skep_agent and skep_cluster run %s, but skep_api did not come up: %v (backups in %s)", want, err, dir),
 			Check:   "the API's log (/var/log/daemon.log), then start it with service skep_api start; upgrade need not run again"}
+	}
+	if u.drained {
+		u.printf("  service skep_api stop\n")
+		if err := stopService(nctx, u.Runner, "skep_api", u.printf); err != nil {
+			return u.apiStopFailed(nctx, want, err, "skep_agent and skep_cluster run the new build; backups in "+dir, againAPIRestartFailed)
+		}
 	}
 	if _, err := u.Runner.Run(nctx, Cmd{Name: cmdService, Args: []string{"skep_api", "start"}}); err != nil {
 		return apiDown(err)
@@ -568,6 +612,96 @@ func (u *Upgrader) Upgrade(ctx context.Context) error {
 	return nil
 }
 
+// apiStopPhase is the API-stop path up to the agent's stop: stop the API,
+// so no new task can be submitted, look again, and back up. From here on,
+// every refusal or failure starts skep_api again (restoreAPI), except a
+// failure of its own final start.
+func (u *Upgrader) apiStopPhase(ctx context.Context, want string, cs clusterState, parent, old string) (string, bool, error) {
+	u.printf("  service skep_api stop\n")
+	if err := stopService(ctx, u.Runner, "skep_api", u.printf); err != nil {
+		return "", false, u.apiStopFailed(ctx, want, err, "no database was backed up; "+stateAPIStopFailed, againAPIStopFailed)
+	}
+	tc, err := u.waitForTasks(ctx)
+	if err != nil {
+		return "", false, u.restoreAPI(ctx, want, fmt.Errorf("read the agent's tasks after stopping skep_api: %w", err), "no database was backed up; "+stateAgentUntouched)
+	}
+	if tc.total() > 0 {
+		if !u.Force {
+			return "", false, u.restoreAPI(ctx, want, &UpgradeRefusal{
+				Reason: fmt.Sprintf("%s after waiting %s with skep_api stopped; wait for them, ", tc, max(u.Wait, 0)) + forceHint},
+				"no database was backed up; "+stateAgentUntouched+" once the tasks have finished")
+		}
+		u.printf("  --force: %s are interrupted by the agent restart and must be resubmitted\n", tc)
+	}
+	dir := u.backupDir(parent, old)
+	for _, bin := range []string{agentBin, apiBin} {
+		if err := u.backupDB(ctx, bin, dir); err != nil {
+			return "", false, u.restoreAPI(ctx, want, fmt.Errorf("backup failed: %w", err), stateAgentUntouched)
+		}
+	}
+	postponed, err := u.backupCluster(ctx, cs, dir)
+	if err != nil {
+		return "", false, u.restoreAPI(ctx, want, fmt.Errorf("backup failed: %w", err), stateAgentUntouched)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", false, u.restoreAPI(ctx, want, err, "backups in "+dir+"; "+stateAgentUntouched)
+	}
+	return dir, postponed, nil
+}
+
+// backupDir is the backup directory of this upgrade, labelled with the
+// running (old) build.
+func (u *Upgrader) backupDir(parent, old string) string {
+	return parent + "/" + labelSafeRE.ReplaceAllString(old, "_") + "-" + u.Now().UTC().Format("20060102T150405Z")
+}
+
+// backupDB runs "<bin> db backup" into dir.
+func (u *Upgrader) backupDB(ctx context.Context, bin, dir string) error {
+	out, err := u.Runner.Run(ctx, Cmd{Name: hostPath(u.Root, bin), Args: []string{"db", "backup", "-dir", dir, "-keep", strconv.Itoa(u.Keep)}})
+	if err != nil {
+		return err
+	}
+	u.printf("%s", indent(out))
+	return nil
+}
+
+// backupCluster backs the cluster store up with the two databases (D16):
+// not on a host that had no cluster, and postponed until skep_cluster runs
+// the new build where the running service cannot hand out a backup now.
+func (u *Upgrader) backupCluster(ctx context.Context, cs clusterState, dir string) (postponed bool, err error) {
+	if !cs.initialised {
+		u.printf("  this host had no cluster before this upgrade: nothing to back up\n")
+		return false, nil
+	}
+	reason := "skep_cluster is not running"
+	if cs.running {
+		reason, err = u.takeClusterBackup(ctx, dir)
+		if err == nil || reason == "" {
+			return false, err
+		}
+	}
+	u.printf("  the running skep-cluster cannot hand out a backup (%s); it is taken right after skep_cluster restarts as the new build, before skep_api starts\n", reason)
+	return true, nil
+}
+
+// takeClusterBackup runs "skep-cluster db backup" and decides by its exit
+// code alone (D18). notNow is why the running service cannot hand out a
+// backup now, with an error.
+func (u *Upgrader) takeClusterBackup(ctx context.Context, dir string) (notNow string, err error) {
+	out, code := u.cluster().Backup(ctx, dir, u.Keep)
+	out = CleanLines(out)
+	if code == clusterBackupOK {
+		u.printf("%s", indent(out))
+		return "", nil
+	}
+	line := strings.Join(strings.Fields(out), " ")
+	err = fmt.Errorf("skep-cluster db backup (exit code %d): %s", code, line)
+	if code == clusterBackupNotNow {
+		return line, err
+	}
+	return "", err
+}
+
 // cluster is the Cluster upgrade asks.
 func (u *Upgrader) cluster() Cluster {
 	if u.Cluster != nil {
@@ -587,18 +721,20 @@ func (u *Upgrader) importer() Importer {
 // uninterruptibleLimit is the sum of every bounded wait from the agent's
 // stop to the end (V6): the agent's stop and start with its pid wait, the
 // agent's socket, init, the rc.conf line, skep_cluster's stop and start
-// with its pid wait and the leader, skep_api's start with its pid wait,
-// the import state and the import, and a minute to spare. Each command
-// without a limit of its own is counted as one minute.
+// with its pid wait and the leader, the postponed backup of the cluster
+// store, skep_api's stop and its start with its pid wait, the import state
+// and the import, and a minute to spare. Each command without a limit of
+// its own is counted as one minute.
 func (u *Upgrader) uninterruptibleLimit() time.Duration {
 	return 3*(u.PIDWait+time.Minute) + u.SocketWait + clusterInitTimeout + time.Minute +
-		time.Minute + u.LeaderWait + u.ImportWait + 2*importTimeout + 2*time.Minute
+		time.Minute + u.LeaderWait + clusterBackupTimeout + time.Minute + u.ImportWait + 2*importTimeout + 2*time.Minute
 }
 
 // clusterState is what upgrade found out about skep_cluster before
 // anything was stopped.
 type clusterState struct {
 	initialised bool
+	running     bool
 	addEnable   bool
 }
 
@@ -644,7 +780,8 @@ func (u *Upgrader) clusterRefusals(ctx context.Context, f Facts) (clusterState, 
 	if cs.initialised, err = cl.Initialised(ctx); err != nil {
 		return refuse("skep-cluster init -check failed, so upgrade cannot tell whether this host has a cluster: " + err.Error())
 	}
-	if !f.Running["skep_cluster"] {
+	cs.running = f.Running["skep_cluster"]
+	if !cs.running {
 		if cs.initialised {
 			u.printf("  skep_cluster is initialised but not running; upgrade starts it\n")
 		} else {
@@ -791,14 +928,15 @@ func stopFailedText(svc string, err error) string {
 
 // apiStopFailed is a failed "service skep_api stop" (exit 4). A skep_api
 // still running is left alone; one that is down gets restoreAPI's start.
-func (u *Upgrader) apiStopFailed(ctx context.Context, want string, stopErr error) error {
+// state says what else the failure left, again what to do.
+func (u *Upgrader) apiStopFailed(ctx context.Context, want string, stopErr error, state, again string) error {
 	running := func() bool {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		_, err := u.Runner.Run(rctx, Cmd{Name: cmdService, Args: []string{"skep_api", "status"}})
 		return err == nil
 	}
-	cause, state := fmt.Errorf("stop skep_api: %w", stopErr), "no database was backed up; "+stateAPIStopFailed
+	cause := fmt.Errorf("stop skep_api: %w", stopErr)
 	detail := fmt.Sprintf("%v; %s", cause, state)
 	if !running() {
 		detail = u.restoreAPI(ctx, want, cause, state).Error()
@@ -811,7 +949,7 @@ func (u *Upgrader) apiStopFailed(ctx context.Context, want string, stopErr error
 	return &UpgradeIncomplete{
 		Problem: stopFailedText("skep_api", stopErr) + "; skep_api " + now + ": " + detail,
 		Check:   "service skep_api status and the API's log (/var/log/daemon.log)",
-		Again:   againAPIStopFailed}
+		Again:   again}
 }
 
 // waitForAgent polls the agent's socket every second for up to
@@ -863,28 +1001,40 @@ func (u *Upgrader) waitForTasks(ctx context.Context) (taskCount, error) {
 // restoreAPI starts skep_api again after cause, checks its pid file and
 // that it runs the installed file, reports the agent's health, and
 // returns cause with what happened to the API and state, what else the
-// failure left.
+// failure left. On the drain path skep_api was never stopped and must run
+// the new build: it is restarted instead (D9 of step 8f-1).
 func (u *Upgrader) restoreAPI(ctx context.Context, want string, cause error, state string) error {
 	// The context may be what failed; starting the API must not depend
 	// on it.
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), u.PIDWait+30*time.Second)
+	limit, again, verb := u.PIDWait+30*time.Second, "started again", "start"
+	if u.drained {
+		limit, again, verb = limit+30*time.Second, "restarted", "restart"
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
 	defer cancel()
 	var problem error
-	if _, err := u.Runner.Run(rctx, Cmd{Name: cmdService, Args: []string{"skep_api", "start"}}); err != nil {
-		problem = fmt.Errorf("start skep_api: %w", err)
-	} else if err := u.verify(rctx, "skep_api", apiBin, apiPID, want); err != nil {
-		problem = err
+	if u.drained {
+		if err := stopService(rctx, u.Runner, "skep_api", u.printf); err != nil {
+			problem = fmt.Errorf("stop skep_api: %w", err)
+		}
+	}
+	if problem == nil {
+		if _, err := u.Runner.Run(rctx, Cmd{Name: cmdService, Args: []string{"skep_api", "start"}}); err != nil {
+			problem = fmt.Errorf("start skep_api: %w", err)
+		} else {
+			problem = u.verify(rctx, "skep_api", apiBin, apiPID, want)
+		}
 	}
 	if problem != nil {
-		return fmt.Errorf("%w; and skep_api could not be started again: %v (start it by hand: service skep_api start); %s", cause, problem, state)
+		return fmt.Errorf("%w; and skep_api could not be %s: %v (%s it by hand: service skep_api %s); %s", cause, again, problem, verb, verb, state)
 	}
-	u.printf("  service skep_api start (after the failure)\n")
+	u.printf("  service skep_api %s (after the failure)\n", verb)
 	if status, err := u.Agent.Health(rctx); err != nil {
 		u.printf("  agent health: unknown (%v)\n", err)
 	} else {
 		u.printf("  agent health: %s\n", status)
 	}
-	after := "skep_api was started again; " + state
+	after := "skep_api was " + again + "; " + state
 	var r *UpgradeRefusal
 	if errors.As(cause, &r) {
 		r.After = after

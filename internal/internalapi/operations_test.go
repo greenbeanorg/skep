@@ -31,8 +31,15 @@ func (f *fakeEngine) SetDrain(_ context.Context, reason string, by tasks.DrainAc
 	f.drain = &d
 	return d, 2, nil
 }
-func (f *fakeEngine) ClearDrain(context.Context, tasks.DrainActor) {
+func (f *fakeEngine) ClearDrain(_ context.Context, reason string, _ tasks.DrainActor) error {
+	if !tasks.ValidDrainReason(reason) {
+		return models.Invalid("reason")
+	}
+	if f.drain != nil && f.drain.Reason != reason {
+		return &models.Error{Code: models.CodeDrainActive, Message: "active", Details: map[string]any{"reason": f.drain.Reason}}
+	}
 	f.drain, f.cleared = nil, f.cleared+1
+	return nil
 }
 func (f *fakeEngine) CurrentDrain(context.Context) (tasks.Drain, bool, int) {
 	if f.drain == nil {
@@ -170,8 +177,26 @@ func TestDrainRoutes(t *testing.T) {
 	if rec := callAs(h, http.MethodGet, "/drain", skep, ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"reason":"upgrade"`) {
 		t.Errorf("GET as skep: %d %s", rec.Code, rec.Body)
 	}
+	// D1 of step 8f-1: exactly one query parameter, reason; another
+	// reason's drain is refused and stays.
+	for _, q := range []string{"", "?reason=", "?reason=maintenance", "?reason=upgrade&reason=upgrade", "?reason=upgrade&x=1", "?x=1",
+		"?reason=upgrade;x=1", "?reason=upgrade&%zz", "?reason=Upgrade"} {
+		if rec := callAs(h, http.MethodDelete, "/drain"+q, &peercred.Cred{UID: 0}, ""); rec.Code != http.StatusBadRequest {
+			t.Errorf("DELETE %q: %d %s", q, rec.Code, rec.Body)
+		}
+	}
+	if rec := callAs(h, http.MethodDelete, "/drain?reason=join", &peercred.Cred{UID: 0}, ""); rec.Code != http.StatusConflict ||
+		!strings.Contains(rec.Body.String(), "drain_active") || !strings.Contains(rec.Body.String(), `"reason":"upgrade"`) {
+		t.Errorf("DELETE of another reason: %d %s", rec.Code, rec.Body)
+	}
+	if rec := callAs(h, http.MethodDelete, "/drain?reason=upgrade", skep, ""); rec.Code != http.StatusForbidden {
+		t.Errorf("DELETE with a reason as skep: %d", rec.Code)
+	}
+	if eng.cleared != 0 || eng.drain == nil {
+		t.Fatal("a refused clear changed the drain")
+	}
 	for range 2 { // the second clear finds no drain and answers the same
-		if rec := callAs(h, http.MethodDelete, "/drain", &peercred.Cred{UID: 0}, ""); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "reason") {
+		if rec := callAs(h, http.MethodDelete, "/drain?reason=upgrade", &peercred.Cred{UID: 0}, ""); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "reason") {
 			t.Errorf("DELETE as root: %d %s", rec.Code, rec.Body)
 		}
 	}

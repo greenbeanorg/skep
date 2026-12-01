@@ -5,7 +5,9 @@ section B7** (Accepted, 2026-11-24): option B below becomes one of two sources
 of a single refusal rule in the agent, beside a node maintenance mode set
 through the cluster, with one error code (`node_draining`, reason `upgrade` or
 `maintenance`). This page is kept for the options and risks it records; the
-accepted design is in ADR 0013.
+accepted design is in ADR 0013. **Built in step 8f-1** (ADR 0013
+amendment 11): what "Today" describes below is now only the fallback for
+an agent without the drain.
 
 ## Today
 

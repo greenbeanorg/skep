@@ -45,8 +45,8 @@ says so when the variable is set.
 | `0` | done, or nothing to do |
 | `1` | `check`: something for `apply` or for you; any command: not confirmed |
 | `2` | usage |
-| `3` | refused: nothing was (or would be) done. `upgrade` also exits 3 for a failure between the two services' stops (for example a backup), after starting `skep_api` again; its message says what was left |
-| `4` | **incomplete**: changes were made and the run failed or its result could not be verified. The message starts `incomplete:`. `upgrade`: the stop of `skep_api` or of `skep_agent` failed (it may have taken effect), the agent was stopped and did not come back as the new build (its start or its check failed), `skep_api` did not come up after the agent's restart, the agent did not answer on its socket within the wait, or its health was not `ok`; and from step 8c-2 `skep-cluster init` failed, the `skep_cluster_enable` line could not be added, `skep_cluster` did not come up with a leader, or the import of the host's users did not finish (see [Upgrades](#upgrades)). `apply`: an action failed after earlier ones changed something, or the failed action may itself have changed something (a failed service stop always counts), or the administrator's creation failed after other changes or was killed or timed out. `rollback`: it failed after restoring or removing some files. `remove`: as `apply`. See [Failures part way](#failures-part-way) |
+| `3` | refused: nothing was (or would be) done. `upgrade` also exits 3 for a failure before the agent's stop (for example a backup), after clearing the agent's drain, or with an older agent after starting `skep_api` again; its message says what was left |
+| `4` | **incomplete**: changes were made and the run failed or its result could not be verified. The message starts `incomplete:`. `upgrade`: the stop of `skep_api` or of `skep_agent` failed (it may have taken effect), the agent was stopped and did not come back as the new build (its start or its check failed), `skep_api` did not come up after the agent's restart, the agent did not answer on its socket within the wait, or its health was not `ok`; and from step 8c-2 `skep-cluster init` failed, the `skep_cluster_enable` line could not be added, `skep_cluster` did not come up with a leader, the import of the host's users did not finish, or (step 8f-1) the postponed backup of the cluster store failed (see [Upgrades](#upgrades)). `apply`: an action failed after earlier ones changed something, or the failed action may itself have changed something (a failed service stop always counts), or the administrator's creation failed after other changes or was killed or timed out. `rollback`: it failed after restoring or removing some files. `remove`: as `apply`. See [Failures part way](#failures-part-way) |
 
 ## The answers
 
@@ -405,24 +405,37 @@ this node joining (`skep-cluster join --abandon`), rotating its key
 it. An initialised `skep_cluster` that does not run is started. Then
 it:
 
-1. stops `skep_api` (a service that is not running is left as it is,
-   here and for `skep_agent`), so no new task can be submitted, and reads the
-   agent's tasks again. While any are pending or running it waits, up to
-   `-wait` (default `60s`; `-wait 0` does not wait). If some remain and
-   there is no `-force`, it **refuses** (exit 3): it starts `skep_api`
-   again, checks its pid file and that it runs the installed file, and
-   stops there;
-2. backs up both databases with `skep-agent db backup` and `skep-api db
-   backup` into `/var/db/skep/backup/<running build>-<timestamp>/`
-   (keeping the newest 3). **The cluster store is not backed up by this
-   version** (step 8f); upgrade says so;
+1. makes sure no new task is accepted, in one of two ways, and waits for
+   the unfinished ones, up to `-wait` (default `60s`; `-wait 0` does not
+   wait):
+   - **drain** (an agent from step 8d-1 on): it sets the agent's drain and
+     renews it. `skep_api` keeps running: users read and see their running
+     tasks, and a new task gets `503 node_draining` with the reason
+     `upgrade`. If tasks remain and there is no `-force` it clears the
+     drain and **refuses** (exit 3); nothing was restarted. A drain that is
+     already active (another upgrade, or a join) refuses before anything
+     changes;
+   - **API stop** (an older agent, 0.1; one printed line says so): it stops
+     `skep_api` (a service that is not running is left as it is, here and
+     for `skep_agent`) and reads the agent's tasks again. If some remain
+     and there is no `-force`, it refuses (exit 3): it starts `skep_api`
+     again, checks its pid file and that it runs the installed file, and
+     stops there;
+2. makes **three backups** into `/var/db/skep/backup/<running
+   build>-<timestamp>/` (keeping the newest 3, `-keep`): `agent.db` and
+   `api.db` (`skep-agent db backup`, `skep-api db backup`) and the cluster
+   store, `cluster-store.json` (`skep-cluster db backup`). The last one is
+   **postponed** to step 6 when the running `skep-cluster` cannot hand it
+   out (a build before step 8f-1, a stopped state machine) or does not run;
+   a host that had no cluster before this upgrade has nothing to back up.
+   A failed backup refuses (exit 3) with nothing restarted;
 3. stops `skep_agent`, starts it (its schema migrations run) and checks
    the running process is the installed file at the new build. **From the
    agent's stop on, Ctrl-C does not interrupt the upgrade**: stopping half
    way would leave the host without an agent. The commands run in their
    own process group, so the terminal's signal does not reach them either;
-   every wait is bounded, and the whole part's limit is their sum (18 min
-   50 s with the defaults);
+   every wait is bounded, and the whole part's limit is their sum (21 min
+   50 s with the defaults). The agent's drain ends with its process;
 4. only on a host without a cluster: polls the agent's socket (as in 8)
    and runs `skep-cluster init` (a one-node cluster, no network port);
 5. only when `skep_cluster_enable` is unset: adds `skep_cluster_enable="YES"`
@@ -432,8 +445,11 @@ it:
 6. stops `skep_cluster` if it runs, starts it, checks its pid file
    (`/var/run/skep/cluster.pid`), that it runs the installed file at the
    new build, and that within 60 s its status shows the new build, a state
-   machine that is not stopped and a leader;
-7. starts `skep_api` and checks it the same way;
+   machine that is not stopped and a leader. Then the postponed backup: if
+   it fails, the remaining steps still run and upgrade ends with exit 4
+   ("run skep-cluster db backup as root");
+7. starts `skep_api` (after a drain: stops and starts it) and checks it the
+   same way;
 8. polls the agent's socket, up to 200 s, until it answers and reports the
    new build in `Skep-Agent-Version` (unless 4 did), then reports the
    agent's health. The agent serves its socket only after its start-up
@@ -453,7 +469,7 @@ Every step is decided from the host's state, so running `skep-setup
 upgrade` again after any failure is safe: an initialised host is not
 initialised again, the line is not added twice, an imported host is not
 imported again. A failure from step 4 on is exit 4; `skep_api` is started
-again before upgrade returns, and the message says what works meanwhile:
+again (after a drain: restarted) before upgrade returns, and the message says what works meanwhile:
 without `skep_cluster`, an enabled administrator can log in with a
 degraded session of at most an hour, and everyone else gets `503
 no_quorum`; with the import unfinished, logins work from the host's own
@@ -487,7 +503,15 @@ cause, and while the agent is still completing interrupted jail stops a
 second restart only delays them (each stop is completed at the agent's
 next start).
 
-Every refusal or failure after `skep_api` was stopped (the second look
+**With the drain**, every refusal before the agent's stop (tasks, a backup,
+a lost drain, Ctrl-C) clears the drain and leaves the old agent and the old
+API running together: run upgrade again when the cause is gone. If
+`skep-setup` itself is killed, the agent refuses new tasks until the drain
+expires by itself, within 60 s. A failure after the agent's stop restarts
+`skep_api`, so that it runs the new build.
+
+**With the API stop** (an older agent), every refusal or failure after
+`skep_api` was stopped (the second look
 at the tasks, the wait, a backup, the agent's stop, start or check)
 starts `skep_api` again and checks it. The `skep_api` that comes back is
 already the **new** build (pkg replaced the file), while `skep-agent` is
@@ -503,14 +527,17 @@ start, so it helps only once the cause (in `/var/log/daemon.log`) is
 fixed. If only the final `skep_api` start fails, the agent is upgraded:
 start the API by hand (`service skep_api start`); upgrade need not run
 again.
-Andy accepted this for 0.1 (2026-11-22, seen on both lab VMs); an agent
-drain mode that avoids it is in the [backlog](../backlog.md).
+Andy accepted this for 0.1 (2026-11-22, seen on both lab VMs); the drain
+(step 8f-1) avoids it.
 
 Running guests are not touched: VM runners and jails survive the agent
 restart. If only one of the two services was restarted, the API answers
 `503 agent_version_mismatch` until both run the same build.
 
-### Database backups by hand
+### Backups by hand
+
+`skep-cluster db backup` is described in
+[Joining hosts into a cluster](../administration/cluster.md#backing-up-the-cluster-store-skep-cluster-db-backup).
 
 ```sh
 skep-agent db backup          # -> /var/db/skep/backup/<version>+<commit>-<timestamp>/agent.db

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/greenbeanorg/skep/internal/dbbackup/backupdir"
+
 	"github.com/greenbeanorg/skep/internal/database"
 )
 
@@ -100,7 +102,7 @@ func TestBackupBothIntoOneDirectoryAndKeepThree(t *testing.T) {
 	}
 	// Something else in the backup directory is never removed.
 	os.MkdirAll(filepath.Join(parent, "keepme-20200101T000000Z"), 0o700)
-	if _, err := prune(parent, 3); err != nil {
+	if _, err := backupdir.Prune(parent, 3); err != nil {
 		t.Fatal(err)
 	}
 	for i, d := range dirs {
@@ -165,7 +167,7 @@ func TestFailedBackupHasNoMarker(t *testing.T) {
 	if _, err := Backup(context.Background(), Options{Name: "agent", DBPath: path, ArchiveDir: notADir, Parent: parent, Dir: dir, Keep: 1}); err == nil {
 		t.Fatal("no error for an archive that is not a directory")
 	}
-	if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
+	if _, err := os.Stat(filepath.Join(dir, backupdir.Marker)); err == nil {
 		t.Fatal("a failed backup has the marker")
 	}
 }

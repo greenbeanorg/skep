@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -102,7 +103,7 @@ var Operations = []Operation{
 // key (*tasks.Engine).
 type EngineBackend interface {
 	SetDrain(ctx context.Context, reason string, by tasks.DrainActor) (tasks.Drain, int, error)
-	ClearDrain(ctx context.Context, by tasks.DrainActor)
+	ClearDrain(ctx context.Context, reason string, by tasks.DrainActor) error
 	CurrentDrain(ctx context.Context) (tasks.Drain, bool, int)
 	LookupKey(ctx context.Context, key string) (tasks.Task, bool, error)
 }
@@ -264,7 +265,18 @@ func (h *handler) drain(w http.ResponseWriter, r *http.Request) {
 		}
 		httpkit.WriteJSON(w, r, http.StatusOK, drainStatus(d, true, n))
 	case http.MethodDelete:
-		h.engine.ClearDrain(r.Context(), drainActor(r))
+		// The clear names the reason it clears, and nothing else (ADR
+		// 0013 amendment 11, D1). The query is parsed strictly: a part
+		// that cannot be parsed is not silently dropped.
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(q) != 1 || len(q["reason"]) != 1 {
+			httpkit.WriteError(w, r, http.StatusBadRequest, httpkit.CodeInvalidRequest, "the query must be reason=upgrade or reason=join; nothing was changed")
+			return
+		}
+		if err := h.engine.ClearDrain(r.Context(), q.Get("reason"), drainActor(r)); err != nil {
+			httpkit.Fail(h.log, w, r, err)
+			return
+		}
 		d, active, n := h.engine.CurrentDrain(r.Context())
 		httpkit.WriteJSON(w, r, http.StatusOK, drainStatus(d, active, n))
 	default:

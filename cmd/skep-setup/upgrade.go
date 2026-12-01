@@ -17,8 +17,8 @@ func runUpgrade(ctx context.Context, args []string, e env) error {
 	flags.SetOutput(e.stderr)
 	root := flags.String("root", "/", "directory standing in for / (for tests)")
 	force := flags.Bool("force", false, "upgrade although tasks are pending or running: they are interrupted and must be resubmitted")
-	wait := flags.Duration("wait", setup.DefaultTaskWait, "after stopping skep_api, wait this long for pending and running tasks to finish (0: do not wait)")
-	keep := flags.Int("keep", dbbackup.DefaultKeep, "database backups to keep")
+	wait := flags.Duration("wait", setup.DefaultTaskWait, "with the agent drained (or skep_api stopped), wait this long for pending and running tasks to finish (0: do not wait)")
+	keep := flags.Int("keep", dbbackup.DefaultKeep, "backups to keep")
 	yes := flags.Bool("yes", false, "do not ask")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -41,7 +41,7 @@ func runUpgrade(ctx context.Context, args []string, e env) error {
 	if err := e.checkDataDir(*root); err != nil {
 		return err
 	}
-	if !*yes && !e.confirm("Stop skep_api, wait for unfinished tasks, back up both databases, restart skep_agent, initialise and enable skep_cluster where it is not, restart skep_cluster and skep_api, and import this host's users where it is alone? Running guests are not touched.") {
+	if !*yes && !e.confirm("Drain the agent (no new task is accepted; reads and running tasks go on; with an older agent skep_api is stopped instead), wait for unfinished tasks, back up the agent's and the API's databases and the cluster store, restart skep_agent, initialise and enable skep_cluster where it is not, restart skep_cluster and skep_api, and import this host's users where it is alone? Running guests are not touched.") {
 		return &exitError{code: exitPending, msg: "not confirmed: nothing was changed"}
 	}
 	agent := e.agentFor(*root)

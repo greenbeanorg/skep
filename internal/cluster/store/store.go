@@ -133,9 +133,16 @@ type backends struct {
 }
 
 func openBackends(dir string, quiet bool) (*backends, error) {
+	return openBackendsMode(dir, quiet, false)
+}
+
+// openBackendsMode opens the Raft log and the snapshots. With readOnly the
+// log's file is opened read-only: bbolt writes nothing to it, where an
+// ordinary open commits an empty transaction.
+func openBackendsMode(dir string, quiet, readOnly bool) (*backends, error) {
 	bolt, err := raftboltdb.New(raftboltdb.Options{
 		Path:        filepath.Join(dir, DBFile),
-		BoltOptions: &bbolt.Options{Timeout: openTimeout},
+		BoltOptions: &bbolt.Options{Timeout: openTimeout, ReadOnly: readOnly},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("store: open %s (is skep-cluster already running?): %w", filepath.Join(dir, DBFile), err)
@@ -416,8 +423,8 @@ func stateName(s raft.RaftState) string {
 	return "unknown"
 }
 
-// Snapshot takes a Raft snapshot now. The tests use it; backup (step 8g)
-// will.
+// Snapshot takes a Raft snapshot now. The tests use it; a backup
+// does not (it would write to snapshots/ and compact the log).
 func (n *Node) Snapshot() error {
 	return n.raft.Snapshot().Error()
 }
@@ -718,45 +725,94 @@ func ReadState(dir, nodeID string) (clusterstate.View, []Server, error) {
 		return clusterstate.View{}, servers, err
 	}
 	defer b.bolt.Close()
+	m, err := b.readMachine()
+	if err != nil {
+		return clusterstate.View{}, servers, err
+	}
+	return m.View(), servers, nil
+}
+
+// ReadMachine is ReadState for a backup (ADR 0013 amendment 11, D13): it
+// returns the machine itself, and opens the log read-only, so that the
+// store's files are as they were. The library's snapshot store still makes
+// and removes its test file in snapshots/. For a node that is not alone it
+// returns the servers and ErrNotAlone.
+func ReadMachine(dir, nodeID string) (*clusterstate.Machine, []Server, error) {
+	if !Exists(dir) {
+		return nil, nil, fmt.Errorf("%s: %w", dir, ErrNotInitialised)
+	}
+	b, err := openBackendsMode(dir, true, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer b.bolt.Close()
+	// The library writes the term it read back into its stable store,
+	// even when it does not start: it gets a copy in memory.
+	stable := raft.NewInmemStore()
+	term, err := b.bolt.GetUint64([]byte("CurrentTerm"))
+	if err != nil && !errors.Is(err, raftboltdb.ErrKeyNotFound) {
+		return nil, nil, err
+	}
+	if err := stable.SetUint64([]byte("CurrentTerm"), term); err != nil {
+		return nil, nil, err
+	}
+	servers, err := b.servers(nodeID, stable)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !Alone(servers, nodeID) {
+		return nil, servers, fmt.Errorf("%w: the Raft configuration has %d servers", ErrNotAlone, len(servers))
+	}
+	m, err := b.readMachine()
+	return m, servers, err
+}
+
+// ErrNotAlone is ReadMachine's refusal of a store whose Raft configuration
+// is not this node alone.
+var ErrNotAlone = errors.New("store: this node is not alone in its cluster")
+
+// readMachine applies the latest snapshot, then every command entry after
+// it, to a new state machine.
+func (b *backends) readMachine() (*clusterstate.Machine, error) {
 	m := clusterstate.New()
 	var from uint64
 	metas, err := b.snaps.List()
 	if err != nil {
-		return clusterstate.View{}, servers, fmt.Errorf("store: snapshots: %w", err)
+		return nil, fmt.Errorf("store: snapshots: %w", err)
 	}
 	if len(metas) > 0 {
 		meta, rc, err := b.snaps.Open(metas[0].ID)
 		if err != nil {
-			return clusterstate.View{}, servers, fmt.Errorf("store: open snapshot: %w", err)
+			return nil, fmt.Errorf("store: open snapshot: %w", err)
 		}
 		err = m.Restore(rc)
 		rc.Close()
 		if err != nil {
-			return clusterstate.View{}, servers, err
+			return nil, err
 		}
 		from = meta.Index
 	}
 	last, err := b.bolt.LastIndex()
 	if err != nil {
-		return clusterstate.View{}, servers, err
+		return nil, err
 	}
 	first, err := b.bolt.FirstIndex()
 	if err != nil {
-		return clusterstate.View{}, servers, err
+		return nil, err
 	}
 	if last > from && first > from+1 {
-		return clusterstate.View{}, servers, fmt.Errorf("store: the log starts at %d, after the snapshot at %d", first, from)
+		return nil, fmt.Errorf("store: the log starts at %d, after the snapshot at %d", first, from)
 	}
 	var l raft.Log
 	for i := from + 1; i <= last; i++ {
 		if err := b.bolt.GetLog(i, &l); err != nil {
-			return clusterstate.View{}, servers, fmt.Errorf("store: log entry %d: %w", i, err)
+			return nil, fmt.Errorf("store: log entry %d: %w", i, err)
 		}
 		if l.Type == raft.LogCommand {
 			m.Apply(l.Index, l.Data)
 		}
 	}
-	return m.View(), servers, nil
+	return m, nil
 }
 
 // LastIndex returns the index of the last entry stored in the log in dir,
@@ -796,9 +852,14 @@ func ReadServers(dir, nodeID string) ([]Server, error) {
 		return nil, err
 	}
 	defer b.bolt.Close()
+	return b.servers(nodeID, b.bolt)
+}
+
+// servers reads the Raft configuration without starting a Raft node.
+func (b *backends) servers(nodeID string, stable raft.StableStore) ([]Server, error) {
 	_, trans := raft.NewInmemTransport(raft.ServerAddress("offline-" + nodeID))
 	defer trans.Close()
-	conf, err := raft.GetConfiguration(raftConfig(nodeID, true), &fsm{machine: clusterstate.New()}, b.bolt, b.bolt, b.snaps, trans)
+	conf, err := raft.GetConfiguration(raftConfig(nodeID, true), &fsm{machine: clusterstate.New()}, b.bolt, stable, b.snaps, trans)
 	if err != nil {
 		return nil, fmt.Errorf("store: read the raft configuration: %w", err)
 	}

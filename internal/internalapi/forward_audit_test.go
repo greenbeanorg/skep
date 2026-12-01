@@ -205,7 +205,9 @@ func TestForwardedSubmissionsAreRecorded(t *testing.T) {
 	}
 	r.do("DELETE", "/storage/templates/"+tpl, "", 503)
 	r.do("POST", "/storage/templates", `{"name":"other","pool":"devpool","source":"pkgbase"}`, 503)
-	r.engine.ClearDrain(ctx, by)
+	if err := r.engine.ClearDrain(ctx, "upgrade", by); err != nil {
+		t.Fatal(err)
+	}
 	r.do("DELETE", "/storage/templates/"+tpl, "", 202)
 
 	// No forwarded submission of any type was stored without them.

@@ -343,6 +343,7 @@ forbidden`.
 | `remove` | `POST /cluster/v1/remove` | yes | yes |
 | `key-rotate` | `POST /cluster/v1/key/rotate` | yes | no |
 | `key-abort` | `POST /cluster/v1/key/abort` | yes | no |
+| `backup` | `GET /cluster/v1/backup` | yes | no |
 | `users-read` | `GET /cluster/v1/users` | no | yes |
 | `users-write` | `POST /cluster/v1/users/write` | no | yes |
 | `guests-read` | `GET /cluster/v1/guests` | yes | yes |
@@ -351,6 +352,10 @@ forbidden`.
 | `peers-read` | `GET /cluster/v1/peers` | no | yes |
 | `guest-owner` | `GET /cluster/v1/guests/owner` | no | yes |
 
+`backup` (step 8f-1) is root-only: its answer holds every password hash.
+Its errors are `409 removed`, `joining` and `stalled` and `500 too_large`;
+its limit is 60 s.
+
 `key-rotate` and `key-abort` (step 8b-2b) are root-only and local: no
 operation of `skep-api` changes a node key's pin; `key rotate --api`
 (step 8e-2b) uses no operation of its own. Their own errors: `409 rotation_in_progress` (this node
@@ -358,7 +363,7 @@ or another member is rotating), `409 no_rotation` (abort without
 `rotate.json`), `409 refused` (abort once `node.key` has the new pin or
 `node.key.next` is gone; the leader or the state machine refused the add,
 after which the rotation is aborted in the background). The remove operation has
-its own time limit of 60 s (every other operation 15 s), and the
+its own time limit of 60 s (like `backup`; every other operation 15 s), and the
 command's client waits above it.
 
 `admit`, `admit-withdraw` and `remove` are open to root's commands and,
@@ -1160,6 +1165,32 @@ only when it has a pin's shape. The running `skep-api` does the rest
 second or two forwards to and from the node are refused; with a member
 down it waits, with the old key in use. The web interface shows 4002 and
 4003 as any other close.
+
+## Step 8f-1: the backup of the cluster store (ADR 0013 amendment 11)
+
+`internal/cluster/clusterbackup` is the document: the state machine's
+snapshot with its SHA-256, applied index, format, and who took it when.
+`Parse` is its only reader: strict decoding, the IDs' shapes, the sum, a
+restore into a new machine, and that the restored cluster ID, index and
+format are the document's. Three places make or read it:
+
+- the service (`service.Backup`, `GET /cluster/v1/backup`): the state
+  machine's snapshot under its read lock, not `Raft.Snapshot`, which
+  writes to `snapshots/` and compacts the log. Nothing in `state/` changes.
+  It first waits, at most 30 s, until the machine has applied what the node
+  had stored: right after a start it has replayed nothing yet;
+- the stage `backup-read` (as the service account, with the service
+  stopped, only on a node alone in its cluster): `store.ReadMachine` opens
+  `raft.db` read-only and gives the library an in-memory stable store,
+  since it writes the term it read back;
+- `skep-cluster db backup` (root), which checks the document and writes it
+  through `internal/dbbackup/backupdir`, the directory rules shared with
+  the two database backups.
+
+`skep-setup upgrade` runs the command and decides by its exit code alone
+(0, 3 postponed, anything else failed). Its drain is in
+`internal/setup/drain.go`; see
+[skep-setup, "Upgrades"](../installation/skep-setup.md#upgrades).
 
 ## Step 8d-1: the guest inventory
 

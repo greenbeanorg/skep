@@ -530,6 +530,44 @@ so this does answer a stolen API key. A member that was down during the
 change must be wiped (`leave --wipe`) before it returns. A host that is
 still compromised has the new key too: clean it first.
 
+## Backing up the cluster store: skep-cluster db backup
+
+As root, on any member, with the service running:
+
+```sh
+skep-cluster db backup             # -> /var/db/skep/backup/<build>-<time>/cluster-store.json
+```
+
+`skep-setup upgrade` takes the same copy, next to `agent.db` and `api.db`.
+The directory keeps the newest 3 backups (`-keep N`); `-dir DIR` writes
+into a given directory directly inside `/var/db/skep/backup`. Nothing is
+overwritten, and taking a backup changes nothing in the cluster.
+
+**The copy holds every user's password hash**, the members with their
+pins, the guest inventory and pending admissions. It holds no private key.
+Only root can take it and read it (`0600`). Keep copies off the host as
+you would keep `api.db`.
+
+A follower's copy is as good as the leader's, as of the index it prints.
+On a node that has just been started without quorum the copy can be older
+(the last Raft snapshot). The command does not refuse it: when the node has
+no leader, its state machine is not up to date, or its status cannot be
+read, it prints a warning line after the file's line and still exits 0.
+Compare the index with another member's. A node that was removed or is
+joining refuses.
+
+With `skep_cluster` stopped, `skep-cluster db backup -offline` reads the
+store instead. It works only on a host that is alone in its cluster: a
+stopped member's last log entries may never have been committed, so start
+the service or take the backup on another member.
+
+Exit codes: 0 written; 1 refused or failed; 3 the running service cannot
+hand out a backup now (an older build, or a stopped state machine); 4
+`skep_cluster` is not running.
+
+**There is no restore yet** (step 8g). The copy is for that step, and for
+disaster recovery by hand.
+
 ## Reading the cluster audit
 
 Each node records every replicated entry it applies (or refuses at
