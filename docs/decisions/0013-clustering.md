@@ -3745,7 +3745,14 @@ codes are unchanged.
 limit of 60 s. `409 removed`, `409 joining`, `409 stalled` (with the
 index); a state over 48 MiB is `500 too_large`, never cut (the largest
 state under the limits measured 10.0 MiB, 34.6 MiB at the bound the rules
-allow). It answers one JSON document: `format` 1, `cluster_id`, `node_id`,
+allow). Right after a start the state machine has not replayed the stored
+log (found on the lab: a leader was known and the copy was empty), so the
+operation first waits, at most 30 s, until the machine has applied every
+entry the node had stored when the call came. A machine that has then
+applied nothing is an error; otherwise the copy is as of its applied
+index, which is in the document. A node without quorum that restarted from
+a Raft snapshot therefore answers the snapshot's state, after the wait,
+with a warning in its log. It answers one JSON document: `format` 1, `cluster_id`, `node_id`,
 `node_name`, `build`, `applied_index`, `taken_at`, `state_format`, `state`
 (base64 of the state machine's snapshot) and `state_sha256`. It writes
 nothing in `state/`: no Raft snapshot, no compaction. The local event

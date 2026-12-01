@@ -548,7 +548,9 @@ pins, the guest inventory and pending admissions. It holds no private key.
 Only root can take it and read it (`0600`). Keep copies off the host as
 you would keep `api.db`.
 
-A follower's copy is as good as the leader's, as of the index it prints. A
+A follower's copy is as good as the leader's, as of the index it prints.
+On a node that has just been started without quorum the copy can be older
+(the last Raft snapshot): compare the index with another member's. A
 node that was removed or is joining refuses.
 
 With `skep_cluster` stopped, `skep-cluster db backup -offline` reads the

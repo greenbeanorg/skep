@@ -1176,7 +1176,9 @@ format are the document's. Three places make or read it:
 
 - the service (`service.Backup`, `GET /cluster/v1/backup`): the state
   machine's snapshot under its read lock, not `Raft.Snapshot`, which
-  writes to `snapshots/` and compacts the log. Nothing in `state/` changes;
+  writes to `snapshots/` and compacts the log. Nothing in `state/` changes.
+  It first waits, at most 30 s, until the machine has applied what the node
+  had stored: right after a start it has replayed nothing yet;
 - the stage `backup-read` (as the service account, with the service
   stopped, only on a node alone in its cluster): `store.ReadMachine` opens
   `raft.db` read-only and gives the library an in-memory stable store,

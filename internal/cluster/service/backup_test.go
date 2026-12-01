@@ -169,13 +169,67 @@ func TestBackupRefusals(t *testing.T) {
 	m.Apply(9, []byte(`{"type":"test.future","version":1,"op_id":"o","actor":"system","origin":"`+n.id+`","data":{}}`))
 	want(New(Options{Config: n.cfg, Key: n.key, DataDir: n.dir, Machine: m}), "stalled", "its state machine is stopped at index 9")
 
-	// A failed audit write blocks nothing.
+	// A machine that has applied nothing: no copy and no event.
 	alog, err := audit.Open(n.dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := New(Options{Config: n.cfg, Key: n.key, DataDir: n.dir, Audit: alog}).Backup(ctx); err == nil || !strings.Contains(err.Error(), "applied nothing") || !alog.Empty() {
+		t.Errorf("an empty machine: %v", err)
+	}
+	// A failed audit write blocks nothing.
 	alog.Close()
-	if _, err := New(Options{Config: n.cfg, Key: n.key, DataDir: n.dir, Audit: alog}).Backup(ctx); err != nil {
+	h.start(n)
+	h.eventually("smith leads", 20*time.Second, func() bool { return n.st.IsLeader() })
+	s := New(Options{Config: n.cfg, Key: n.key, DataDir: n.dir, Machine: n.svc.machine, Audit: alog})
+	if d, err := s.Backup(ctx); err != nil || d.ClusterID == "" {
 		t.Errorf("a failed audit write refused the backup: %v", err)
+	}
+}
+
+// Found on the lab: a backup asked for right after the start, before the
+// stored log is replayed, waits for it instead of copying an empty state,
+// or the state of an old Raft snapshot.
+func TestBackupRightAfterAStart(t *testing.T) {
+	h := newHarness(t)
+	h.cluster("smith", "langrishe")
+	ctx := context.Background()
+	for _, withSnapshot := range []bool{false, true} {
+		x := follower(h)
+		if withSnapshot { // entries after the snapshot are replayed later
+			if err := x.st.Snapshot(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.leader().svc.UsersWrite(ctx, createReq("op-after", userID1, "andy", "admin")); err != nil {
+				t.Fatal(err)
+			}
+			h.eventually("the user is on the follower", 10*time.Second, func() bool { return len(x.svc.machine.Users().Users) == 1 })
+		}
+		want, _ := x.svc.machine.AppliedIndex()
+		h.stop(x)
+		h.start(x)
+		d, err := x.svc.Backup(ctx)
+		if err != nil || d.AppliedIndex < want || d.ClusterID == "" {
+			t.Fatalf("with a snapshot %v: index %d, want %d: %v", withSnapshot, d.AppliedIndex, want, err)
+		}
+	}
+	// Without quorum it ends, with what the machine has.
+	x := follower(h)
+	h.stop(h.leader())
+	s := time.Now()
+	x.svc.waitApplied(ctx, 200*time.Millisecond)
+	if took := time.Since(s); took > 2*time.Second {
+		t.Fatalf("waited %s", took)
+	}
+	if d, err := x.svc.Backup(ctx); err != nil || d.ClusterID == "" {
+		t.Fatalf("without quorum: %v", err)
+	}
+	// A member that starts without quorum has nothing to copy.
+	h.stop(x)
+	h.start(x)
+	cctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	if d, err := x.svc.Backup(cctx); d.ClusterID != "" && d.AppliedIndex == 0 || err == nil && d.ClusterID == "" {
+		t.Fatalf("started without quorum: %+v %v", d, err)
 	}
 }
