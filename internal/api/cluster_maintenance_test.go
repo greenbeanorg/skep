@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/greenbeanorg/skep/internal/auth"
 	"github.com/greenbeanorg/skep/internal/cluster/memberapi"
@@ -92,6 +93,12 @@ func TestClusterMaintenanceThroughARealSocket(t *testing.T) {
 	e := freshEnv(t)
 	h := e.clusterHandler(memberapi.NewClient(e.node.Socket))
 	path := Prefix + "/cluster/members/test/maintenance"
+	// A new leader writes nothing until its barrier has succeeded.
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if rec := e.serve(h, request{method: http.MethodDelete, path: path, role: auth.RoleAdmin}); rec.Code == http.StatusOK {
+			break
+		}
+	}
 	for _, c := range []struct {
 		method, outcome string
 		on              bool

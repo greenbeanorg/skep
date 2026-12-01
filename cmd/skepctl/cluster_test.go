@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/greenbeanorg/skep/internal/cluster/joincode"
 	"github.com/greenbeanorg/skep/pkg/models"
@@ -58,6 +59,12 @@ func TestClusterCommands(t *testing.T) {
 	}
 	// Step 8f-2, D11: maintenance on and off, shown while it is on; the
 	// argument and the name are checked.
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		// A new leader writes nothing until its barrier has succeeded.
+		if _, _, err := skepctl(stateDir, nil, "", "cluster", "maintenance", "off", "test"); err == nil {
+			break
+		}
+	}
 	onText := "Maintenance ON for test: its agent refuses every new task except stops; it follows within seconds. Clear it with: skepctl cluster maintenance off test\n"
 	offText := "Maintenance OFF for test: its agent accepts new tasks again; it follows within seconds. Set it with: skepctl cluster maintenance on test\n"
 	for i, step := range []struct{ arg, want string }{{"on", onText}, {"on", onText}, {"off", offText}} {

@@ -250,7 +250,17 @@ func TestApplierOnASingleHost(t *testing.T) {
 	defer func() { cancel(); wg.Wait() }()
 	members := memberapi.NewClient(n.Socket)
 	for _, on := range []bool{true, false} {
-		res, err := members.Maintenance(ctx, memberapi.MaintenanceRequest{Name: "test", On: &on, Actor: "user:andy", RequestID: "r1"})
+		// A new leader answers unavailable, and writes nothing, until its
+		// barrier has succeeded (about a second after its start).
+		var res memberapi.MaintenanceResult
+		var err error
+		for end := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			res, err = members.Maintenance(ctx, memberapi.MaintenanceRequest{Name: "test", On: &on, Actor: "user:andy", RequestID: "r1"})
+			var me *memberapi.Error
+			if !errors.As(err, &me) || me.Code != "unavailable" || time.Now().After(end) {
+				break
+			}
+		}
 		if err != nil || res.Outcome != memberapi.MaintenanceApplied || res.On != on {
 			t.Fatalf("%+v %v", res, err)
 		}
