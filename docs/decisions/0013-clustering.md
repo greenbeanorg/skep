@@ -52,8 +52,8 @@
   listener on 8445, the signed envelope and the first forwarded routes.
   It is at the end of this document; the passages it changes are marked
   "Amended (amendment 8)".
-- **Amendment 9 (2026-11-30)** is **Proposed**, accepted by approving the
-  merge of the step 8e-2a PR: every guest route but the serial console
+- **Amendment 9 (2026-11-30)** is **Accepted** (2026-11-30, Andy, PR
+  #120): every guest route but the serial console
   and every node route is forwarded, a guest can be created on another
   node, and step 8e-2 is split into 8e-2a and 8e-2b. It is at the end of
   this document; the passages it changes are marked "Amended (amendment
@@ -3320,11 +3320,11 @@ on any route but the two task routes; a create on another node;
 `skep-cluster key rotate --api`; B8's task lookup by ID alone that asks
 every member; the interface's view of forwarding.
 
-## Amendment 9 (2026-11-30, Proposed)
+## Amendment 9 (2026-11-30, Accepted)
 
 Written with the build of step 8e-2a, from the fixed decisions D1 to D24
-of that run. **Status: Proposed, accepted by approving the merge of the
-step 8e-2a PR.** The facts it rests on are in
+of that run. **Status: Accepted 2026-11-30 (Andy) with
+PR #120,** by approving the merge of the step 8e-2a PR. The facts it rests on are in
 [0013-evidence/8e2a-facts-20261130.md](0013-evidence/8e2a-facts-20261130.md).
 The passages it changes are marked "Amended (amendment 9)".
 
