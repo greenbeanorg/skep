@@ -63,8 +63,8 @@
   node, `skep-cluster key rotate --api`, and `leave --wipe` removing the
   API node key. It is at the end of this document; the passages it
   changes are marked "Amended (amendment 10)".
-- **Amendment 11 (2026-12-01)** is **Proposed** (step 8f-1: accepted by
-  approving the merge of its PR). It records the upgrade's drain, the
+- **Amendment 11 (2026-12-01)** is **Accepted** 2026-12-01 (Andy, with the
+  merge of PR #123; step 8f-1). It records the upgrade's drain, the
   backup of the cluster store and the drain clear by reason, splits step
   8f into 8f-1 and 8f-2, and holds Andy's rules for maintenance mode
   (8f-2). The passages it changes are marked "Amended (amendment 11)".
@@ -3680,11 +3680,11 @@ them as any other close); `skepctl`'s jail commands and a console in
 `skepctl`; B8's task lookup by ID alone that asks every member; an abort
 or a second pin for the API node key.
 
-## Amendment 11 (2026-12-01, Proposed)
+## Amendment 11 (2026-12-01, Accepted)
 
 Written with the build of step 8f-1, from the fixed decisions D1 to D25 of
-that run. **Status: Proposed; accepted by approving the merge of the step
-8f-1 PR.** The facts it rests on are in
+that run. **Status: Accepted 2026-12-01 (Andy, with the merge of PR #123).**
+The facts it rests on are in
 [0013-evidence/8f1-facts-20261201.md](0013-evidence/8f1-facts-20261201.md).
 The passages it changes are marked "Amended (amendment 11)". ADR 0012 has
 an amendment of the same date for the upgrade's new order.

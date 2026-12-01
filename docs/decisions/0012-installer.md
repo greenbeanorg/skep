@@ -708,9 +708,9 @@ D1–D29). **Status: Accepted 2026-11-26 with PR #116.**
   store and audit with the rest of `/var/db/skep`, `cluster.json`, and the
   `skep-cluster` account.
 
-## Amendment (2026-12-01, Proposed): the upgrade drains the agent (ADR 0013 step 8f-1)
+## Amendment (2026-12-01, Accepted): the upgrade drains the agent (ADR 0013 step 8f-1)
 
-Accepted with ADR 0013 amendment 11, which has the decisions; it changes
+Accepted 2026-12-01 (Andy, PR #123) with ADR 0013 amendment 11, which has the decisions; it changes
 Decision 5 and the order in the 2026-11-25 amendment.
 
 - `skep-setup upgrade` **drains the running agent** (no new task; reads and
