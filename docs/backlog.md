@@ -7,7 +7,7 @@ built. Entries say when they may be picked up.
 
 | Item | When | Where it came from |
 |---|---|---|
-| ~~Step 8e-2b: forward the VM serial console; `skep-cluster key rotate --api`; `leave --wipe` replaces the API node key~~ **Built in step 8e-2b** (ADR 0013 amendment 10, Proposed) | Built, lab done | ADR 0013 amendment 9, Andy's decisions 1 and 5 to 7 (2026-11-30) |
+| ~~Step 8e-2b: forward the VM serial console; `skep-cluster key rotate --api`; `leave --wipe` replaces the API node key~~ **Built in step 8e-2b** (ADR 0013 amendment 10, Accepted) | Built, lab done | ADR 0013 amendment 9, Andy's decisions 1 and 5 to 7 (2026-11-30) |
 | ~~The lab run of step 8e-2b~~ **Done 2026-12-01** on 453c457 after Andy enabled NTP on smith and langrishe: cases A to F, R1 to R3, W and E all pass ([results](../tests/integration/cluster/results/8e2b-453c457-20261201.md)) | Done | Step 8e-2b run, 2026-12-01 |
 | `skep-cluster` hosts without NTP are only warned about by health (`clock`); `skep-setup check` could say that no time service is enabled | After step 8e-2b | Step 8e-2b run, 2026-12-01 |
 | The web interface shows close codes 4002 and 4003 of a console as any other close; it should say what they mean | With the interface's view of forwarding | Step 8e-2b run, 2026-12-01 |

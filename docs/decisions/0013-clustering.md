@@ -58,8 +58,8 @@
   node, and step 8e-2 is split into 8e-2a and 8e-2b. It is at the end of
   this document; the passages it changes are marked "Amended (amendment
   9)".
-- **Amendment 10 (2026-12-01)** is **Proposed** (accepted by approving
-  the merge of the step 8e-2b PR): the VM serial console through another
+- **Amendment 10 (2026-12-01)** is **Accepted** (2026-12-01, Andy, PR
+  #122): the VM serial console through another
   node, `skep-cluster key rotate --api`, and `leave --wipe` removing the
   API node key. It is at the end of this document; the passages it
   changes are marked "Amended (amendment 10)".
@@ -3478,11 +3478,11 @@ Forwarding of the VM serial console; `skep-cluster key rotate --api`;
 web interface's view of forwarding; B8's task lookup by ID alone that asks
 every member.
 
-## Amendment 10 (2026-12-01, Proposed)
+## Amendment 10 (2026-12-01, Accepted)
 
 Written with the build of step 8e-2b, from the fixed decisions D1 to D27
-of that run. **Status: Proposed,** accepted by approving the merge of the
-step 8e-2b PR. The facts it rests on are in
+of that run. **Status: Accepted 2026-12-01 (Andy) with PR #122,**
+by approving the merge of the step 8e-2b PR. The facts it rests on are in
 [0013-evidence/8e2b-facts-20261201.md](0013-evidence/8e2b-facts-20261201.md).
 The passages it changes are marked "Amended (amendment 10)".
 
