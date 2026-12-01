@@ -58,6 +58,11 @@
   node, and step 8e-2 is split into 8e-2a and 8e-2b. It is at the end of
   this document; the passages it changes are marked "Amended (amendment
   9)".
+- **Amendment 10 (2026-12-01)** is **Accepted** (2026-12-01, Andy, PR
+  #122): the VM serial console through another
+  node, `skep-cluster key rotate --api`, and `leave --wipe` removing the
+  API node key. It is at the end of this document; the passages it
+  changes are marked "Amended (amendment 10)".
 - Date: 2026-11-23 (evaluation draft), 2026-11-24 (rewritten as the design)
 - Depends on: [ADR 0004](0004-privilege-boundary.md) (privilege boundary),
   [ADR 0005](0005-agent-task-engine.md) (task engine),
@@ -570,7 +575,12 @@ Each item was proposed for review. Andy's answers and the final review
   `join-request`), before it joins, and registers again in the cluster
   it joins. **Amended (amendment 9):** `key rotate --api` is step 8e-2b;
   it replaces the key and its pin in one step, with no second pin and no
-  abort, and `leave --wipe` replaces the API node key too.
+  abort, and `leave --wipe` replaces the API node key too. **Amended
+  (amendment 10):** built. Root's command has `skep-api` (its installed
+  program, run as the API account) write the new key; the running
+  `skep-api` registers its pin and switches. `leave --wipe` deletes the
+  API node key the same way; a new one is made when the host gets a
+  listen address again.
 - **Where `skep-cluster` listens, and when.** Only a clustered node
   listens on the network.
   - `skep-cluster init` without `-address` (the default for a single
@@ -775,6 +785,10 @@ other node's (amendment 8, section 7).
 **Amended (amendment 9):** with step 8e-2a that covers creating, changing
 and deleting guests, snapshots and templates as any user with the
 permission on the receiver (amendment 9, section 6).
+
+**Amended (amendment 10):** a compromised `skep-api` can also open the
+serial console of any VM on another node as any user who has
+`vm:console` there (amendment 10, section 5).
 
 ### B3. Joining a host that already has guests and users (proposed; answered in Part C)
 
@@ -1190,7 +1204,10 @@ user's credential epoch rises** in their own copy, as each closes its
 local sessions (B9). **Amended (amendment 9):** step 8e-2b, not built
 yet; a forwarded console follows the local console's one-minute rule on
 both nodes, with close code 4003 for a connection between the nodes that
-ended.
+ended. **Amended (amendment 10):** built: each node checks at every tick
+(one minute), so the streams end within a tick of the change reaching
+that node's copy, not at the moment the epoch rises (amendment 10,
+sections 2 to 4).
 
 **Where the envelope is verified (Andy, 2026-11-24, Part C answer 5):** in
 the receiving node's API, and recorded in its agent's audit, where it can
@@ -1434,7 +1451,7 @@ green, and the lab test listed, on smith (UFS), langrishe (ZFS) and star
 | 8b | Join and trust (B1): `join-request`, `admit` (pending entries, expiry by log entry, withdrawal), `join` with the cluster confirmation, the one-node state moved aside and put back, the two records and their crash points, the listener's member-or-pending rule, the inbound handler with per-RPC identity and the upstream-comparison checklist, non-voter then automatic promotion once caught up and applied by every member, the applied-membership file and the state machine's applied index on the status RPC (amendment 1), remove with its `removing` step, `leave --wipe`, removal of a node that owns guests (B13), clock-offset health (B1), cluster audit (B10) | Three nodes; every identity test from the prototype; pending key limited to join; wrong and expired admissions; removal refused within one apply; removal with guests refused without `--forget-guests` |
 | 8c | Replicated identity: users and roles in the store, the API's read copy, credential epochs, degraded login without quorum or without `skep-cluster` (B9); `skep-api admin` through the cluster; the 0.1 migration of users and roles by `skep-setup upgrade` (B3). **Amended (amendment 4):** users only (roles are not replicated), built in two steps: **8c-1** users in the log, the read copy, credential epochs, degraded login, `skep-api admin` through the cluster and the import of a 0.1 host's users as a command (`skep-api admin import-users`); **8c-2** `skep-setup` and `skep_cluster`, and admit, withdraw and remove in the public API | Login on any node; password change revokes sessions on all; a cut-off node's login rules |
 | 8d | Guest inventory and owner (A7): the owner's API publishes its guests; cluster-wide names; the agent's root-only, expiring drain operation with the reason `join` (B7, moved here from 8f because the join needs it); join with guests, the atomic name check and user replacement (B3); the agent's read of a task by idempotency key; automatic reconciliation by the owner (B8); a new guest entry owned by a `removing` member refused (amendment 1) | langrishe joins with guests; names unique; guests keep running; a failed create leaves no entry |
-| 8e | Forwarding (B8): the node-to-node listener on port 8445 with the pinned node-to-node keys, signed envelope verified in the receiving API and recorded in the agent's audit, re-authorization, `node_unreachable`, `node_clock_skew`, the versioned forwarding protocol and `node_version_mismatch` (B5); one view in the interface. **Amended (amendment 8):** built as 8e-1 (the key, its pin, the listener, the envelope, reads and power actions of one guest and the two task routes) and 8e-2 (the other guest routes, `?node=` everywhere, creates on another node, `key rotate --api`); no interface change in 8e-1. **Amended (amendment 9):** 8e-2 is built as 8e-2a (everything that is one request and one answer) and 8e-2b (the serial console stream, `key rotate --api`, `leave --wipe` replacing the API node key) | A VM on langrishe managed from smith's interface; replay refused; the user-facing listener requests no client certificate and serves no forwarding path |
+| 8e | Forwarding (B8): the node-to-node listener on port 8445 with the pinned node-to-node keys, signed envelope verified in the receiving API and recorded in the agent's audit, re-authorization, `node_unreachable`, `node_clock_skew`, the versioned forwarding protocol and `node_version_mismatch` (B5); one view in the interface. **Amended (amendment 8):** built as 8e-1 (the key, its pin, the listener, the envelope, reads and power actions of one guest and the two task routes) and 8e-2 (the other guest routes, `?node=` everywhere, creates on another node, `key rotate --api`); no interface change in 8e-1. **Amended (amendment 9):** 8e-2 is built as 8e-2a (everything that is one request and one answer) and 8e-2b (the serial console stream, `key rotate --api`, `leave --wipe` replacing the API node key). **Amended (amendment 10):** 8e-2b is built | A VM on langrishe managed from smith's interface; replay refused; the user-facing listener requests no client certificate and serves no forwarding path |
 | 8f | Drain (B7): the agent's refusal rule with both scopes, the upgrade drain (the root-only operation exists since 8d, here with the reason `upgrade` and the full refusal scopes), maintenance mode persisted in `agent.db`; `skep-setup upgrade` backs up the cluster store (root, `0600`) and drains | Upgrade a lab VM with a running task; kill setup mid-drain, drain expires; stops accepted in maintenance, refused in an upgrade drain |
 | 8g | Recovery (B4), the feature-level operation (B5), backup and restore (B6), and the partition suite with pf | Recovery of one survivor; old-epoch node refused; full restore; the prototype's partition cases with real cuts |
 
@@ -3460,3 +3477,189 @@ Forwarding of the VM serial console; `skep-cluster key rotate --api`;
 `leave --wipe` replacing the API node key; `skepctl`'s jail commands; the
 web interface's view of forwarding; B8's task lookup by ID alone that asks
 every member.
+
+## Amendment 10 (2026-12-01, Accepted)
+
+Written with the build of step 8e-2b, from the fixed decisions D1 to D27
+of that run. **Status: Accepted 2026-12-01 (Andy) with PR #122,**
+by approving the merge of the step 8e-2b PR. The facts it rests on are in
+[0013-evidence/8e2b-facts-20261201.md](0013-evidence/8e2b-facts-20261201.md).
+The passages it changes are marked "Amended (amendment 10)".
+
+No entry type or version, socket or peer operation, message between the
+`skep-cluster` nodes, envelope field or check of a request is added or
+changed, and no public route, permission or HTTP error code.
+
+### 1. Andy's decisions 5 to 7 of 2026-11-30, as built
+
+| # | Decision | Changes |
+|---|---|---|
+| 5 | The API node key is replaced in one step, with no second pin and no abort. For a second or two forwarded requests to or from that node answer `node_unreachable`, nothing written, and open consoles through it close. It needs every member up (the guard of `member.api_key`) | B1: "the new pin added, then the old one removed, through the log, as for the node key" becomes one replacement; amendment 9's B1 mark |
+| 6 | `leave --wipe` also replaces the API node key | B1 (`leave --wipe`): the key is deleted, and a new one is made when the host gets a listen address again |
+| 7 | A forwarded console follows the local console's one-minute rule on both nodes; close code 4003 for a connection between the nodes that ended | B8, "Console streams": both nodes check at every tick instead of acting at the moment an epoch rises |
+
+### 2. The stream: how it opens
+
+`GET /vms/{id}/console/serial` is routed by the guest's owner as every
+guest route is, after authentication, the origin check, `vm:console` and
+the quorum gate on the origin. For another node's VM the origin opens a
+new connection to the owner's node listener (TLS 1.3, HTTP/1.1, pinned on
+both sides) and makes a WebSocket handshake for the same path with a new
+envelope and the request ID; no cookie, Authorization, Origin header or
+subprotocol is sent. The receiver makes every check of a forwarded
+request, then the permission with its own role table, its quorum gate and
+D10's limits, asks its agent, and only then answers 101. Only after that
+101 does the origin accept the client's WebSocket, with `Skep-Node`. A
+refusal before it is an ordinary answer: the receiver's own (409, 403,
+503) passed through whole, or one of the four `node_*` codes. The opening
+ends within 30 s.
+
+**The envelope covers the opening only.** What follows is bytes on a
+connection whose two ends are pinned keys. That is why each node checks
+for itself, below, as long as the stream is open, and why a captured
+envelope opens nothing: its nonce was used, and a connection needs the
+origin's key.
+
+### 3. What each node checks at every tick, in this order
+
+| | The origin | The receiver |
+|---|---|---|
+| 1 | the session (not counted as use): ended is 4001 | the stream's client key is still the API pin of the envelope's origin, a usable peer: otherwise 4003 |
+| 2 | its quorum gate, as if the console were opened now: 4002, audited `request.no_quorum` | the user in its own copy: gone, disabled or another credential epoch is 4001; a copy that cannot be read is 4002 |
+| 3 | the peers copy is fresh and the receiver is a usable peer with the pin the stream was verified against: otherwise 4003 | the user's role there still allows `vm:console`: otherwise 4001 |
+| 4 | a ping answered within 10 s: otherwise 4003 | its quorum gate: 4002, audited with the origin node |
+| 5 | | a ping answered within 10 s: otherwise the stream is closed |
+
+The tick is the local console's (one minute). A stream also ends at once
+when the node listener that accepted it closes, when either `skep-api`
+stops, and when either node replaces or loses its API node key. Nothing
+is copied any more once a node has decided to end a stream, while the
+close handshakes run.
+
+### 4. The close codes and the limits
+
+| Code | A client of a forwarded console sees it when |
+|---|---|
+| 4001 | the session ended on the origin, or the user is gone, disabled, has new credentials or no `vm:console` on the owner |
+| 4002 | either node has no quorum, the session is degraded, or the owner cannot read its copy of the users |
+| 4003 (new) | the connection between the nodes ended: a check of the keys, a ping, a listener or `skep-api` that stopped, a replaced key, or any end without one of the other codes |
+| 1000 | the console closed on the owner, or the client closed it |
+
+A reason from the other node is cut to 120 bytes of printable ASCII. A
+receiver holds at most **8 streams of one origin and 64 in all**; over
+either it refuses with the forwarding code `busy` before its agent is
+asked (`503 node_unreachable`, reason `busy`). The agent's limit of 4
+clients per console is unchanged. Both access audits have the attach and
+the detach (with `ended_by` and the close code), and the agent's entries
+of the console carry the origin node and the envelope.
+
+### 5. B2 extended
+
+**Amended (amendment 10):** a compromised `skep-api` can open the serial
+console of any VM on another node as any user who has `vm:console` there,
+and read and type on it for as long as that user stays enabled with the
+same credentials and the role, and its node stays a member with the same
+API key. It cannot hold more than 8 at a time per receiver. The owner's
+audits name the origin node.
+
+### 6. Replacing the API node key
+
+1. `skep-cluster key rotate --api` (root) refuses on a node that is
+   joining, removed or not in state `member`, or without a listen
+   address. It runs `/usr/local/sbin/skep-api nodekey rotate` as the API
+   account: root never opens the API's state directory.
+2. That command writes `node.key.next` (exclusive create, `0600`, the file
+   and the directory synced), prints both pins and records it in the
+   access audit. A second one is refused while a valid key waits: that is
+   never replaced. A `node.key.next` that is **no usable key** (what a host
+   that lost power during the write keeps) is replaced: a regular file, at
+   most 64 KiB, that the command reads in full, that was last modified more
+   than 60 s ago, and that still gives no pin. The requested audit entry
+   carries `replaced_unfinished_next`, the file is removed, the directory
+   synced, and the command goes on (Andy, 2026-12-01). Anything else in its
+   place (not a regular file, unreadable, larger, modified within the last
+   minute or in the future) is refused and nothing is changed. Two of these
+   commands at once are serialized by a lock on the directory.
+3. The running `skep-api` registers the next key's pin through `api-key`,
+   at most once every 10 s, and no longer the current one's. The leader's
+   guard holds it back until every other member answers. The node goes on
+   with its current key and the health check `node_forwarding` says what
+   it waits for.
+4. Once its own member entry carries the next pin, it renames
+   `node.key.next` to `node.key` and syncs the directory, and only then
+   loads the key (a certificate is issued), checks it against the
+   registered pin and adopts it in place. Every stream of the node ends
+   (4003); `nodekey.switched` is in the access audit and the pin's change
+   in every member's cluster audit (`member.api_key`).
+5. The command ends with 0 when the status shows the new pin and
+   `skep-api nodekey status` the new key and no next; with 3 when its wait
+   ended first (it finishes by itself).
+
+**There is no abort, and the service never deletes `node.key.next`**, not
+even an unfinished one: only the commands `nodekey rotate` (item 2) and
+`nodekey remove` (section 7) do.
+
+| Stopped | What the next start finds | What it does |
+|---|---|---|
+| during the write of `node.key.next` | a file that is no key | reports it in health and goes on with the current key; the next `nodekey rotate` after a minute replaces it |
+| after `node.key.next` | both files, the old pin registered | registers the next pin, then switches |
+| after the registration | both files, the next pin registered | switches |
+| after the rename, before its sync, the rename kept | `node.key` is the registered key | syncs the directory, issues a certificate, uses it |
+| after the rename, before its sync, the rename lost | both files, the next pin registered | switches |
+| after the adoption | the new key | nothing |
+
+A failed sync or certificate without a crash is tried again at the next
+step; until then the old key stays in memory (no member accepts it any
+more) and is never registered again. After a crash between the rename and
+the audit entry there is no `nodekey.switched`; the `nodekey.rotate`
+entries and the cluster audit have both pins.
+
+**The key in memory is used only while `node.key` on disk is that key**
+(checked at every step): when the file is gone the key is forgotten, the
+listener closed, and with a listen address a new key made; when another
+key is there, forwarding is off with a health error until `skep-api` is
+restarted, and nothing is deleted.
+
+**A stolen API key.** Unlike a node key rotation (amendment 1), this does
+answer one: the entry replaces the pin, so the old key is refused at once
+by every member that has applied it. The exception is a member that was
+down or cut off at the time; since the guard needs every member's answer
+just before the write, that can only be one that stopped right after it.
+The rule stays amendments 1's and 8's: a member that was down during the
+change must be wiped before it returns. A `skep-api` that is still
+compromised has the new key too; replacing it is worth nothing before the
+host is clean.
+
+**Cost:** the guard (every member up), a second or two of refused
+forwards to and from that node while the members apply the entry and the
+node switches, and its open streams.
+
+### 7. `leave --wipe`
+
+After the listen address has left `cluster.json` and before the stage
+`wipe-finish`, the command runs `skep-api nodekey remove` as the API
+account: `node.key.next`, `node.key` and `node.crt` are deleted, the
+directory synced, the removal recorded in the access audit; nothing to
+delete is success. It is repeated on every run, a resumed one included;
+when it fails the wipe stops there, the service left stopped. The running
+`skep-api` forgets the key (section 6), so a host that is wiped and at
+once asks to join registers a new pin, never the old one.
+
+### 8. Mixed builds
+
+A receiver on a step 8e-2a build answers `no_route` for the console:
+`503 node_version_mismatch` until it is upgraded. A `skep-cluster` of this
+step with an older `skep-api` on the same host: `key rotate --api` is
+refused and `leave --wipe` stops at its new step. The older program knows
+no `nodekey` command: it hands the word to its server's flag check, which
+ends it at once with `unexpected argument "nodekey"` and exit 1, before
+any configuration, file or port is opened; no server is started (run with
+a build of `c832a0f`, 2026-12-01). `skep-setup upgrade` replaces both
+together.
+
+### 9. Not built
+
+The web interface's view of forwarding and of 4002 and 4003 (it shows
+them as any other close); `skepctl`'s jail commands and a console in
+`skepctl`; B8's task lookup by ID alone that asks every member; an abort
+or a second pin for the API node key.

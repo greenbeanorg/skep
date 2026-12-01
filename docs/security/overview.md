@@ -439,8 +439,8 @@ procedure in [Joining hosts into a cluster](../administration/cluster.md).
   nothing pending) or `leave --wipe`. `skep-api`'s port 8445 follows the
   same address: it opens only once `skep-cluster` reports one and the API
   node key exists, and closes with it.
-- **Forwarding between nodes (steps 8e-1 and 8e-2a, ADR 0013 amendments
-  8 and 9).** A
+- **Forwarding between nodes (steps 8e-1 to 8e-2b, ADR 0013 amendments
+  8 to 10).** A
   request for a guest on another node, or one that names another node,
   reaches that node's agent only
   through that node's `skep-api`, on port 8445: mutual TLS 1.3, the
@@ -464,14 +464,20 @@ procedure in [Joining hosts into a cluster](../administration/cluster.md).
   forwards. The origin sends no cookie, bearer token or `Origin` header.
   The API node key (`/var/db/skep/api/nodekey/`, `0700`/`0600`, the
   `skep` account) is never the user listener's and never
-  operator-supplied; only root's `key rotate --api` (step 8e-2b) will
-  change a registered pin besides `skep-api` itself. **What a compromised
+  operator-supplied. It is replaced by root's `key rotate --api` and
+  removed by `leave --wipe`; both run `skep-api`'s own installed program
+  as the API account, and root never opens the API's state directory. The
+  service uses a new key only once the rename that made it `node.key` is
+  synced, never deletes a waiting one, and stops using a key that is no
+  longer the one on disk. **What a compromised
   `skep-api` can do grows:** it can ask every other node to act as any
   user that exists there, enabled and with the permission (it signs the
   envelope itself), and replace its own node's API pin, no other node's.
   Since step 8e-2a that covers creating, changing and deleting guests and
   snapshots and building and deleting templates, not only reads and power
-  actions. Each receiver authorizes with its own role table: keep the
+  actions; since step 8e-2b also opening the serial console of any VM on
+  another node as any user who has `vm:console` there (at most 8 at a time
+  per receiver). Each receiver authorizes with its own role table: keep the
   roles the same on every node. A create on another node is reserved and
   owned by that node; no request names an owner.
 
@@ -720,6 +726,16 @@ The agent changes the host for the first time in Milestone 6
 - A console does not outlive its session: the session is re-checked every
   minute and the WebSocket closed (code 4001) when it has ended. Typing
   refreshes the session at most once a minute; guest output never does.
+  At the same check a console the quorum gate would now refuse closes with
+  4002.
+- **Through another node** (step 8e-2b) the signed envelope covers the
+  opening only, so both nodes check every minute for themselves: the
+  origin the session, its quorum and the other node's key; the VM's node
+  the origin's key, the user in its own copy (gone, disabled, changed
+  credentials), the role and its quorum. A connection between the nodes
+  that ends is close code 4003, and every stream ends at once when either
+  `skep-api` stops or replaces its key. The VM's node reads no cookie and
+  no token. Both nodes' access audits and the agent's entries record it.
 - At most four clients per console. A client that cannot keep up is
   disconnected rather than slowing the guest.
 - The web interface's CSP is unchanged (`style-src 'self'`): the terminal
@@ -1091,10 +1107,6 @@ is why the scripts now only warn.
   the media directory and does not verify checksums.
 - **Root helper.** Whether to split a minimal root helper out of the agent
   is revisited before 1.0.
-- **Forwarding beyond step 8e-2a.** The serial console of a VM on another
-  node, and replacing an API node key (`skep-cluster key rotate --api`,
-  `leave --wipe`), come with step 8e-2b; until then the console route asks
-  the local agent as before (ADR 0013 amendment 9, section 10).
 - **Per-entry hash chaining** of the audit logs, which would make
   tampering inside the live table detectable too, and **signed segments**,
   which wait for node keys (ADR 0007, decision 5).

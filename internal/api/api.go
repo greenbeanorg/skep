@@ -102,6 +102,9 @@ type Options struct {
 	// Forward is forwarding between nodes (step 8e-1): the peers, the
 	// guest-owner lookup and the client. Nil serves every route here.
 	Forward Forwarding
+	// Streams is what the node listener's console needs (step 8e-2b); nil
+	// serves no console to another node.
+	Streams StreamHost
 	// UI serves every path outside /api: the web interface
 	// (internal/webui). It sets its own security headers. Nil, the
 	// default, answers those paths with the JSON 404. An unknown path
@@ -132,6 +135,8 @@ type handler struct {
 	// fwd forwards requests to other nodes; nil on the node listener's
 	// handler, which never forwards (D19).
 	fwd Forwarding
+	// streams is the receiver's side of forwarded consoles.
+	streams StreamHost
 	// self is this node's ID as its agent reports it (8e-1 fix F1).
 	self *selfNode
 }
@@ -173,7 +178,7 @@ type route struct {
 	// everyone.
 	scope routeScope
 	// fwd says whether this build forwards the route: every guest and
-	// node route but the serial console (step 8e-2a, D1). Only
+	// node route (steps 8e-2a, D1, and 8e-2b, D1). Only
 	// forwardable routes are registered on the node listener (D19).
 	fwd bool
 }
@@ -308,7 +313,7 @@ func newHandler(opts Options) *handler {
 		backend: opts.Backend, auth: opts.Auth, users: opts.Users, audit: opts.Audit, history: opts.AuditLog,
 		checks: opts.Checks, log: log, tls: opts.TLS, proxies: opts.TrustedProxies, self: &selfNode{},
 	}
-	h.quorum, h.guests = opts.Quorum, opts.Guests
+	h.quorum, h.guests, h.streams = opts.Quorum, opts.Guests, opts.Streams
 	h.cluster = opts.Cluster
 	if h.cluster == nil {
 		h.cluster = noCluster{}

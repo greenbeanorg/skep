@@ -35,12 +35,16 @@ const agentNode = "0b5e3a52-7f0e-4c58-9d0b-3f1d6f0a9c11"
 // world is a host for the command tests: a fake root, a fake agent and a
 // record of what the command did with its privileges.
 type world struct {
-	t       *testing.T
-	dir     string
-	config  string
-	dataDir string
-	out     bytes.Buffer
-	errOut  bytes.Buffer
+	// nodeKeyCalls are the "skep-api nodekey" actions run; onNodeKey
+	// answers them.
+	nodeKeyCalls []string
+	onNodeKey    func(action string) ([]string, error)
+	t            *testing.T
+	dir          string
+	config       string
+	dataDir      string
+	out          bytes.Buffer
+	errOut       bytes.Buffer
 
 	mu sync.Mutex
 	// dropped is what existed in the data directory when root was given
@@ -189,6 +193,15 @@ func (w *world) env(euid int) env {
 				return "done", nil
 			}
 			return w.importState, w.importErr
+		},
+		apiNodeKey: func(_ context.Context, action string) ([]string, error) {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			w.nodeKeyCalls = append(w.nodeKeyCalls, action)
+			if w.onNodeKey != nil {
+				return w.onNodeKey(action)
+			}
+			return nil, nil
 		},
 		openTTY: func() (io.ReadWriteCloser, error) {
 			if w.tty == nil {

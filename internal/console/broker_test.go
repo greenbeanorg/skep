@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"strings"
@@ -148,5 +149,77 @@ func TestScrollbackIsBounded(t *testing.T) {
 	}
 	if len(s.Scrollback) != ScrollbackBytes || !strings.HasSuffix(string(s.Scrollback), "END") {
 		t.Errorf("scrollback is %d bytes", len(s.Scrollback))
+	}
+}
+
+// F1: every entry of a forwarded console carries the origin node and the
+// envelope; without them the details are what they always were.
+func TestAuditOriginAndEnvelope(t *testing.T) {
+	forwarded := who
+	forwarded.OriginNode, forwarded.Envelope = "node-1", "env"
+	run := func(t *testing.T, w Who) []audit.Entry {
+		au := &memAudit{}
+		clock := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+		b := New(Options{Audit: au, Now: func() time.Time { return clock }, Open: func(string) (io.ReadWriteCloser, error) {
+			agent, g := net.Pipe()
+			t.Cleanup(func() { g.Close() })
+			go io.Copy(io.Discard, g)
+			return agent, nil
+		}})
+		ctx := context.Background()
+		if _, err := b.Attach(ctx, vmID, false, w); err == nil {
+			t.Fatal("attached to a stopped VM")
+		}
+		var first *Session
+		for i := range MaxAttachments + 1 {
+			s, err := b.Attach(ctx, vmID, true, w)
+			if (err == nil) != (i < MaxAttachments) {
+				t.Fatalf("attachment %d: %v", i, err)
+			}
+			if first == nil {
+				first = s
+			}
+		}
+		if _, err := first.Write([]byte("hello")); err != nil {
+			t.Fatal(err)
+		}
+		first.CountOutput(7)
+		clock = clock.Add(90 * time.Second)
+		first.Detach(ctx)
+		b.Track(vmID, false)
+		return au.entries
+	}
+	want := []string{
+		`{"error_code":"vm_not_running"}`, `{"attachments":1}`, `{"attachments":2}`, `{"attachments":3}`, `{"attachments":4}`,
+		`{"error_code":"console_busy"}`, `{"bytes_in":5,"bytes_out":7,"duration_seconds":90}`,
+	}
+	for _, c := range []struct {
+		name string
+		who  Who
+	}{{"local", who}, {"forwarded", forwarded}} {
+		t.Run(c.name, func(t *testing.T) {
+			got := run(t, c.who)
+			if len(got) != len(want) {
+				t.Fatalf("%d entries: %+v", len(got), got)
+			}
+			for i, e := range got {
+				if c.who.OriginNode != "" {
+					if e.Details["origin_node"] != "node-1" || e.Details["envelope"] != "env" {
+						t.Errorf("%s: %v", e.Action, e.Details)
+					}
+					delete(e.Details, "origin_node")
+					delete(e.Details, "envelope")
+				}
+				if b, err := json.Marshal(e.Details); err != nil || string(b) != want[i] {
+					t.Errorf("%s: %s, want %s (%v)", e.Action, b, want[i], err)
+				}
+			}
+		})
+	}
+	if e := entry(forwarded, vmID, ActionAttach, audit.Requested, audit.Success, nil); e.Details["origin_node"] != "node-1" || e.Details["envelope"] != "env" {
+		t.Errorf("no details: %v", e.Details)
+	}
+	if e := entry(who, vmID, ActionAttach, audit.Requested, audit.Success, nil); e.Details != nil {
+		t.Errorf("no details, not forwarded: %v", e.Details)
 	}
 }

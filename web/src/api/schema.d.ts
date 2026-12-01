@@ -755,6 +755,25 @@ export interface paths {
          *     quorum, or the session is degraded) closes with code 4002 and a
          *     reason the client can show, recorded as `request.no_quorum`.
          *
+         *     In a cluster the console of a VM on another node is forwarded to
+         *     the VM's owner: the `101` carries `Skep-Node`, and a refusal of
+         *     the owner (`409`, `403`, its own `503 no_quorum`) or one of the
+         *     four `node_*` codes answers before the upgrade. `node_unreachable`
+         *     with `details.reason` `busy`: the owner already serves 8 consoles
+         *     to this node, or 64 in all. Both nodes check once a minute. The
+         *     close codes:
+         *
+         *     - `4001`: the session ended, expired or was revoked; for a
+         *       forwarded console also when, in the owner's copy, the user is
+         *       gone or disabled, has new credentials, or no longer has
+         *       `vm:console`.
+         *     - `4002`: the node has no quorum or the session is degraded; for a
+         *       forwarded console also when the owner has no quorum or cannot
+         *       read its copy of the users.
+         *     - `4003` (only a forwarded console): the connection between the
+         *       two nodes ended, or one node no longer accepts the other's key.
+         *       Open the console again.
+         *
          *     Attachment and detachment are recorded in the access audit log and
          *     in the agent's operation audit log (`vm.console.attach`,
          *     `vm.console.detach`), linked by the request ID.

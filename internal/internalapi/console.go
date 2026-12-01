@@ -48,6 +48,7 @@ func (h *handler) vmConsole(w http.ResponseWriter, r *http.Request) {
 	sub := submission(r)
 	sess, err := h.console.Attach(r.Context(), id, vm.Running(found.Observed.State), console.Who{
 		Actor: sub.Actor, PeerUID: sub.PeerUID, RequestID: sub.RequestID, SourceIP: sub.SourceIP,
+		OriginNode: sub.OriginNode, Envelope: sub.Envelope,
 	})
 	if err != nil {
 		httpkit.Fail(h.log, w, r, err)

@@ -341,6 +341,7 @@ This node is a one-node cluster again.
   Cluster ID:   4d0c...
   Node key pin: sha256:91ae... (new)
   Listener:     none (no network port)
+skep-api's node-to-node key (API key) was removed; a new one is made when this host gets a listen address again.
 If it has not been removed on a member of its old cluster yet, remove it there, as root:
   skep-cluster remove star
 To join a cluster again: skep-cluster join-request -address ADDR
@@ -363,7 +364,9 @@ wrong or missing cluster ID stops nothing; it then stops and starts
 cluster ID (only the Raft store can), `skep_cluster` is stopped first, the ID
 is read from the store, and a wrong or missing confirmation then starts
 it again. It keeps the node ID and
-makes a **new key**, so the old pin is never valid again. If it is
+makes a **new key**, so the old pin is never valid again. `skep-api`'s
+node-to-node key is removed too (step 8e-2b); a new one, with a new API
+pin, is made when the host gets a listen address again. If it is
 interrupted (a crash, a reboot), `skep_cluster` refuses to start until you
 run `skep-cluster leave --wipe` again; the second run finishes the wipe
 without asking.
@@ -475,11 +478,57 @@ it keeping the old key, and deletes the next key only once the leader has
 confirmed (it asks again every 10 s while the leader cannot be reached;
 `skep-cluster status` shows phase `aborting`). Nothing is deleted on the
 refusal alone, because after a change of leader an earlier attempt's
-entry may still apply. `skep-cluster key rotate --api` (skep-api's
-node-to-node key) arrives with forwarding (step 8e).
+entry may still apply.
 
 If a node's key may have been **stolen**, do not rely on a rotation:
 remove the node, or wipe it (`leave --wipe`) and join it again.
+
+## Replacing skep-api's node-to-node key: key rotate --api
+
+On a member, as root, when a node's **API key** (port 8445, the API pin in
+`skep-cluster status`) may have been stolen, or as routine:
+
+```
+# skep-cluster key rotate --api
+Replacing skep-api's node-to-node key:
+  old pin: sha256:35f2...
+  new pin: sha256:90be...
+For a second or two requests forwarded to or from this node answer "node unreachable", and open consoles through it close.
+Done: this node's API pin is sha256:90be...; the old key is no longer accepted by any member that has applied the change.
+```
+
+It needs **every member up** and `skep_api` running here. While one is
+down it waits (exit 3 after `-wait`, 2 minutes by default), the old key
+stays in use, forwarding goes on, and the health check `node_forwarding`
+says "a new API node key waits to be registered" with the last answer.
+Nothing more is needed: it finishes by itself once the member is back.
+There is **no abort**, and a second `key rotate --api` is refused while
+one waits. `skep-api nodekey status` (root or `skep`) shows the key in use
+and a waiting one. Do not delete the files by hand: with `node.key` gone
+`skep-api` makes another key, and with another key in its place it stops
+forwarding until it is restarted.
+
+When the health check `node_forwarding` says **"the new API node key
+cannot be used, the current one stays in use"**, the host usually lost
+power while the new key was written, and `node.key.next` is no key.
+Forwarding goes on with the current key. Wait a minute after the file was
+written and run `key rotate --api` again: it replaces the unfinished file
+(`replaced_unfinished_next` in the access audit; `skep-api nodekey rotate`
+run by itself also says so on stderr). Earlier it is refused with "try
+again in a minute". A valid waiting key is never replaced. The command
+also refuses a `node.key.next` that is not a regular file,
+cannot be read, is larger than 64 KiB or is dated in the future, and says
+which; that is not Skep's doing, so find out where it came from first.
+
+With a `skep-api` from before step 8e-2b next to a newer `skep-cluster`,
+`key rotate --api` ends with `unexpected argument "nodekey"` and nothing
+is changed; `leave --wipe` stops there too, with the service stopped.
+`skep-setup upgrade` installs both together; then run the command again.
+
+The old key is refused at once by every member that applied the change,
+so this does answer a stolen API key. A member that was down during the
+change must be wiped (`leave --wipe`) before it returns. A host that is
+still compromised has the new key too: clean it first.
 
 ## Reading the cluster audit
 
@@ -550,7 +599,7 @@ a member whether the node is still listed; if it is not, run
 if it was joining) and join it again. The warning never shuts anything by
 itself.
 
-## Forwarding between nodes (steps 8e-1 and 8e-2a)
+## Forwarding between nodes (steps 8e-1 to 8e-2b)
 
 On a clustered node `skep-api` opens a second port, **8445**, on the
 cluster's listen address (the address `skep-cluster listen` or
@@ -564,9 +613,24 @@ what it waits for).
 
 From any node's API or `skepctl`, everything you do with one VM or jail by
 its ID reaches the node that owns it: reading it, changing and deleting
-it, its power actions, snapshots, clones and a jail's console log. The
-answer carries `Skep-Node`, the ID of the node that served it. Only a VM's
-serial console is still opened on the VM's own node.
+it, its power actions, snapshots, clones, a jail's console log and, since step
+8e-2b, a VM's serial console. The answer carries `Skep-Node`, the ID of
+the node that served it.
+
+**A serial console through another node** is opened like a local one and
+needs `vm:console` on both nodes. It ends within a minute when your
+password, role or account changes, when either node has no quorum, or when
+either node no longer accepts the other's key. The close codes:
+
+| Code | Means | What to do |
+|---|---|---|
+| 4001 | your session ended, or your account was changed, disabled or lost `vm:console` | log in again |
+| 4002 | one of the two nodes has no quorum, or your session is degraded | wait for quorum; log in again |
+| 4003 | the connection between the two nodes ended: one `skep-api` or the network between the nodes stopped, or a node's API key was replaced | open the console again |
+
+A node serves at most 8 consoles to one other node and 64 in all; more are
+refused (`503 node_unreachable`, `details.reason` `busy`). Both nodes'
+access audits and the VM's node's agent audit record the console.
 
 To ask another node about itself, add `?node=NAME` or `?node=NODE_ID` to
 the request: its system document, tasks, VM and jail lists, pools,
@@ -604,7 +668,7 @@ When a forward cannot be made the API answers:
 | `503 node_unreachable` | the owner is down, its `skep-api` is not running or has just restarted, it has not registered its API key yet, it is joining or being removed; `details.outcome` says whether anything may have run (`not_written`, or `unknown` when the request was sent and no answer came) | check `skep-cluster status` and the owner's health; after `unknown`, look at the owner's tasks before trying again |
 | `503 node_behind` | the owner has not yet caught up with the latest change of your account (a password or role change) | try again in a few seconds |
 | `503 node_clock_skew` | the two nodes' clocks are more than 15 s apart | fix NTP on the nodes (`skep-cluster status` shows the offsets) |
-| `503 node_version_mismatch` | the other node's build does not serve this request (a step 8e-1 build forwards only reads, power actions and the task routes) | finish the upgrade of every node |
+| `503 node_version_mismatch` | the other node's build does not serve this request (a step 8e-1 build forwards only reads, power actions and the task routes; a step 8e-2a build no console) | finish the upgrade of every node |
 
 A write can take up to 50 s before the answer (`skepctl` waits 30 s);
 after `unknown`, or if you gave up, look at the other node's tasks before
@@ -612,9 +676,6 @@ you repeat it. A client that sends an `Idempotency-Key` can repeat safely.
 
 ## What you cannot do yet
 
-- Open the serial console of a VM on another node through this node, or
-  replace a node's API key (`key rotate --api`; `leave --wipe` keeps it):
-  step 8e-2b.
 - Work with jails in `skepctl` (the API can).
 - Release a name reservation of a live member by hand, rename a guest, or
   remove a member that owns guests through the API (`--forget-guests` is

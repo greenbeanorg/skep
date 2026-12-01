@@ -47,6 +47,7 @@ func (discoverer) Discover(context.Context) (models.Hardware, error) {
 }
 
 type stack struct {
+	agent   *agentclient.Client
 	agentDB *sql.DB
 	apiDB   *sql.DB
 	engine  *tasks.Engine
@@ -198,6 +199,7 @@ func newStack(t *testing.T) *stack {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
+	s.agent = client
 	s.handler = api.NewHandler(api.Options{Backend: client, Auth: authn, Users: users, Audit: access, AuditLog: access, Logger: quiet(),
 		ConsoleSessionCheck: 200 * time.Millisecond, Quorum: func() bool { return !s.noQuorum.Load() }})
 

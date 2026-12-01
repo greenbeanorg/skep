@@ -275,7 +275,7 @@ func printWipeHint(e env, name string) {
 // stops nothing), stops the service, and, as the service account, makes
 // this host a one-node cluster with
 // a new cluster ID and a new node key, the same node ID, no listen address
-// and no open port. A marker written first and removed last makes it safe
+// and no open port; skep-api's node-to-node key is removed. A marker written first and removed last makes it safe
 // to run again after a crash at any point; the second run does not ask.
 func runLeave(ctx context.Context, args []string, e env) error {
 	flags := flag.NewFlagSet("skep-cluster leave", flag.ContinueOnError)
@@ -388,6 +388,11 @@ func runLeave(ctx context.Context, args []string, e env) error {
 			return fail(err)
 		}
 	}
+	// skep-api's node-to-node key goes too (step 8e-2b, D22), deleted by
+	// skep-api's own program as the API account. Repeated on every run.
+	if _, err := e.apiNodeKey(ctx, "remove"); err != nil {
+		return fail(fmt.Errorf("removing skep-api's node-to-node key: %s", termSafe(err.Error())))
+	}
 	done, err := stage("wipe-finish")
 	if err != nil {
 		return fail(err)
@@ -396,6 +401,7 @@ func runLeave(ctx context.Context, args []string, e env) error {
 	rootErr := checkNoRootFiles(e, *dataDir)
 	fmt.Fprintf(e.stdout, "This node is a one-node cluster again.\n")
 	fmt.Fprintf(e.stdout, "  Cluster ID:   %s\n  Node key pin: %s (new)\n  Listener:     none (no network port)\n", termSafe(done.ClusterID), termSafe(done.Pin))
+	fmt.Fprintf(e.stdout, "skep-api's node-to-node key (API key) was removed; a new one is made when this host gets a listen address again.\n")
 	fmt.Fprintf(e.stdout, "If it has not been removed on a member of its old cluster yet, remove it there, as root:\n  skep-cluster remove %s\n", cfg.NodeName)
 	fmt.Fprintf(e.stdout, "To join a cluster again: skep-cluster join-request -address ADDR\n")
 	// D21 of step 8c-1: the new cluster has no users, and skep-api's copy

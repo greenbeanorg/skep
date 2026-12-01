@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/greenbeanorg/skep/internal/agentproto"
 	"github.com/greenbeanorg/skep/internal/auth"
 	"github.com/greenbeanorg/skep/pkg/models"
 )
@@ -239,5 +240,62 @@ func TestConsoleClosesWithoutQuorum(t *testing.T) {
 	waitClose(c, "degraded")
 	if n := noQuorum("degraded_session"); n != 1 {
 		t.Errorf("%d request.no_quorum entries (degraded_session), want 1", n)
+	}
+}
+
+// TestForwardedConsoleAgentAudit (step 8e-2b, D13): the agent's entries of
+// a forwarded console, accepted and refused, and of its detach carry the
+// origin node and the envelope; a local console's entries carry neither.
+func TestForwardedConsoleAgentAudit(t *testing.T) {
+	s := newStack(t)
+	create := []byte(`{"name":"f1","cpu_count":1,"memory":"256M","disks":[{"size":"1G","pool":"devpool","thin":true}]}`)
+	rec := s.call(http.MethodPost, "/api/v1/vms", auth.RoleOperator, create, "")
+	var created models.VMCreated
+	json.Unmarshal(rec.Body.Bytes(), &created)
+	s.waitStatus(t, created.Task.ID, models.TaskSucceeded)
+	id := created.VM.ID
+	const origin = "a1a1a1a1-0000-4000-8000-00000000000a"
+	dial := func(rid, origin, envelope string) (*websocket.Conn, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return s.agent.DialConsole(agentproto.WithCaller(ctx, agentproto.Caller{ActorID: s.userIDs[auth.RoleOperator], ActorName: "e2e",
+			RequestID: rid, SourceIP: "192.0.2.7", OriginNode: origin, Envelope: envelope}), id)
+	}
+	if _, err := dial("req-f-refused", origin, "v1.e30.AAAA"); err == nil {
+		t.Fatal("the console of a stopped VM")
+	}
+	rec = s.call(http.MethodPost, "/api/v1/vms/"+id+"/actions", auth.RoleOperator, []byte(`{"action":"start"}`), "")
+	var task models.Task
+	json.Unmarshal(rec.Body.Bytes(), &task)
+	s.waitStatus(t, task.ID, models.TaskSucceeded)
+	for rid, o := range map[string]string{"req-f-ok": origin, "req-f-local": ""} {
+		env := ""
+		if o != "" {
+			env = "v1.e30.AAAA"
+		}
+		c, err := dial(rid, o, env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		readUntil(t, c, "simulated serial console")
+		_ = c.Close(websocket.StatusNormalClosure, "")
+	}
+	const forwarded = ` AND json_extract(details, '$.origin_node') = '` + origin + `' AND json_extract(details, '$.envelope') = 'v1.e30.AAAA'`
+	for _, q := range []struct {
+		where string
+		n     int
+	}{
+		{`request_id = 'req-f-refused' AND action = 'vm.console.attach' AND outcome = 'denied'` + forwarded, 1},
+		{`request_id = 'req-f-ok' AND action = 'vm.console.attach' AND outcome = 'success'` + forwarded, 1},
+		{`request_id = 'req-f-ok' AND action = 'vm.console.detach'` + forwarded, 1},
+		{`request_id = 'req-f-local' AND action LIKE 'vm.console.%' AND details NOT LIKE '%origin_node%' AND details NOT LIKE '%envelope%'`, 2},
+	} {
+		n := 0
+		for deadline := time.Now().Add(5 * time.Second); n != q.n && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			n = s.count(t, s.agentDB, `SELECT COUNT(*) FROM audit_log WHERE `+q.where)
+		}
+		if n != q.n {
+			t.Errorf("%s: %d entries, want %d", q.where, n, q.n)
+		}
 	}
 }

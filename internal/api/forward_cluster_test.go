@@ -29,6 +29,8 @@ type fakeMembership struct {
 	owners map[string]peerapi.GuestOwnerAnswer
 	// cl, when set, answers the owner of a guest that owners lacks.
 	cl *guestinvtest.Cluster
+	// view, when set, changes the peers one node sees.
+	view map[string]func([]peerapi.Peer)
 }
 
 // fakeCluster is one node's socket.
@@ -43,6 +45,9 @@ func (c *fakeCluster) Peers(ctx context.Context, after uint64, wait time.Duratio
 	defer c.m.mu.Unlock()
 	a := peerapi.PeersAnswer{ClusterID: "c0c0c0c0-0000-4000-8000-000000000000", NodeID: c.self, ListenAddress: c.ip, Current: true, LeaderKnown: true,
 		MembershipIndex: after + 1, Peers: append([]peerapi.Peer(nil), c.m.nodes...)}
+	if f := c.m.view[c.self]; f != nil {
+		f(a.Peers)
+	}
 	if s, ok := a.Self(); ok {
 		a.NodeName = s.Name
 	}
@@ -89,9 +94,40 @@ func freePort(t *testing.T) int {
 type nodeStack struct {
 	id     string
 	h      http.Handler
+	node   *forward.Node
+	users  *nodeUsers
+	stop   context.CancelFunc
+	keyDir string
 	agent  *recAgent
 	sock   *guestinvtest.Socket
 	quorum atomic.Bool
+}
+
+// consoleTick is the consoles' periodic check in these tests.
+const consoleTick = 100 * time.Millisecond
+
+// nodeUsers is one node's copy of the users: the shared one, or what the
+// test puts in its place.
+type nodeUsers struct {
+	forward.UserLookup
+	mu  sync.Mutex
+	get func(u auth.User, err error) (auth.User, error)
+}
+
+func (n *nodeUsers) set(get func(auth.User, error) (auth.User, error)) {
+	n.mu.Lock()
+	n.get = get
+	n.mu.Unlock()
+}
+
+func (n *nodeUsers) UserByID(ctx context.Context, id string) (auth.User, error) {
+	u, err := n.UserLookup.UserByID(ctx, id)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.get != nil {
+		return n.get(u, err)
+	}
+	return u, err
 }
 
 // threeNodes is an in-process three-node cluster: three skep-api stacks
@@ -118,19 +154,23 @@ func newThreeNodes(t *testing.T, e *env) *threeNodes {
 		r.m.nodes = append(r.m.nodes, peerapi.Peer{NodeID: ids[i], Name: n, Address: ips[i] + ":8444", State: "member", RaftServer: true})
 	}
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	// Made before the nodes' cleanup is registered, so removed after it.
+	keyBase := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	t.Cleanup(func() { cancel(); wg.Wait() })
 	var nodes []*forward.Node
-	for i := range names {
-		node := forward.NewNode(forward.NodeOptions{KeyDir: t.TempDir() + "/nodekey", Cluster: &fakeCluster{m: r.m, self: ids[i], ip: ips[i]},
-			Users: e.stack.Store, Port: port, Logger: quiet})
-		st := &nodeStack{id: ids[i], agent: newRecAgent(ids[i]), sock: r.cl.Node(ids[i])}
+	for i, n := range names {
+		users := &nodeUsers{UserLookup: e.stack.Store}
+		keyDir := keyBase + "/" + n + "/nodekey"
+		node := forward.NewNode(forward.NodeOptions{KeyDir: keyDir, Cluster: &fakeCluster{m: r.m, self: ids[i], ip: ips[i]},
+			Users: users, Port: port, Logger: quiet})
+		st := &nodeStack{id: ids[i], node: node, users: users, keyDir: keyDir, agent: newRecAgent(ids[i]), sock: r.cl.Node(ids[i])}
 		st.quorum.Store(true)
 		opts := Options{Backend: st.agent, Auth: e.authn, Users: e.users, Audit: e.access, AuditLog: e.access, Logger: quiet,
-			Forward: node, Quorum: st.quorum.Load, Guests: guestinv.Service{Inventory: guestinv.New(st.sock, quiet)}}
+			Forward: node, Quorum: st.quorum.Load, ConsoleSessionCheck: consoleTick, Guests: guestinv.Service{Inventory: guestinv.New(st.sock, quiet)}}
 		st.h = NewHandler(opts)
-		opts.Forward = nil
+		opts.Forward, opts.Streams = nil, node
 		node.SetHandler(NewNodeHandler(opts, node.Receiver()))
 		nodes = append(nodes, node)
 		switch i {
@@ -142,7 +182,9 @@ func newThreeNodes(t *testing.T, e *env) *threeNodes {
 			r.star = st
 		}
 		wg.Add(1)
-		go func() { defer wg.Done(); node.Run(ctx) }()
+		nctx, ncancel := context.WithCancel(ctx)
+		st.stop = ncancel
+		go func() { defer wg.Done(); node.Run(nctx) }()
 	}
 	deadline := time.Now().Add(20 * time.Second)
 	for {

@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/coder/websocket"
+
 	"github.com/greenbeanorg/skep/internal/agentproto"
 	"github.com/greenbeanorg/skep/internal/auth"
 	"github.com/greenbeanorg/skep/internal/cluster/peerapi"
@@ -72,6 +74,14 @@ func (f *fakeForwarding) Forward(_ context.Context, p peerapi.Peer, req forward.
 	f.sent, f.to = append(f.sent, req), append(f.to, p)
 	return f.res
 }
+
+func (f *fakeForwarding) OpenStream(ctx context.Context, p peerapi.Peer, req forward.Request) (*websocket.Conn, forward.Result) {
+	return nil, f.Forward(ctx, p, req)
+}
+
+func (f *fakeForwarding) Streams() *forward.Streams { return forward.NewStreams() }
+
+func (f *fakeForwarding) PeerHasKey(string, string) bool { return true }
 
 func (f *fakeForwarding) count() int {
 	f.mu.Lock()
@@ -134,7 +144,7 @@ var (
 	d1Guest = []string{
 		"GET /vms/{id}", "POST /vms/{id}/actions", "PUT /vms/{id}", "DELETE /vms/{id}", "GET /vms/{id}/snapshots",
 		"POST /vms/{id}/snapshots", "GET /vms/{id}/snapshots/{sid}", "DELETE /vms/{id}/snapshots/{sid}",
-		"POST /vms/{id}/snapshots/{sid}/rollback", "POST /vms/{id}/clone",
+		"POST /vms/{id}/snapshots/{sid}/rollback", "POST /vms/{id}/clone", "GET /vms/{id}/console/serial",
 		"GET /containers/{id}", "POST /containers/{id}/actions", "PUT /containers/{id}", "DELETE /containers/{id}",
 		"GET /containers/{id}/console-log", "GET /containers/{id}/snapshots", "POST /containers/{id}/snapshots",
 		"GET /containers/{id}/snapshots/{sid}", "DELETE /containers/{id}/snapshots/{sid}",
@@ -160,7 +170,7 @@ func TestRouteScopes(t *testing.T) {
 			want[k] = sc
 		}
 	}
-	if len(want) != 39 { // 8 + 9 + 15 new, the six of step 8e-1, the hardware route
+	if len(want) != 40 { // 8 + 9 + 15 new, the six of step 8e-1, the hardware route, the console
 		t.Fatalf("%d routes listed", len(want))
 	}
 	nodeHandler, recv, _, _ := nodeRig(t, shared(t), true)
@@ -431,8 +441,7 @@ func TestNodeHandler(t *testing.T) {
 	}
 	// Nothing outside the forwardable routes, whatever the credentials.
 	for _, p := range []struct{ m, p string }{{"GET", "/api/v1/health"}, {"POST", "/api/v1/auth/login"}, {"GET", "/api/v1/users"},
-		{"GET", "/api/v1/cluster"}, {"GET", "/api/v1/audit"}, {"GET", "/"}, {"PATCH", "/api/v1/containers/" + fwGuest}, {"GET", "/api/v1/roles"},
-		{"GET", "/api/v1/vms/" + fwGuest + "/console/serial"}} {
+		{"GET", "/api/v1/cluster"}, {"GET", "/api/v1/audit"}, {"GET", "/"}, {"PATCH", "/api/v1/containers/" + fwGuest}, {"GET", "/api/v1/roles"}} {
 		rec := e.serve(h, request{method: p.m, path: p.p, role: auth.RoleAdmin})
 		if rec.Code != 404 || rec.Header().Get(forward.RefusalHeader) != forward.CodeNoRoute {
 			t.Errorf("%s %s: %d %v", p.m, p.p, rec.Code, rec.Header())
@@ -468,13 +477,14 @@ func TestNodeHandler(t *testing.T) {
 	// F3: with the envelope's user ID. V1: with the origin's request ID
 	// (the X-Request-ID header the origin sends), as the handler's entries
 	// (the envelope's request ID, req-origin above).
+	refused := e.auditCount(t, "action = ? AND request_id = ?", ActionForwardRefused, "req-refused")
 	recv.ref = &forward.Refusal{Code: forward.CodeBehind, Message: "behind", Verified: true, Origin: fwStar, UserID: e.ids[auth.RoleOperator]}
 	if rec := e.serve(h, request{method: "POST", path: "/api/v1/containers/" + fwGuest + "/actions", body: `{}`,
 		headers: map[string]string{"X-Request-ID": "req-refused"}}); rec.Code != 503 || rec.Header().Get(forward.RefusalHeader) != forward.CodeBehind {
 		t.Fatalf("behind: %d", rec.Code)
 	}
 	if e.auditCount(t, "action = ? AND request_id = ? AND details LIKE ? AND details LIKE ? AND details LIKE ?", ActionForwardRefused, "req-refused",
-		"%\"code\":\"behind\"%", "%"+fwStar+"%", "%\"user_id\":\""+e.ids[auth.RoleOperator]+"\"%") != n+1 {
+		"%\"code\":\"behind\"%", "%"+fwStar+"%", "%\"user_id\":\""+e.ids[auth.RoleOperator]+"\"%") != refused+1 {
 		t.Fatal("forward.refused not audited with the origin node, the user and the request ID")
 	}
 	if e.auditCount(t, "request_id = ? AND details LIKE ?", "req-origin", "%\"origin_node\":\""+fwStar+"\"%") == 0 {
@@ -523,7 +533,7 @@ func TestNodeHandlerWithoutQuorum(t *testing.T) {
 			}
 		}
 	}
-	if needs != 16 {
+	if needs != 17 {
 		t.Errorf("%d forwardable routes need quorum", needs)
 	}
 	for _, c := range []struct {
@@ -593,7 +603,7 @@ func TestOriginGateOnForwardableRoutes(t *testing.T) {
 			gated = append(gated, rt)
 		}
 	}
-	if len(gated) != 16 {
+	if len(gated) != 17 {
 		t.Fatalf("%d routes", len(gated))
 	}
 	// With quorum and a normal session each is forwarded.

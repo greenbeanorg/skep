@@ -18,7 +18,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -90,8 +89,8 @@ var errRoot = errors.New("refusing to run as root: skep-api is the network-facin
 	"must run as the unprivileged skep account (use the skep_api rc.d service)")
 
 // run is the whole program; main only maps its error to an exit code.
-// Without a command it runs the server; "admin", "tls", "audit", and "db"
-// are local commands for the host's administrator.
+// Without a command it runs the server; "admin", "tls", "audit", "db",
+// and "nodekey" are local commands for the host's administrator.
 func run(ctx context.Context, args []string, e env) error {
 	if len(args) > 0 {
 		switch args[0] {
@@ -103,6 +102,8 @@ func run(ctx context.Context, args []string, e env) error {
 			return runAudit(ctx, args[1:], e)
 		case "db":
 			return runDB(ctx, args[1:], e)
+		case "nodekey":
+			return runNodeKey(ctx, args[1:], e)
 		}
 	}
 	return runServer(ctx, args, e)
@@ -291,8 +292,12 @@ func runServer(ctx context.Context, args []string, e env) error {
 	// directory, the peers skep-cluster reports, the key's registration
 	// and the node listener on port 8445 (only with a listen address).
 	node := forward.NewNode(forward.NodeOptions{
-		KeyDir: filepath.Join(cfg.StateDir(), "nodekey"), Cluster: peerapi.NewClient(cfg.ClusterSocket),
+		KeyDir: nodeKeyDir(cfg), Cluster: peerapi.NewClient(cfg.ClusterSocket),
 		Users: userStore, Logger: log,
+		Switched: func(ctx context.Context, oldPin, newPin string) {
+			writeAudit(ctx, access, log, audit.AccessEntry{ActorName: audit.System, Action: actionNodeKeySwitched, ResourceType: nodeKeyResource,
+				Outcome: audit.Success, Details: map[string]any{"old_pin": oldPin, "new_pin": newPin}})
+		},
 	})
 
 	checks := map[string]models.HealthProbe{usercopy.CheckName: ucopy.Health, forward.CheckName: node.Health}
@@ -323,7 +328,7 @@ func runServer(ctx context.Context, args []string, e env) error {
 	// never forwards. It keeps TLS, which a forwarded GET /system reports
 	// as a local one does.
 	nodeOpts := apiOpts
-	nodeOpts.Forward, nodeOpts.UI = nil, nil
+	nodeOpts.Forward, nodeOpts.UI, nodeOpts.Streams = nil, nil, node
 	node.SetHandler(api.NewNodeHandler(nodeOpts, node.Receiver()))
 	nodeCtx, stopNode := context.WithCancel(ctx)
 	nodeDone := make(chan struct{})
