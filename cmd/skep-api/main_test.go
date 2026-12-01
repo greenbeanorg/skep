@@ -25,6 +25,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/agentclient"
 	"github.com/greenbeanorg/skep/internal/agentproto"
 	"github.com/greenbeanorg/skep/internal/internalapi"
+	"github.com/greenbeanorg/skep/internal/maintenance"
 	"github.com/greenbeanorg/skep/internal/tasks"
 	"github.com/greenbeanorg/skep/pkg/models"
 	"github.com/greenbeanorg/skep/pkg/version"
@@ -156,12 +157,20 @@ func startAgent(t *testing.T, socket string, agent *fakeAgent) (stop func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := internalapi.NewServer(internalapi.NewHandler(agent, internalapi.Options{Logger: quiet}), 5*time.Second, quiet)
+	srv := internalapi.NewServer(internalapi.NewHandler(agent, internalapi.Options{Engine: noMaintenance{}, Logger: quiet}), 5*time.Second, quiet)
 	go srv.Serve(ln)
 	return func() {
 		srv.Close()
 		ln.Close()
 	}
+}
+
+// noMaintenance is the engine of an agent that is not in maintenance; the
+// applier only reads it.
+type noMaintenance struct{ internalapi.EngineBackend }
+
+func (noMaintenance) CurrentMaintenance(context.Context) tasks.Maintenance {
+	return tasks.Maintenance{}
 }
 
 // startAPI runs skep-api on an ephemeral loopback port and returns its
@@ -368,7 +377,15 @@ func TestRunServesAPIThroughTheSocket(t *testing.T) {
 
 	agent := &fakeAgent{}
 	stopAgent := startAgent(t, socket, agent)
-	get(t, c, base+"/api/v1/health", http.StatusOK, &health)
+	// The maintenance applier (step 8f-2) reads the agent again within 5 s
+	// of its last error.
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		health = models.Health{}
+		get(t, c, base+"/api/v1/health", http.StatusOK, &health)
+		if health.Checks[maintenance.CheckName].Status == models.HealthOK || time.Now().After(deadline) {
+			break
+		}
+	}
 	if health.Status != models.HealthOK || health.Checks["agent"].Status != models.HealthOK ||
 		health.Checks["database"].Status != models.HealthOK ||
 		health.Checks[models.CheckAccessAuditArchive].Status != models.HealthOK {
