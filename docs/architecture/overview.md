@@ -242,8 +242,10 @@ test checks this table against the code.
 sets a drain for 60 seconds from now, or renews the drain of the same
 reason; it answers the reason, the expiry and the number of unfinished
 tasks. Another reason while a drain is active is `409 drain_active` and
-changes nothing. `DELETE /internal/v1/drain` (root only) clears it, and
-answers the same 200 without one. `GET /internal/v1/drain` is open to root
+changes nothing. `DELETE /internal/v1/drain?reason=upgrade|join` (root
+only; step 8f-1) clears the drain of that reason and no other: `409
+drain_active` while another reason's is active, 400 for any other query,
+and the same 200 without a drain. `GET /internal/v1/drain` is open to root
 and skep-api.
 
 While a drain is active the task engine refuses every new task with
@@ -256,9 +258,9 @@ it (not each renewal), clearing it, and the first time the engine notices
 it expired each write one agent audit entry (`node.drain.set`,
 `node.drain.cleared`, `node.drain.expired`) with the actor and the peer
 UID. While it is active the health document has a non-critical `drain`
-check with the reason and the expiry. Nothing in step 8d-1 sets a drain
-by itself: `skep-setup upgrade` and `skep-cluster join` use it in later
-steps; the reason `maintenance` comes with step 8f.
+check with the reason and the expiry. `skep-cluster join` sets it since
+step 8d-2 and `skep-setup upgrade` since step 8f-1; the reason
+`maintenance` comes with step 8f-2.
 
 `GET /internal/v1/tasks/by-key/{key}` returns the task created with an
 idempotency key (404 without one). skep-api's guest reconciliation reads

@@ -708,6 +708,23 @@ D1–D29). **Status: Accepted 2026-11-26 with PR #116.**
   store and audit with the rest of `/var/db/skep`, `cluster.json`, and the
   `skep-cluster` account.
 
+## Amendment (2026-12-01, Proposed): the upgrade drains the agent (ADR 0013 step 8f-1)
+
+Accepted with ADR 0013 amendment 11, which has the decisions; it changes
+Decision 5 and the order in the 2026-11-25 amendment.
+
+- `skep-setup upgrade` **drains the running agent** (no new task; reads and
+  running tasks go on) instead of stopping `skep_api`, waits for the
+  unfinished tasks, and makes the backups with `skep_api` running.
+  `skep_api` is stopped and started at the end. With an agent that has no
+  drain operation (0.1) it stops `skep_api` first, as before.
+- **Three backups** in one directory: `agent.db`, `api.db` and
+  `cluster-store.json` (`skep-cluster db backup`). In the first upgrade
+  onto this step the third is taken right after `skep_cluster` restarts.
+- A refusal before the agent's stop clears the drain and leaves the old
+  agent and the old API running together: no `503 agent_version_mismatch`
+  window. A killed `skep-setup` leaves a drain that expires within 60 s.
+
 ## What Andy must provide
 
 1. **Two fresh FreeBSD 15.1-RELEASE amd64 VMs on Proxmox**, from the

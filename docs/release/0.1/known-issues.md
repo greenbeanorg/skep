@@ -94,7 +94,11 @@ procedure, and results recorded as it describes are welcome.
   and imports a single host's users; in a cluster of several upgraded
   hosts the import is by hand
   ([upgrading](../../installation/upgrading.md#to-step-8c-1-or-later-main-the-unreleased-cluster-preview-the-users-move-into-the-cluster)).
-  The cluster store is not backed up by `skep-setup upgrade` yet (step 8f).
+  From step 8f-1 `skep-setup upgrade` backs up the cluster store too
+  (`skep-cluster db backup`; the copy holds every password hash) and drains
+  the agent instead of stopping `skep_api`; a backup adds a `backup.taken`
+  record to the cluster audit, which an older build's `audit verify`
+  accepts. Restoring the copy is step 8g, not built yet.
   A cluster holds at most **2000 users**, and an import at most what fits
   in one 192 KiB entry.
   Step 8d-1 adds the cluster's **guest inventory**: VM and jail names are
@@ -146,7 +150,8 @@ procedure, and results recorded as it describes are welcome.
   which refuses ([packaging](../../installation/packaging.md)).
 - After a late refusal during `upgrade`, the new API can answer
   `503 agent_version_mismatch` next to the old agent until both are restarted
-  (accepted for 0.1; an agent drain mode is in the backlog).
+  (accepted for 0.1; from step 8f-1 on the upgrade drains the agent
+  instead).
 - **`skep-setup upgrade` with the agent not running.** Upgrade counts
   unfinished tasks from the agent's database. If some are recorded, it
   refuses and says to wait for tasks that cannot finish until the agent

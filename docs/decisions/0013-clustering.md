@@ -63,6 +63,11 @@
   node, `skep-cluster key rotate --api`, and `leave --wipe` removing the
   API node key. It is at the end of this document; the passages it
   changes are marked "Amended (amendment 10)".
+- **Amendment 11 (2026-12-01)** is **Proposed** (step 8f-1: accepted by
+  approving the merge of its PR). It records the upgrade's drain, the
+  backup of the cluster store and the drain clear by reason, splits step
+  8f into 8f-1 and 8f-2, and holds Andy's rules for maintenance mode
+  (8f-2). The passages it changes are marked "Amended (amendment 11)".
 - Date: 2026-11-23 (evaluation draft), 2026-11-24 (rewritten as the design)
 - Depends on: [ADR 0004](0004-privilege-boundary.md) (privilege boundary),
   [ADR 0005](0005-agent-task-engine.md) (task engine),
@@ -183,7 +188,9 @@ Reason: `skep-api` is stopped during upgrades (`skep-setup upgrade` stops
 it first), and an API stop must not take the node out of the cluster; and
 the node's cluster key must stay out of the process that parses browser
 traffic. Keeping it away from the agent keeps the agent's single caller
-(`skep-api`) and ADR 0004's boundary unchanged.
+(`skep-api`) and ADR 0004's boundary unchanged. **Amended (amendment
+11):** an upgrade drains the agent and restarts `skep_api` last; it still
+stops it for a moment, so the reason stands.
 
 ### A4. Two-node clusters: "no changes while one node is down"
 
@@ -1031,10 +1038,16 @@ refused with `node_version_mismatch` and nothing reaches N.
     allowed for **peer UID 0 only**; `skep` cannot call it.
   - **with the service stopped** (disaster recovery): the command opens
     the store itself, read-only, as the `skep-cluster` account.
+  - **Amended (amendment 11):** the running service answers the state
+    machine's own snapshot, not the library's `Raft.Snapshot`, which would
+    write to `snapshots/` and compact the log. With the service stopped the
+    command works only on a node alone in its cluster. In the first upgrade
+    onto step 8f the copy is taken right after `skep_cluster` restarts.
 - **The copy holds every user's password hash**, like `api.db`'s backup.
   It is written as the other two are today: by a root process, into
   `/var/db/skep/backup/<label>/` (`0700`), file `0600`, with its
-  `.sha256` (`internal/dbbackup`).
+  `.sha256` (`internal/dbbackup`). **Amended (amendment 11):** one JSON
+  file, `cluster-store.json`; what it holds is in amendment 11, section 3.
 - **The node key is not in the backup.** A backup holds pins, never a
   private key.
 - **No root-owned files in the store's directory.** The root-run
@@ -1143,6 +1156,7 @@ stops are refused too; maintenance survives an agent restart and an API
 stop; the upgrade path on a lab VM with a running task.
 
 **Amended (amendment 6):** built in step 8d-1 as the agent's operation table and the upgrade/join drain (amendment 6, section 9); maintenance mode is step 8f.
+**Amended (amendment 11):** `skep-setup upgrade` drains since step 8f-1; the clear names the reason it clears; maintenance mode is step 8f-2. The refusal's details carry the reason and the expiry, not who set the drain (that is in the audit entry `node.drain.set`).
 
 ### B8. How a request reaches another node, and who the caller is (proposed; answered in Part C)
 
@@ -1452,7 +1466,7 @@ green, and the lab test listed, on smith (UFS), langrishe (ZFS) and star
 | 8c | Replicated identity: users and roles in the store, the API's read copy, credential epochs, degraded login without quorum or without `skep-cluster` (B9); `skep-api admin` through the cluster; the 0.1 migration of users and roles by `skep-setup upgrade` (B3). **Amended (amendment 4):** users only (roles are not replicated), built in two steps: **8c-1** users in the log, the read copy, credential epochs, degraded login, `skep-api admin` through the cluster and the import of a 0.1 host's users as a command (`skep-api admin import-users`); **8c-2** `skep-setup` and `skep_cluster`, and admit, withdraw and remove in the public API | Login on any node; password change revokes sessions on all; a cut-off node's login rules |
 | 8d | Guest inventory and owner (A7): the owner's API publishes its guests; cluster-wide names; the agent's root-only, expiring drain operation with the reason `join` (B7, moved here from 8f because the join needs it); join with guests, the atomic name check and user replacement (B3); the agent's read of a task by idempotency key; automatic reconciliation by the owner (B8); a new guest entry owned by a `removing` member refused (amendment 1) | langrishe joins with guests; names unique; guests keep running; a failed create leaves no entry |
 | 8e | Forwarding (B8): the node-to-node listener on port 8445 with the pinned node-to-node keys, signed envelope verified in the receiving API and recorded in the agent's audit, re-authorization, `node_unreachable`, `node_clock_skew`, the versioned forwarding protocol and `node_version_mismatch` (B5); one view in the interface. **Amended (amendment 8):** built as 8e-1 (the key, its pin, the listener, the envelope, reads and power actions of one guest and the two task routes) and 8e-2 (the other guest routes, `?node=` everywhere, creates on another node, `key rotate --api`); no interface change in 8e-1. **Amended (amendment 9):** 8e-2 is built as 8e-2a (everything that is one request and one answer) and 8e-2b (the serial console stream, `key rotate --api`, `leave --wipe` replacing the API node key). **Amended (amendment 10):** 8e-2b is built | A VM on langrishe managed from smith's interface; replay refused; the user-facing listener requests no client certificate and serves no forwarding path |
-| 8f | Drain (B7): the agent's refusal rule with both scopes, the upgrade drain (the root-only operation exists since 8d, here with the reason `upgrade` and the full refusal scopes), maintenance mode persisted in `agent.db`; `skep-setup upgrade` backs up the cluster store (root, `0600`) and drains | Upgrade a lab VM with a running task; kill setup mid-drain, drain expires; stops accepted in maintenance, refused in an upgrade drain |
+| 8f | Drain (B7): the agent's refusal rule with both scopes, the upgrade drain (the root-only operation exists since 8d, here with the reason `upgrade` and the full refusal scopes), maintenance mode persisted in `agent.db`; `skep-setup upgrade` backs up the cluster store (root, `0600`) and drains. **Amended (amendment 11):** built as 8f-1 (the upgrade drain, the backup, the clear by reason) and 8f-2 (maintenance mode) | Upgrade a lab VM with a running task; kill setup mid-drain, drain expires; stops accepted in maintenance, refused in an upgrade drain |
 | 8g | Recovery (B4), the feature-level operation (B5), backup and restore (B6), and the partition suite with pf | Recovery of one survivor; old-epoch node refused; full restore; the prototype's partition cases with real cuts |
 
 **Partition testing with pf (Part C answer 21, follow-up answers 7 and
@@ -2606,7 +2620,8 @@ message (V8 of the run).
 - **D12** Failures from the init on are incomplete (exit 4); each starts
   `skep_api` again and says who can log in meanwhile. The
   non-interruptible part's limit is the sum of its bounded waits (V6:
-  18 min 50 s with the defaults). `revertHost` and rollback treat an
+  18 min 50 s with the defaults; **amended (amendment 11):** 21 min 50 s,
+  and the upgrade drains the agent instead of stopping `skep_api`). `revertHost` and rollback treat an
   `upgrade` journal like an `apply` one.
 - **D13** The import, from the state `skep-api admin list
   --import-state` prints (waited for up to 30 s): not pending, printed;
@@ -3176,6 +3191,7 @@ The agent's drain clear (`DELETE /internal/v1/drain`) removes a drain of
 any reason; the join clears only a drain it believes is its own, but
 after a lost answer it cannot know. Step 8f, which adds the upgrade
 drain, makes the clear name the reason it clears (backlog).
+**Amended (amendment 11):** done in step 8f-1.
 
 ## Amendment 8 (2026-11-26, Accepted)
 
@@ -3663,3 +3679,137 @@ The web interface's view of forwarding and of 4002 and 4003 (it shows
 them as any other close); `skepctl`'s jail commands and a console in
 `skepctl`; B8's task lookup by ID alone that asks every member; an abort
 or a second pin for the API node key.
+
+## Amendment 11 (2026-12-01, Proposed)
+
+Written with the build of step 8f-1, from the fixed decisions D1 to D25 of
+that run. **Status: Proposed; accepted by approving the merge of the step
+8f-1 PR.** The facts it rests on are in
+[0013-evidence/8f1-facts-20261201.md](0013-evidence/8f1-facts-20261201.md).
+The passages it changes are marked "Amended (amendment 11)". ADR 0012 has
+an amendment of the same date for the upgrade's new order.
+
+No entry type or version, peer operation, or message between the
+`skep-cluster` nodes is added or changed, and no public route, permission
+or HTTP error code. One socket operation is added (`backup`, root only)
+and one local event of the cluster audit (`backup.taken`).
+
+### 1. Andy's decisions of 2026-12-01
+
+| # | Decision |
+|---|---|
+| 1 | Step 8f is built as 8f-1 (the upgrade drain, the cluster-store backup, the drain clear that names its reason) and 8f-2 (maintenance mode) |
+| 2 | The upgrade drains the agent instead of stopping `skep_api` first. Today's API stop stays as the fallback for an agent without the drain operation (0.1) |
+| 3 | The backup: a root-only command, whose running service hands a snapshot of its applied state to root over its socket. The upgrade backs up three things into one directory with one `-keep`; a failed cluster backup stops the upgrade before anything is restarted, as a failed database backup does. The copy holds every password hash and no private key. In the first upgrade onto 8f, where the running service is an older build, the copy is taken right after `skep_cluster` restarts as the new build and before `skep_api` starts. With the service stopped the command works only on a node alone in its cluster. Restore is step 8g |
+| 4 | Maintenance mode is built in 8f-2, not here, with these rules: set and cleared by an administrator through the API and `skepctl` with `cluster:manage`; setting and clearing need quorum; the agent persists it in `agent.db`; it allows `vm.stop`, `vm.force_stop`, `container.stop`, reads and cancellation, and everything else is `503 node_draining` with the reason `maintenance`; a guard like `member.api_key`'s until every member runs a build that has it; no local root override in 0.2; no web page in 8f-2 |
+
+### 2. B7 as built: the upgrade's drain
+
+**The clear names its reason.** `DELETE /internal/v1/drain?reason=upgrade|join`
+(root only): exactly that one query parameter, anything else is `400
+invalid_request`. A drain of that reason is cleared and audited; one of
+another reason is `409 drain_active` with its reason and expiry, and
+stays; without a drain it answers 200 and writes nothing.
+`skep-cluster join` sends `reason=join`.
+
+**Which path.** After every refusal it makes before anything changes,
+`skep-setup upgrade` reads the drain. No drain active: the drain path. A
+drain of any reason active: refused (another upgrade or a join is running
+on this host). Any other outcome, a 404 from an older agent among them:
+the API-stop path, after one line that says why.
+
+**The drain path before the agent's stop.** The drain (`upgrade`, 60 s) is
+set and renewed every 20 s; the unfinished tasks are read from its status
+every second for up to `-wait`; the three backups are made; `skep_api`
+keeps running and answers reads. A task that remains without `--force`, a
+failed backup, a failed renewal, a drain that is gone or another
+command's, Ctrl-C and SIGTERM all end the same way: the drain is cleared
+if it is still the upgrade's (the clear does not depend on the cancelled
+context, 10 s), nothing was restarted, exit 3. A renewal under way is never
+cancelled, so none can set the drain again after the clear. A killed
+`skep-setup` leaves a drain that expires by itself within 60 s.
+
+**From the agent's stop on** the order is today's, with `skep_api`
+restarted at the end instead of started: stop `skep_agent` (the drain ends
+with the process; nothing clears it before, so no task can slip in), start
+and verify it; init and the enable line where needed; restart
+`skep_cluster` and wait for its leader; the postponed backup; stop, start
+and verify `skep_api`; the agent's socket and health; the import. Where
+the API-stop path starts `skep_api` again after a failure, the drain path
+restarts it, because it was never stopped and must run the new build. Exit
+codes are unchanged.
+
+### 3. B6 as built: the backup
+
+**The operation** `GET /cluster/v1/backup`, root only, no query, its own
+limit of 60 s. `409 removed`, `409 joining`, `409 stalled` (with the
+index); a state over 48 MiB is `500 too_large`, never cut (the largest
+state under the limits measured 10.0 MiB, 34.6 MiB at the bound the rules
+allow). It answers one JSON document: `format` 1, `cluster_id`, `node_id`,
+`node_name`, `build`, `applied_index`, `taken_at`, `state_format`, `state`
+(base64 of the state machine's snapshot) and `state_sha256`. It writes
+nothing in `state/`: no Raft snapshot, no compaction. The local event
+`backup.taken` (applied index, SHA-256) is written once the answer is
+built; a failed write is logged and blocks nothing.
+
+**The command** `skep-cluster db backup [-dir DIR] [-keep N] [-offline]`,
+root only. It decodes the answer strictly and checks the format, the IDs,
+the SHA-256, that a new state machine restores the state, and that the
+restored state has the document's cluster ID, index and format; then it
+writes `cluster-store.json` (`0600`, from the checked document, never over
+an existing file) and its `.sha256` under `/var/db/skep/backup`, with the
+marker and the pruning of the other two commands
+(`internal/dbbackup/backupdir`). Exit codes: 0 written; 1 a refusal or a
+failure; 3 the running service cannot hand out a backup now (an older
+build, or a stopped state machine); 4 the socket does not answer and
+`-offline` was not given. Like every root command it ends with the check
+for root-owned files, which lists the data directory; it opens nothing
+there.
+
+**`-offline`** is refused while the socket answers. Otherwise the stage,
+as the `skep-cluster` account, refuses unless `state/` exists, `wipe.json`,
+`join.json`, `rotate.json` and `state/removed.json` are absent, and the
+store's Raft configuration is this node alone (then every stored entry is
+committed). It reads `raft.db` read-only and prints the document; root
+reads at most 64 MiB of it. The library's snapshot store still makes and
+removes its test file in `snapshots/`.
+
+**What the copy holds:** every user with its password hash, the members
+with their pins and API pins, pending admissions, guests and reservations,
+operation IDs and indexes. No private key, no TLS key, no audit.
+
+**The upgrade** takes the copy with the two databases, by the command's
+exit code alone. Exit 3, or an initialised `skep_cluster` that does not
+run: postponed until right after `skep_cluster` restarts as the new build,
+before `skep_api`. A postponed backup that fails does not stop the
+remaining steps; the upgrade ends incomplete (exit 4). A host without a
+cluster has nothing to back up, and nothing is taken later.
+
+**Restore** is step 8g. Nothing reads the file in this step.
+
+### 4. B2 extended
+
+Root on any member can take a copy that holds every password hash. Root
+could already read the store's files there, so this gives it nothing new.
+The `skep` account cannot: the operation and the command are root's alone.
+
+### 5. Mixed builds
+
+The first upgrade onto step 8f-1 postpones the backup: the running
+`skep-cluster` answers 404. `audit verify` of a build without
+`backup.taken` accepts a chain that holds it (it checks no record's kind).
+A `skep-cluster join` of an older build against an agent of this step gets
+`400` for its clear without a reason: its drain then expires within 60 s;
+one package holds both, so that is only a host whose services are not all
+restarted.
+
+### 6. Reservations of refused creates (D19)
+
+A create or clone that the agent refuses with `503 node_draining`,
+`queue_full` or `shutting_down` releases its name reservation. It already
+did before this step (`internal/api/guests.go`); the step adds tests.
+
+### 7. Not built
+
+Maintenance mode (8f-2); restore (8g); a copy of the cluster audit; the
+name of who set a drain in the refusal's details.

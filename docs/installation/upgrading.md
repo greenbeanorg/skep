@@ -2,10 +2,12 @@
 
 A host installed from the package (Milestone 10) is upgraded with
 `pkg upgrade skep` and then [`skep-setup upgrade`](skep-setup.md#upgrades),
-which refuses while agent tasks are pending or running, stops `skep_api`
-so no new task arrives, waits up to `-wait` (60 s) for the tasks to
-finish, backs up both databases (`skep-agent db backup`, `skep-api db
-backup`), restarts the services in order and checks them. That path ran
+which refuses while agent tasks are pending or running, drains the agent
+so no new task is accepted (with an agent of 0.1 it stops `skep_api`
+instead), waits up to `-wait` (60 s) for the tasks to finish, backs up both
+databases and the cluster store (`skep-agent db backup`, `skep-api db
+backup`, `skep-cluster db backup`), restarts the services in order and
+checks them. The API-stop path ran
 on two lab VMs nested under KVM (`smith` and `langrishe`) on 2026-11-22
 ([record](../../tests/integration/setup/results/lab-vm-validation-20261122.md),
 part 7), not on bare metal. A host installed by hand is upgraded as
@@ -45,6 +47,16 @@ is never resumed or re-run, and must be resubmitted. `skep-setup upgrade`
 refuses rather than do that unless given `-force`; by hand, check
 `skepctl tasks list --status pending` and `--status running` (or the
 Tasks page) first, and stop `skep_api` before the agent.
+
+## To step 8f-1 or later: the drain and the cluster-store backup
+
+Nothing to do by hand; one node at a time, as always. In the **first**
+upgrade onto step 8f-1 the running `skep-cluster` is an older build that
+cannot hand out a backup: `skep-setup upgrade` says so and takes the copy
+right after `skep_cluster` has restarted, before `skep_api`. From then on
+all three backups are made before anything is restarted. An upgrade from
+0.1 takes the API-stop path, and a host that had no cluster has no cluster
+store to back up. There is no restore of the cluster store yet (step 8g).
 
 ## To step 8d-1 or later: the guest inventory
 
@@ -101,9 +113,9 @@ build of `skep-cluster`, a missing `skep-cluster` account,
 `skep_cluster_enable` set to anything but `YES`, a non-default
 `skep_cluster_*` directory, or a running `skep_cluster` that is joining,
 rotating its key or removed (the message names the command that ends
-that state). Then, in order: it stops `skep_api` and waits for tasks,
-backs up both databases (**not** the cluster store: that comes with step
-8f), restarts `skep_agent`, runs `skep-cluster init` on a host that has
+that state). Then, in order: it stops `skep_api` and waits for tasks (from
+step 8f-1 it drains an agent that can be drained instead), backs up both
+databases (and, from step 8f-1, the cluster store), restarts `skep_agent`, runs `skep-cluster init` on a host that has
 no cluster yet (a one-node cluster, no network port), adds
 `skep_cluster_enable="YES"` where the line is missing (with a journal of
 command `upgrade`), restarts `skep_cluster` and waits for its leader,
