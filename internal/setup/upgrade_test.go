@@ -52,10 +52,7 @@ type upgradeHost struct {
 }
 
 // exitErr is a runner error of a command that exited with a code.
-type exitErr struct {
-	code int
-	said string
-}
+type exitErr struct{ code int }
 
 func (e exitErr) Error() string { return fmt.Sprintf("exit status %d", e.code) }
 func (e exitErr) ExitCode() int { return e.code }

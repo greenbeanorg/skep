@@ -198,7 +198,7 @@ func TestDrainTasks(t *testing.T) {
 	a.unfinished = 2
 	drainRefused(t, u.Upgrade(context.Background()), h, a, "2 unfinished task(s) after waiting 3s with the agent drained; wait for them, or use --force", "no backup was made", 1)
 
-	u, h, a = newDrainUpgrade(t)
+	u, _, a = newDrainUpgrade(t)
 	a.unfinished, u.Force = 2, true
 	var out strings.Builder
 	u.Out = &out
