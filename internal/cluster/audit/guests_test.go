@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
 )
@@ -28,7 +29,10 @@ func TestMainBuildAuditVerifiesAndGrows(t *testing.T) {
 	if err != nil || rep.Break != nil || rep.Records != 5 {
 		t.Fatalf("main's audit: %+v %v", rep, err)
 	}
-	l, err := Open(dir, nil)
+	// One second after main's last record (seq 5, 2026-11-26T10:00:05.000Z):
+	// a later month would start segment 2.
+	now := func() time.Time { return time.Date(2026, 11, 26, 10, 0, 6, 0, time.UTC) }
+	l, err := Open(dir, now)
 	if err != nil {
 		t.Fatal(err)
 	}

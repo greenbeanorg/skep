@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/greenbeanorg/skep/internal/cluster/audit"
 	cs "github.com/greenbeanorg/skep/internal/cluster/clusterstate"
@@ -145,6 +146,11 @@ func TestMainLogAppliesAsBefore(t *testing.T) {
 	}
 }
 
+// goldenNow is the clock of a log that appends to main's segment: a time
+// after its last record (seq 18, 2026-11-26T19:20:27.492Z) in the same
+// month. A later month would start segment 2.
+func goldenNow() time.Time { return time.Date(2026, 11, 26, 19, 20, 28, 0, time.UTC) }
+
 // goldenAuditDir copies main's audit segment into a directory of its own.
 func goldenAuditDir(t *testing.T) string {
 	t.Helper()
@@ -170,7 +176,7 @@ func TestMainAuditVerifiesAndTakesTheNewFields(t *testing.T) {
 	if err != nil || rep.Break != nil || rep.Records != 18 {
 		t.Fatalf("main's segment: %+v %v", rep, err)
 	}
-	l, err := audit.Open(filepath.Dir(dir), nil)
+	l, err := audit.Open(filepath.Dir(dir), goldenNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +214,7 @@ func TestMainAuditVerifiesAndTakesTheNewFields(t *testing.T) {
 // record appended to it verifies with its api_pin field.
 func TestMainAuditTakesAnAPIPin(t *testing.T) {
 	dir := goldenAuditDir(t)
-	l, err := audit.Open(filepath.Dir(dir), nil)
+	l, err := audit.Open(filepath.Dir(dir), goldenNow)
 	if err != nil {
 		t.Fatal(err)
 	}
