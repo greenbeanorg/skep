@@ -1,0 +1,82 @@
+# consoleprobe's output and the case headings (UTC), from the lab log of 2026-12-01
+### 13:45:53Z create cv1
+### 13:46:02Z start
+### 13:46:11Z case A
+13:46:12.273Z handshake 101 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=aa4cacd665635b27d0a35878
+13:46:12.273Z sent one line
+13:46:17.273Z received 26310 bytes: ".[2J.[01;01H.[=3h.[2J.[01;01H.[2J.[01;01H.[8;056;240t0.[2J.[01;01HBdsDxe: failed to load Boot0001 \"UEFI Misc Device\" from PciRoot(0x0)/Pci(0x2,0x0): Not Found..BdsDxe: No bootable option or device was"
+13:46:17.273Z closed by the client after 5.0 s (<nil>)
+### 13:46:32Z case B
+13:46:36.875Z handshake 101 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=cb2e7fd69950dc57544e13d6
+change answered at 13:46:45.112
+13:46:36.875Z handshake 101 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=cb2e7fd69950dc57544e13d6
+13:47:36.884Z received 40978 bytes: ".[2J.[01;01H.[=3h.[2J.[01;01H.[2J.[01;01H.[8;056;240t0.[2J.[01;01HBdsDxe: failed to load Boot0001 \"UEFI Misc Device\" from PciRoot(0x0)/Pci(0x2,0x0): Not Found..BdsDxe: No bootable option or device was"
+13:47:36.885Z closed by the server: code 4001 reason "the session has ended" after 60.0 s
+### 13:47:47Z case C
+13:47:48.625Z handshake 101 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=fe1565b670a3b7043f186d2f
+stop sent 13:47:56.327
+stop done 13:48:01.433
+13:47:48.625Z handshake 101 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=fe1565b670a3b7043f186d2f
+13:48:48.639Z received 40978 bytes: ".[2J.[01;01H.[=3h.[2J.[01;01H.[2J.[01;01H.[8;056;240t0.[2J.[01;01HBdsDxe: failed to load Boot0001 \"UEFI Misc Device\" from PciRoot(0x0)/Pci(0x2,0x0): Not Found..BdsDxe: No bootable option or device was"
+13:48:48.640Z closed by the server: code 4002 reason "this node has no quorum: the console is closed" after 60.0 s
+start sent 13:48:53.117
+healthy 13:49:00.625
+13:49:01.414Z handshake 101 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=bd40c6bc05f73b6f38c09a3f
+13:49:04.417Z received 40978 bytes: ".[2J.[01;01H.[=3h.[2J.[01;01H.[2J.[01;01H.[8;056;240t0.[2J.[01;01HBdsDxe: failed to load Boot0001 \"UEFI Misc Device\" from PciRoot(0x0)/Pci(0x2,0x0): Not Found..BdsDxe: No bootable option or device was"
+13:49:04.418Z closed by the client after 3.0 s (<nil>)
+### 13:49:09Z case D
+13:49:10.570Z handshake 101 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=f40b8ec38f014af1b9c7e9dd
+stop sent 13:49:18.266
+stop done 13:49:18.510
+13:49:10.570Z handshake 101 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=f40b8ec38f014af1b9c7e9dd
+13:49:18.483Z received 40978 bytes: ".[2J.[01;01H.[=3h.[2J.[01;01H.[2J.[01;01H.[8;056;240t0.[2J.[01;01HBdsDxe: failed to load Boot0001 \"UEFI Misc Device\" from PciRoot(0x0)/Pci(0x2,0x0): Not Found..BdsDxe: No bootable option or device was"
+13:49:18.483Z closed by the server: code 4003 reason "the connection between the nodes ended" after 7.9 s
+start sent 13:49:18.513
+13:49:19.485Z handshake 101 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=6dc7e2171cc1ae6c8b6c6e70
+13:49:22.488Z received 40978 bytes: ".[2J.[01;01H.[=3h.[2J.[01;01H.[2J.[01;01H.[8;056;240t0.[2J.[01;01HBdsDxe: failed to load Boot0001 \"UEFI Misc Device\" from PciRoot(0x0)/Pci(0x2,0x0): Not Found..BdsDxe: No bootable option or device was"
+13:49:22.489Z closed by the client after 3.0 s (<nil>)
+### 13:49:33Z case F
+13:49:34.590Z handshake 409 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=f8590f5b0785aff14b1b29d2
+answer: {"error":{"code":"vm_not_running","message":"the virtual machine is not running; its console exists only while it runs","request_id":"f8590f5b0785aff14b1b29d2"}}.
+13:49:50.398Z handshake 409 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=eb2cebc59cadcefb71416633
+answer: {"error":{"code":"console_busy","message":"the console already has the maximum of 4 attached clients","request_id":"eb2cebc59cadcefb71416633","details":{"max_attachments":4}}}.
+13:49:39.356Z handshake 101 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=fa1de53a88ee321556f46fb5
+13:50:04.369Z closed by the client after 25.0 s (<nil>)
+13:49:41.374Z handshake 101 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=f4fe4d035625fba25b4974a3
+13:50:06.399Z closed by the client after 25.0 s (<nil>)
+13:49:43.329Z handshake 101 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=082b8d1a069f41df1c8b5c76
+13:50:08.353Z closed by the client after 25.0 s (<nil>)
+13:49:45.361Z handshake 101 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=dddb4317e26213ff294235f5
+13:50:10.386Z closed by the client after 25.0 s (<nil>)
+### 13:51:01Z case R1
+### 13:51:43Z case R2
+13:51:44.686Z handshake 101 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=7bed1d9e88c375ee9a591eb4
+rotate sent 13:51:50.368
+rotate done 13:51:51.579
+13:51:44.686Z handshake 101 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=7bed1d9e88c375ee9a591eb4
+13:51:51.029Z received 264 bytes: ".[2J.[01;01H.[=3h.[2J.[01;01H.[2J.[01;01H.[8;056;240t0.[2J.[01;01HBdsDxe: failed to load Boot0001 \"UEFI Misc Device\" from PciRoot(0x0)/Pci(0x2,0x0): Not Found..BdsDxe: No bootable option or device was"
+13:51:51.030Z closed by the server: code 4003 reason "the connection between the nodes ended" after 6.3 s
+13:51:52.302Z handshake 101 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=36080a04bc8016b3fe673589
+13:51:55.305Z received 264 bytes: ".[2J.[01;01H.[=3h.[2J.[01;01H.[2J.[01;01H.[8;056;240t0.[2J.[01;01HBdsDxe: failed to load Boot0001 \"UEFI Misc Device\" from PciRoot(0x0)/Pci(0x2,0x0): Not Found..BdsDxe: No bootable option or device was"
+13:51:55.306Z closed by the client after 3.0 s (<nil>)
+### 13:51:58Z case R3
+star node_forwarding: {"status": "degraded", "critical": false, "error": "a new API node key (sha256:c5b768d4efab1739fd5a70cfbab542b9063e4f74fdb1c8c0d39ac4cd081d2e59) waits to be registered; every member must be up (last answer: skep-cluster answered 503 unava
+start sent 13:52:26.380
+### 13:52:54Z case W, first join
+### 13:53:38Z case W, remove + wipe + at once join again
+### 13:54:28Z case W, pins in the cluster audit; second remove + wipe; users
+### 13:55:04Z case E
+13:55:05.935Z handshake 101 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=9779a6e717603279416e7341
+block sent 13:55:13.632
+blocked 13:55:15.232
+13:55:05.935Z handshake 101 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=9779a6e717603279416e7341
+13:56:05.950Z received 264 bytes: ".[2J.[01;01H.[=3h.[2J.[01;01H.[2J.[01;01H.[8;056;240t0.[2J.[01;01HBdsDxe: failed to load Boot0001 \"UEFI Misc Device\" from PciRoot(0x0)/Pci(0x2,0x0): Not Found..BdsDxe: No bootable option or device was"
+13:56:05.950Z closed by the server: code 4002 reason "this node has no quorum: the console is closed" after 60.0 s
+13:56:07.034Z handshake 503 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=8c978a32b1bcf9b52bd093f7
+answer: {"error":{"code":"no_quorum","message":"this node has no quorum: only reading, logging in and out, power actions and task cancellation are served; nothing was written","request_id":"8c978a32b1bcf9b52b
+unblock 13:56:07.037
+13:56:11.388Z handshake 101 Skep-Node=e8944569-ddf8-4830-8f99-4adee0a02d57 X-Request-ID=8999728bf31b3d58bbe40bbe
+13:56:14.389Z received 264 bytes: ".[2J.[01;01H.[=3h.[2J.[01;01H.[2J.[01;01H.[8;056;240t0.[2J.[01;01HBdsDxe: failed to load Boot0001 \"UEFI Misc Device\" from PciRoot(0x0)/Pci(0x2,0x0): Not Found..BdsDxe: No bootable option or device was"
+13:56:14.390Z closed by the client after 3.0 s (<nil>)
+### 13:56:25Z clean up
+### 13:56:34Z end state

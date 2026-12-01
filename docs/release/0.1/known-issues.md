@@ -120,8 +120,7 @@ procedure, and results recorded as it describes are welcome.
   interface shows one node (and a console that ends with code 4002 or 4003
   as any other close), and `skepctl` has no jail commands. Replacing a
   node's API key (`skep-cluster key rotate --api`) needs every member up
-  and has no abort. **Step 8e-2b's console, key replacement and wipe have
-  not run on FreeBSD yet** (in-process and Linux tests only)
+  and has no abort
   ([forwarding](../../administration/cluster.md#forwarding-between-nodes-steps-8e-1-to-8e-2b)).
 
 ## Installation and upgrade
