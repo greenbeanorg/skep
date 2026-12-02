@@ -175,12 +175,17 @@ func TestApplyClusterInit(t *testing.T) {
 // agentFunc is an agent whose Health is f.
 type agentFunc func() error
 
-func (agentFunc) Drain(ctx context.Context) (DrainStatus, error)    { return noDrain{}.Drain(ctx) }
+func (agentFunc) Drain(ctx context.Context) (DrainStatus, error) { return noDrain{}.Drain(ctx) }
+func (agentFunc) Maintenance(ctx context.Context) (MaintenanceStatus, error) {
+	return noDrain{}.Maintenance(ctx)
+}
 func (agentFunc) SetDrain(ctx context.Context) (DrainStatus, error) { return noDrain{}.Drain(ctx) }
 func (agentFunc) ClearDrain(ctx context.Context) error              { return noDrain{}.ClearDrain(ctx) }
 
-func (f agentFunc) Build(context.Context) (string, error)  { return "", f() }
-func (f agentFunc) Health(context.Context) (string, error) { return "ok", f() }
+func (f agentFunc) Build(context.Context) (string, error) { return "", f() }
+func (f agentFunc) Health(context.Context) (AgentHealth, error) {
+	return AgentHealth{Status: "ok"}, f()
+}
 
 // D8: the administrator waits for skep-cluster's leader; without one the
 // error says so and no admin create runs.

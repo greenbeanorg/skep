@@ -48,6 +48,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/greenbeanorg/skep/internal/agentproto"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterbackup"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterconf"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
@@ -123,6 +124,9 @@ type env struct {
 	// agentDrain sets (POST), reads (GET) or clears (DELETE) skep-agent's
 	// drain with the reason "join", as root (D11).
 	agentDrain func(ctx context.Context, socket, method string) (drainAnswer, error)
+	// agentMaintenance reads skep-agent's maintenance mode as root (step
+	// 8f-2, D20). No command sets it.
+	agentMaintenance func(ctx context.Context, socket string) (agentproto.Maintenance, error)
 	// openTTY opens the controlling terminal.
 	openTTY func() (io.ReadWriteCloser, error)
 	// hostUsers lists the host's users from skep-api's api.db (one
@@ -177,6 +181,8 @@ func realEnv() env {
 		stdin:          os.Stdin,
 		agentGuestList: agentGuestList,
 		agentDrain:     agentDrain,
+
+		agentMaintenance: agentMaintenance,
 		openTTY: func() (io.ReadWriteCloser, error) {
 			return os.OpenFile("/dev/tty", os.O_RDWR, 0)
 		},

@@ -42,7 +42,8 @@ const (
 	// or skep_agent failed (it may have taken effect), the agent was stopped and did not
 	// come back as the new build (its start or its check failed), skep_api
 	// did not come up after the agent's restart, the agent's socket did
-	// not answer within the wait, or health was not ok.
+	// not answer within the wait, or health was not ok (degraded by
+	// maintenance mode alone is accepted).
 	// For apply, rollback and remove: a failure after changing something.
 	exitIncomplete = 4
 )
@@ -420,7 +421,7 @@ func runCheck(ctx context.Context, args []string, e env) error {
 		return err
 	}
 	fmt.Fprintf(e.stdout, "skep-setup check, root %s (read-only; nothing was changed)\n", o.Root)
-	p.Items = append(p.Items, reportAgent(o.Root, f, e)...)
+	p.Items = append(p.Items, reportAgent(ctx, o.Root, f, e)...)
 	p.Items = append(p.Items, reportCluster(ctx, o.Root, f, e)...)
 	fmt.Fprintln(e.stdout, " ", summary(p.Items))
 	printItems(e.stdout, p.Items, false)

@@ -183,14 +183,28 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		log.Warn("storage.pools is empty: no VM can be created until the configuration names a pool")
 	}
 
+	// The saved maintenance mode, read before the engine exists, so that
+	// it holds before Start and before the first submission (step 8f-2,
+	// D15).
+	maintenanceStore := database.NewMaintenanceStore(db)
+	maintenance, err := maintenanceStore.Maintenance(ctx)
+	if err != nil {
+		return err
+	}
+	if maintenance.Enabled {
+		log.Warn("this node is in maintenance mode: only stops, cancellation, reads and the agent's own housekeeping run",
+			"since", maintenance.Since, "changed_by", maintenance.ChangedBy)
+	}
 	taskStore := database.NewTaskStore(db)
 	engine, err := tasks.New(tasks.Options{
-		Store:     taskStore,
-		Audit:     database.NewAuditLog(db),
-		NodeID:    nodeID,
-		Workers:   cfg.Tasks.Workers,
-		QueueSize: cfg.Tasks.QueueSize,
-		Logger:    log,
+		Store:            taskStore,
+		Audit:            database.NewAuditLog(db),
+		NodeID:           nodeID,
+		Workers:          cfg.Tasks.Workers,
+		QueueSize:        cfg.Tasks.QueueSize,
+		Maintenance:      maintenance,
+		MaintenanceStore: maintenanceStore,
+		Logger:           log,
 	})
 	if err != nil {
 		return err
@@ -357,6 +371,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return ""
 		}
 		return fmt.Sprintf("draining for %s until %s; no new task is accepted (%d unfinished)", d.Reason, d.ExpiresAt.UTC().Format(time.RFC3339), unfinished)
+	}
+	// Maintenance mode (step 8f-2, D18): not critical.
+	checks[models.CheckMaintenance] = func(ctx context.Context) string {
+		m := engine.CurrentMaintenance(ctx)
+		if !m.Enabled {
+			return ""
+		}
+		return fmt.Sprintf("in maintenance mode since %s (by %s): only stops, cancellation, reads and the agent's own housekeeping run",
+			m.Since.UTC().Format(time.RFC3339), m.ChangedBy)
 	}
 	svc, err := agent.NewService(agent.Options{
 		Bhyve:      vms.Capabilities,

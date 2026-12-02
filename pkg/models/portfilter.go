@@ -33,6 +33,9 @@ const (
 	// CheckDrain is the agent's drain (step 8d-1, D6): degraded while a
 	// drain refuses new tasks, with its reason and expiry.
 	CheckDrain = "drain"
+	// CheckMaintenance is the agent's maintenance mode (step 8f-2, D18):
+	// degraded while it is on. Not critical.
+	CheckMaintenance = "maintenance"
 )
 
 // Events, logged with event=<name> and written to the audit log as

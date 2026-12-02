@@ -200,6 +200,8 @@ test checks this table against the code.
 | `drain-get` | `GET /internal/v1/drain` | yes | yes |
 | `drain-set` | `POST /internal/v1/drain` | yes | no |
 | `drain-clear` | `DELETE /internal/v1/drain` | yes | no |
+| `maintenance-get` | `GET /internal/v1/maintenance` | yes | yes |
+| `maintenance-set` | `PUT /internal/v1/maintenance` | no | yes |
 | `vms-list` | `GET /internal/v1/vms` | yes | yes |
 | `vm-create` | `POST /internal/v1/vms` | yes | yes |
 | `vm-get` | `GET /internal/v1/vms/{id}` | yes | yes |
@@ -259,8 +261,34 @@ it expired each write one agent audit entry (`node.drain.set`,
 `node.drain.cleared`, `node.drain.expired`) with the actor and the peer
 UID. While it is active the health document has a non-critical `drain`
 check with the reason and the expiry. `skep-cluster join` sets it since
-step 8d-2 and `skep-setup upgrade` since step 8f-1; the reason
-`maintenance` comes with step 8f-2.
+step 8d-2 and `skep-setup upgrade` since step 8f-1. Maintenance mode
+(next section) is not a drain: its refusals use the same code with the
+reason `maintenance`.
+
+### Maintenance mode (step 8f-2, ADR 0013 amendment 12)
+
+`PUT /internal/v1/maintenance` with `{"enabled":true|false}`, for the API
+account alone (there is no root override), sets or clears the node's
+maintenance mode; `GET /internal/v1/maintenance` is open to both. Both
+answer `{enabled, since, changed_by}`, the last two only while it is on. The
+engine writes `agent.db` (`node_maintenance`, migration 0006) first and
+changes its memory only when that succeeded, so the mode survives a restart;
+it is read before the engine exists. Setting the value it already has
+changes nothing; a change is audited (`node.maintenance.set`,
+`node.maintenance.cleared`).
+
+In maintenance the engine accepts `vm.stop`, `vm.force_stop` and
+`container.stop` from any actor, and the agent's own housekeeping
+(`discovery.refresh` and `maintenance.retention`, only from the actor
+`system`). Every other new task is `503 node_draining` with the reason
+`maintenance` and `since`; a replay is answered, and cancelling, reading and
+running tasks are not affected. An active drain is wider and wins: its
+refusal is the one given, for the stops too. The health document has a
+non-critical `maintenance` check while the mode is on.
+
+skep-api's applier (`internal/maintenance`) is what calls it: it compares
+the agent's value with this node's member entry in its copy of
+skep-cluster's peers, and sets the agent's to the cluster's.
 
 `GET /internal/v1/tasks/by-key/{key}` returns the task created with an
 idempotency key (404 without one). skep-api's guest reconciliation reads

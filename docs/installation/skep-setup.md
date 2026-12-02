@@ -33,7 +33,8 @@ skep-setup remove    [-plan]     before "pkg delete skep"
 Run it as root: it reads `agent.json` (`0600`).
 
 `check`, as root on the real root, also reports whether `skep_agent` is
-running and runs the agent's own start check on the paths the rc.d script
+running, whether it is in maintenance mode (step 8f-2; when the agent
+answers), and runs the agent's own start check on the paths the rc.d script
 would use: the binary, the configuration, the data, database and socket
 directories, each with its parents up to `/`, including ACLs. It lists the
 paths. A refusal is a `manual` item (exit 1) with the first refused path
@@ -414,7 +415,8 @@ it:
      `upgrade`. If tasks remain and there is no `-force` it clears the
      drain and **refuses** (exit 3); nothing was restarted. A drain that is
      already active (another upgrade, or a join) refuses before anything
-     changes;
+     changes. A node in maintenance mode (step 8f-2) is upgraded like any
+     other; one printed line says that it stays in maintenance;
    - **API stop** (an older agent, 0.1; one printed line says so): it stops
      `skep_api` (a service that is not running is left as it is, here and
      for `skep_agent`) and reads the agent's tasks again. If some remain
@@ -452,7 +454,14 @@ it:
    same way;
 8. polls the agent's socket, up to 200 s, until it answers and reports the
    new build in `Skep-Agent-Version` (unless 4 did), then reports the
-   agent's health. The agent serves its socket only after its start-up
+   agent's health. Anything but `ok` ends the upgrade here with exit 4,
+   with one exception: on a node in maintenance mode the health is
+   `degraded` by the agent's check `maintenance`, and when that check is
+   the only one that reports a problem (and is not critical) the upgrade
+   prints `agent health: degraded only by maintenance mode: accepted (the
+   node stays in maintenance)` and goes on. `degraded` by any other check,
+   alone or beside `maintenance`, or `unavailable`, is still exit 4.
+   Setup decides from the checks' names, never their texts. The agent serves its socket only after its start-up
    work, which includes completing any jail stop the restart interrupted
    (up to about 190 s per jail with the default timeouts; ADR 0010
    amendment aa). After 30 s without an answer upgrade prints one line

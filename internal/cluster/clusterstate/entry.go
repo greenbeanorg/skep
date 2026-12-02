@@ -81,6 +81,9 @@ const (
 	// node-to-node key (step 8e-1, D3). The node registers it itself once
 	// it is a member.
 	TypeMemberAPIKey = "member.api_key"
+	// TypeMemberMaintenance sets or clears a member's maintenance flag
+	// (step 8f-2, D1), on an administrator's request.
+	TypeMemberMaintenance = "member.maintenance"
 )
 
 // Key rotation outcomes of member.key_done.
@@ -95,28 +98,29 @@ const (
 // joins with guests and of member.removing for a member whose guests are
 // forgotten (step 8d-2, D1; ADR 0013 amendment 7).
 var Supported = map[string]int{
-	TypeClusterInit:     1,
-	TypeMemberAddress:   1,
-	TypePendingCreate:   1,
-	TypePendingWithdraw: 1,
-	TypePendingExpire:   1,
-	TypeMemberJoin:      2,
-	TypeMemberPromoted:  1,
-	TypeMemberRemoving:  2,
-	TypeMemberRemoved:   1,
-	TypeMemberKeyAdd:    1,
-	TypeMemberKeyDone:   1,
-	TypeMemberAPIKey:    1,
-	TypeUserCreate:      1,
-	TypeUserUpdate:      1,
-	TypeUserPassword:    1,
-	TypeUserRehash:      1,
-	TypeUserDelete:      1,
-	TypeUsersImport:     1,
-	TypeGuestReserve:    1,
-	TypeGuestRelease:    1,
-	TypeGuestAdd:        1,
-	TypeGuestRemove:     1,
+	TypeClusterInit:       1,
+	TypeMemberAddress:     1,
+	TypePendingCreate:     1,
+	TypePendingWithdraw:   1,
+	TypePendingExpire:     1,
+	TypeMemberJoin:        2,
+	TypeMemberPromoted:    1,
+	TypeMemberRemoving:    2,
+	TypeMemberRemoved:     1,
+	TypeMemberKeyAdd:      1,
+	TypeMemberKeyDone:     1,
+	TypeMemberAPIKey:      1,
+	TypeUserCreate:        1,
+	TypeUserUpdate:        1,
+	TypeUserPassword:      1,
+	TypeUserRehash:        1,
+	TypeUserDelete:        1,
+	TypeUsersImport:       1,
+	TypeGuestReserve:      1,
+	TypeGuestRelease:      1,
+	TypeGuestAdd:          1,
+	TypeGuestRemove:       1,
+	TypeMemberMaintenance: 1,
 }
 
 // ActorSystem is the actor of entries no user asked for.
@@ -252,6 +256,14 @@ type MemberKeyDone struct {
 type MemberAPIKey struct {
 	NodeID string `json:"node_id"`
 	APIPin string `json:"api_pin"`
+	At     int64  `json:"at"`
+}
+
+// MemberMaintenance is the data of TypeMemberMaintenance, version 1 (step
+// 8f-2, D1). At is the proposing leader's clock in Unix seconds.
+type MemberMaintenance struct {
+	NodeID string `json:"node_id"`
+	On     bool   `json:"on"`
 	At     int64  `json:"at"`
 }
 

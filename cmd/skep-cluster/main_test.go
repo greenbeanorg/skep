@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/greenbeanorg/skep/internal/agentproto"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterconf"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
 	"github.com/greenbeanorg/skep/internal/cluster/joincode"
@@ -73,6 +74,10 @@ type world struct {
 	drainUnfinished int
 	drainSetErr     error
 	drainGetErr     error
+	// The fake agent's maintenance mode (step 8f-2, D20).
+	maintenance      bool
+	maintenanceErr   error
+	maintenanceReads int
 	// serviceActions records "stop" and "start"; stages records the
 	// stage commands run as the service account.
 	serviceActions []string
@@ -141,6 +146,12 @@ func (w *world) env(euid int) env {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			return append([]clusterstate.JoinGuest(nil), w.guests...), w.guestErr
+		},
+		agentMaintenance: func(context.Context, string) (agentproto.Maintenance, error) {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			w.maintenanceReads++
+			return agentproto.Maintenance{Enabled: w.maintenance}, w.maintenanceErr
 		},
 		agentDrain: func(_ context.Context, _ string, method string) (drainAnswer, error) {
 			w.mu.Lock()
@@ -953,15 +964,22 @@ type toggled struct {
 	path string
 	f    *fakeService
 	srv  *http.Server
+	ln   net.Listener
+	// serve, when set, replaces "go srv.Serve(ln)": a test holds the
+	// serving goroutine back.
+	serve func(*http.Server, net.Listener)
 }
 
 func (g *toggled) set(action string) {
 	switch action {
 	case "stop":
 		if g.srv != nil {
+			// Closing the listener deletes the path, once: a serving
+			// goroutine that starts late closes a closed listener and
+			// cannot delete the next start's socket.
+			g.ln.Close()
 			g.srv.Close()
-			g.srv = nil
-			os.Remove(g.path)
+			g.srv, g.ln = nil, nil
 		}
 	case "start":
 		ln, err := net.Listen("unix", g.path)
@@ -973,9 +991,33 @@ func (g *toggled) set(action string) {
 		mux.HandleFunc(localapi.PathHealth, func(w http.ResponseWriter, _ *http.Request) {
 			json.NewEncoder(w).Encode(models.Health{Status: models.HealthOK})
 		})
-		g.srv = &http.Server{Handler: mux}
-		go g.srv.Serve(ln)
+		g.srv, g.ln = &http.Server{Handler: mux}, ln
+		if g.serve != nil {
+			g.serve(g.srv, ln)
+		} else {
+			go g.srv.Serve(ln)
+		}
 	}
+}
+
+// The fake's own race (CI's TestJoinClearsDrainBeforeWaiting failure): a
+// serving goroutine that starts only after "stop" and the next "start"
+// must not delete the new socket.
+func TestToggledLateServeKeepsTheNextSocket(t *testing.T) {
+	var late func() error
+	g := &toggled{t: t, path: filepath.Join(t.TempDir(), "c.sock"), f: &fakeService{}}
+	g.serve = func(srv *http.Server, ln net.Listener) { late = func() error { return srv.Serve(ln) } }
+	g.set("start")
+	g.set("stop")
+	g.serve = nil
+	g.set("start")
+	t.Cleanup(func() { g.set("stop") })
+	late()
+	c, err := net.Dial("unix", g.path)
+	if err != nil {
+		t.Fatalf("the next start's socket is gone: %v", err)
+	}
+	c.Close()
 }
 
 // The root-run join with a real one-node store: the service is stopped,

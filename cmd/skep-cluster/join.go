@@ -390,6 +390,9 @@ func runJoin(ctx context.Context, args []string, e env) error {
 	if e.euid != 0 {
 		return errNeedsRoot("join")
 	}
+	if err := refuseInMaintenance(ctx, e, *agentSocket); err != nil {
+		return err
+	}
 	if err := refuseDuringRotation(*dataDir, "join"); err != nil {
 		return err
 	}
@@ -423,7 +426,7 @@ func runJoin(ctx context.Context, args []string, e env) error {
 	// show them. Nothing is changed by a refusal here.
 	shown, err := e.agentGuestList(ctx, *agentSocket)
 	if err != nil {
-		return fmt.Errorf("refused: join needs the guest list from skep-agent: %s; nothing was changed", termSafe(err.Error()))
+		return agentNotAnswering(err)
 	}
 	if err := checkHostGuests(shown); err != nil {
 		return fmt.Errorf("refused: %s; nothing was changed", termSafe(err.Error()))

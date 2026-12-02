@@ -405,6 +405,7 @@ func TestOperationTable(t *testing.T) {
 		OpGuestsWrite: {false, false, true, false},
 		OpSupports:    {false, true, true, true},
 		OpAPIKey:      {false, false, true, false},
+		OpMaintenance: {false, false, true, false}, // step 8f-2, D8
 	}
 	if len(Operations) != len(want) {
 		t.Fatalf("%d operations, want %d", len(Operations), len(want))

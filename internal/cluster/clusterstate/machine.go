@@ -50,6 +50,11 @@ type Member struct {
 	JoinedIndex uint64 `json:"joined_index,omitempty"`
 	// JoinOp is the operation ID of that entry.
 	JoinOp string `json:"join_op,omitempty"`
+	// Maintenance is the member's maintenance flag and MaintenanceAt when
+	// it was set (Unix seconds, 0 without it; step 8f-2, D1). They are not
+	// in the applied-membership file.
+	Maintenance   bool  `json:"maintenance,omitempty"`
+	MaintenanceAt int64 `json:"maintenance_at,omitempty"`
 }
 
 // Pending is an admitted host that has not joined yet.
@@ -158,6 +163,9 @@ type AuditEntry struct {
 	ReservationCount int
 	// APIPin is a member.api_key entry's API pin (step 8e-1, D6).
 	APIPin string
+	// Maintenance is a member.maintenance entry's value, "on" or "off"
+	// (step 8f-2, D4).
+	Maintenance string
 }
 
 // AuditWriter makes a log entry's record durable before the machine
@@ -297,6 +305,9 @@ func auditOf(st state, e Entry, index uint64, outcome, reason string) AuditEntry
 			if decodeData(e.Data, &d) == nil {
 				a.APIPin = d.APIPin
 			}
+		}
+		if e.Type == TypeMemberMaintenance {
+			a.Maintenance = describeMaintenance(e)
 		}
 	}
 	if e.Type == TypeClusterInit && a.Epoch == 0 && outcome == "applied" {
@@ -461,6 +472,8 @@ func checkMemberValues(mem Member, needAddress bool) error {
 		return fmt.Errorf("pin %q is not a key pin", mem.Pin)
 	case mem.APIPin != "":
 		return errors.New("an API pin is not accepted before step 8e")
+	case mem.Maintenance || mem.MaintenanceAt != 0:
+		return errors.New("a new member is not in maintenance")
 	case mem.Address == "" && needAddress:
 		return errors.New("an address is required")
 	}
@@ -517,6 +530,9 @@ func (s *state) apply(e Entry, index uint64) (change, error) {
 	}
 	if e.Type == TypeMemberAPIKey {
 		return s.applyAPIKey(e)
+	}
+	if e.Type == TypeMemberMaintenance {
+		return s.applyMaintenance(e)
 	}
 	switch e.Type {
 	case TypeClusterInit:
@@ -877,8 +893,13 @@ func (m *Machine) AppliedIndex() (uint64, bool) {
 // index; format 3 (8b-2a) no next pin; format 4 (8b-2b) no users and no
 // forgotten operation IDs; format 5 (8c-1) no guests; format 6 (8d-1) no
 // API pin (format 7, step 8e-1, D5, is written only once a member has
-// one; the members already carry the field). All are still read.
-const snapshotFormat = 7
+// one; the members already carry the field); format 7 no maintenance flag
+// (format 8, step 8f-2, D3, is written only while a member is in
+// maintenance). All are still read.
+const (
+	snapshotFormatAPIPin = 7
+	snapshotFormat       = 8
+)
 
 type snapshot struct {
 	Format          int               `json:"format"`
@@ -943,11 +964,12 @@ func (m *Machine) Snapshot() ([]byte, error) {
 	// Format 6 only once a guest or a reservation exists or the guests
 	// index is above 0 (D19), so that an 8c build reads a snapshot of a
 	// cluster that never had a guest.
-	apiPin := false
+	apiPin, maintenance := false, false
 	for _, mem := range m.st.members {
 		apiPin = apiPin || mem.APIPin != ""
+		maintenance = maintenance || mem.Maintenance
 	}
-	if len(m.st.guests) > 0 || len(m.st.reservations) > 0 || m.st.guestsIndex > 0 || apiPin {
+	if len(m.st.guests) > 0 || len(m.st.reservations) > 0 || m.st.guestsIndex > 0 || apiPin || maintenance {
 		s.Format, s.Users, s.UsersIndex, s.Forgot = 6, m.st.sortedUsers(), m.st.usersIndex, m.forgot
 		s.Guests, s.Reservations, s.GuestsIndex = m.st.sortedGuests(), m.st.sortedReservations(), m.st.guestsIndex
 		for i := range s.Guests {
@@ -957,6 +979,11 @@ func (m *Machine) Snapshot() ([]byte, error) {
 	// Format 7 only once a member has an API pin (step 8e-1, D5), so that
 	// an 8d build reads a snapshot of a cluster that has none.
 	if apiPin {
+		s.Format = snapshotFormatAPIPin
+	}
+	// Format 8 only while a member is in maintenance (step 8f-2, D3), so
+	// that an 8f-1 build reads a snapshot of a cluster without one.
+	if maintenance {
 		s.Format = snapshotFormat
 	}
 	return json.Marshal(s)

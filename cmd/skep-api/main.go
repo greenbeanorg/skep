@@ -36,6 +36,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/forward"
 	"github.com/greenbeanorg/skep/internal/guestinv"
 	"github.com/greenbeanorg/skep/internal/logging"
+	"github.com/greenbeanorg/skep/internal/maintenance"
 	"github.com/greenbeanorg/skep/internal/privdrop"
 	"github.com/greenbeanorg/skep/internal/termpass"
 	"github.com/greenbeanorg/skep/internal/usercopy"
@@ -300,7 +301,20 @@ func runServer(ctx context.Context, args []string, e env) error {
 		},
 	})
 
-	checks := map[string]models.HealthProbe{usercopy.CheckName: ucopy.Health, forward.CheckName: node.Health}
+	// This node's maintenance flag, from the same peers copy, applied to
+	// the agent (step 8f-2). The copy is kept on every node, a single host
+	// without a listen address included.
+	applier := maintenance.New(node.Peers(), agent, log, time.Now)
+	applyCtx, stopApply := context.WithCancel(ctx)
+	applyDone := make(chan struct{})
+	go func() { defer close(applyDone); applier.Run(applyCtx) }()
+	defer func() {
+		stopApply()
+		<-applyDone
+	}()
+
+	checks := map[string]models.HealthProbe{usercopy.CheckName: ucopy.Health, forward.CheckName: node.Health,
+		maintenance.CheckName: applier.Health}
 	if archive != nil {
 		checks[models.CheckAccessAuditArchive] = archive.Health
 	}

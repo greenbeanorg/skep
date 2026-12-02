@@ -14,7 +14,7 @@ import (
 // and act on a quiet node. It lives in the engine's memory only: an agent
 // restart clears it, and it expires by the engine's clock unless renewed.
 
-// Drain reasons. "maintenance" is not one (step 8f-2).
+// Drain reasons. Maintenance is not a drain (maintenance.go).
 const (
 	DrainUpgrade = "upgrade"
 	DrainJoin    = "join"

@@ -43,6 +43,7 @@ const (
 	PathAPIKey            = peerapi.PathAPIKey
 	PathPeers             = peerapi.PathPeers
 	PathGuestOwner        = peerapi.PathGuestOwner
+	PathMaintenance       = memberapi.PathMaintenance
 )
 
 // CodeForbidden is the error code for a caller an operation does not
@@ -117,6 +118,9 @@ var Operations = []Operation{
 	{Name: "api-key", Method: http.MethodPost, Path: PathAPIKey, Root: false, API: true},
 	{Name: "peers-read", Method: http.MethodGet, Path: PathPeers, Root: false, API: true},
 	{Name: "guest-owner", Method: http.MethodGet, Path: PathGuestOwner, Root: false, API: true},
+	// Setting and clearing a member's maintenance (step 8f-2, D7): an
+	// administrator's, through skep-api. There is no root override.
+	{Name: "maintenance", Method: http.MethodPost, Path: PathMaintenance, Root: false, API: true},
 }
 
 // RotateResult is the answer of key-rotate and key-abort.
@@ -260,6 +264,9 @@ type Backend interface {
 	PeersRead(ctx context.Context, after uint64, wait time.Duration) (peerapi.PeersAnswer, error)
 	// GuestOwner answers which node owns a guest.
 	GuestOwner(ctx context.Context, id string) (peerapi.GuestOwnerAnswer, error)
+	// Maintenance sets or clears a member's maintenance; an *OpError for
+	// a refusal.
+	Maintenance(ctx context.Context, req memberapi.MaintenanceRequest) (memberapi.MaintenanceResult, error)
 }
 
 // HandlerOptions configures the handler.
@@ -413,6 +420,17 @@ func NewHandler(b Backend, o HandlerOptions) http.Handler {
 				return
 			}
 			res, err := b.GuestOwner(r.Context(), id)
+			writeResult(w, r, res, err)
+		},
+		PathMaintenance: func(w http.ResponseWriter, r *http.Request) {
+			var req memberapi.MaintenanceRequest
+			if !decodeBody(w, r, &req) {
+				return
+			}
+			if _, ok := callerActor(w, r, log, "maintenance", req.Actor, req.RequestID); !ok {
+				return
+			}
+			res, err := b.Maintenance(r.Context(), req)
 			writeResult(w, r, res, err)
 		},
 		PathWithdraw: func(w http.ResponseWriter, r *http.Request) {

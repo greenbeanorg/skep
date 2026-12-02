@@ -3,6 +3,7 @@ package internalapi_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,6 +24,10 @@ type fakeEngine struct {
 	drain   *tasks.Drain
 	sets    []tasks.DrainActor
 	cleared int
+
+	maintenance    tasks.Maintenance
+	maintenanceBy  []tasks.DrainActor
+	maintenanceErr error
 }
 
 func (f *fakeEngine) SetDrain(_ context.Context, reason string, by tasks.DrainActor) (tasks.Drain, int, error) {
@@ -47,6 +52,18 @@ func (f *fakeEngine) CurrentDrain(context.Context) (tasks.Drain, bool, int) {
 	}
 	return *f.drain, true, 2
 }
+func (f *fakeEngine) SetMaintenance(_ context.Context, on bool, by tasks.DrainActor) (tasks.Maintenance, error) {
+	if f.maintenanceErr != nil {
+		return tasks.Maintenance{}, f.maintenanceErr
+	}
+	f.maintenanceBy = append(f.maintenanceBy, by)
+	f.maintenance = tasks.Maintenance{}
+	if on {
+		f.maintenance = tasks.Maintenance{Enabled: true, Since: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC), ChangedBy: by.Actor.Name}
+	}
+	return f.maintenance, nil
+}
+func (f *fakeEngine) CurrentMaintenance(context.Context) tasks.Maintenance { return f.maintenance }
 func (f *fakeEngine) LookupKey(_ context.Context, key string) (tasks.Task, bool, error) {
 	if key != "k-1" {
 		return tasks.Task{}, false, nil
@@ -80,19 +97,21 @@ func callAs(h http.Handler, method, path string, peer *peercred.Cred, body strin
 // must be made on purpose. Every other operation is open to both.
 func TestAgentOperationTable(t *testing.T) {
 	rootOnly := map[string]bool{"drain-set": true, "drain-clear": true}
+	// No root override of the maintenance mode (step 8f-2, D16).
+	apiOnly := map[string]bool{"maintenance-set": true}
 	seen := map[string]bool{}
 	for _, op := range internalapi.Operations {
 		if seen[op.Method+" "+op.Path] || seen[op.Name] {
 			t.Errorf("%s (%s %s) is twice in the table", op.Name, op.Method, op.Path)
 		}
 		seen[op.Method+" "+op.Path], seen[op.Name] = true, true
-		want := [2]bool{true, !rootOnly[op.Name]}
+		want := [2]bool{!apiOnly[op.Name], !rootOnly[op.Name]}
 		if [2]bool{op.Root, op.API} != want {
 			t.Errorf("operation %+v is not in the reviewed table", op)
 		}
 	}
-	if len(internalapi.Operations) != 45 {
-		t.Errorf("%d operations; the reviewed table has 45", len(internalapi.Operations))
+	if len(internalapi.Operations) != 47 {
+		t.Errorf("%d operations; the reviewed table has 47", len(internalapi.Operations))
 	}
 }
 
@@ -121,6 +140,9 @@ func TestAgentOperationsAdmitOnlyTheirCallers(t *testing.T) {
 		if op.Method == http.MethodPost && op.Path == "/drain" {
 			body = `{"reason":"upgrade"}`
 		}
+		if op.Method == http.MethodPut && op.Path == "/maintenance" {
+			body = `{"enabled":true}`
+		}
 		for _, c := range callers {
 			rec := callAs(h, op.Method, path, &peercred.Cred{UID: c.uid}, body)
 			if c.may(op) == (rec.Code == http.StatusForbidden) {
@@ -131,8 +153,8 @@ func TestAgentOperationsAdmitOnlyTheirCallers(t *testing.T) {
 			t.Errorf("%s without a peer: %d", op.Name, rec.Code)
 		}
 	}
-	if tested != 10 {
-		t.Errorf("%d core and engine operations tested, want 10", tested)
+	if tested != 12 {
+		t.Errorf("%d core and engine operations tested, want 12", tested)
 	}
 	// A path of the table with another method is a JSON 405; an unknown
 	// path a 404.
@@ -209,6 +231,56 @@ func TestDrainRoutes(t *testing.T) {
 	}
 	if rec := callAs(h, http.MethodPost, "/tasks/task-1/cancel", skep, ""); rec.Code != http.StatusOK {
 		t.Errorf("cancel beside by-key: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// D16 of step 8f-2: the API account sets and clears, root is refused
+// whatever it sends, both read; the body is decoded strictly; a failed
+// store write is an error.
+func TestMaintenanceRoutes(t *testing.T) {
+	eng := &fakeEngine{}
+	h := tableHandler(eng)
+	skep, root := &peercred.Cred{UID: apiUID}, &peercred.Cred{UID: 0}
+	for _, b := range []string{`{"enabled":true}`, `{"enabled":false}`} {
+		rec := callAs(h, http.MethodPut, "/maintenance", root, b)
+		if eb := (models.ErrorResponse{}); rec.Code != http.StatusForbidden || json.Unmarshal(rec.Body.Bytes(), &eb) != nil || eb.Error.Code != "forbidden" {
+			t.Fatalf("set as root: %d %s", rec.Code, rec.Body)
+		}
+	}
+	for _, b := range []string{"", "{}", `{"enabled":null}`, `{"enabled":"true"}`, `{"enabled":1}`, `{"enabled":true,"by":"x"}`,
+		`{"enabled":true}{"enabled":false}`, `{"enabled":true}x`, `[true]`, `true`} {
+		if rec := callAs(h, http.MethodPut, "/maintenance", skep, b); rec.Code != http.StatusBadRequest {
+			t.Errorf("body %q: %d %s", b, rec.Code, rec.Body)
+		}
+	}
+	if len(eng.maintenanceBy) != 0 {
+		t.Fatal("a refused request reached the engine")
+	}
+	for _, peer := range []*peercred.Cred{skep, root} {
+		if rec := callAs(h, http.MethodGet, "/maintenance", peer, ""); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"enabled":false}` {
+			t.Errorf("GET: %d %s", rec.Code, rec.Body)
+		}
+	}
+	rec := callAs(h, http.MethodPut, "/maintenance", skep, `{"enabled":true}`)
+	want := `{"enabled":true,"since":"2026-12-01T12:00:00Z","changed_by":"andy"}`
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != want {
+		t.Fatalf("set as skep: %d %s", rec.Code, rec.Body)
+	}
+	if by := eng.maintenanceBy[0]; by.PeerUID != apiUID || by.Actor.Name != "andy" || by.RequestID != "req-1" {
+		t.Errorf("actor: %+v", by)
+	}
+	if rec := callAs(h, http.MethodGet, "/maintenance", root, ""); strings.TrimSpace(rec.Body.String()) != want {
+		t.Errorf("GET as root: %s", rec.Body)
+	}
+	if rec := callAs(h, http.MethodPut, "/maintenance", skep, `{"enabled":false}`); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"enabled":false}` {
+		t.Errorf("clear: %d %s", rec.Code, rec.Body)
+	}
+	eng.maintenanceErr = errors.New("disk full")
+	if rec := callAs(h, http.MethodPut, "/maintenance", skep, `{"enabled":true}`); rec.Code != http.StatusInternalServerError {
+		t.Errorf("failed write: %d %s", rec.Code, rec.Body)
+	}
+	if rec := callAs(h, http.MethodDelete, "/maintenance", skep, ""); rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "GET, HEAD, PUT" {
+		t.Errorf("DELETE: %d %q", rec.Code, rec.Header().Get("Allow"))
 	}
 }
 

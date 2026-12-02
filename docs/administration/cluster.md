@@ -116,6 +116,9 @@ Without a terminal (a script), give the cluster ID instead of answering:
 `skep-cluster join -cluster-id 61d2a433-... skep-admission:1:...`. It
 must equal the admission's. There is no "yes to everything" flag.
 
+A host in maintenance mode is refused before the admission is read: clear
+it first (`skepctl cluster maintenance off NAME`).
+
 After the confirmation `join` sets the agent's drain (no new task is
 accepted on the host from the confirmation until the service has been
 started again after the join call; `GET /internal/v1/drain` shows it),
@@ -366,7 +369,8 @@ is read from the store, and a wrong or missing confirmation then starts
 it again. It keeps the node ID and
 makes a **new key**, so the old pin is never valid again. `skep-api`'s
 node-to-node key is removed too (step 8e-2b); a new one, with a new API
-pin, is made when the host gets a listen address again. If it is
+pin, is made when the host gets a listen address again. A host in
+maintenance mode leaves it (step 8f-2). If it is
 interrupted (a crash, a reboot), `skep_cluster` refuses to start until you
 run `skep-cluster leave --wipe` again; the second run finishes the wipe
 without asking.
@@ -718,9 +722,73 @@ you repeat it. A client that sends an `Idempotency-Key` can repeat safely.
 - Release a name reservation of a live member by hand, rename a guest, or
   remove a member that owns guests through the API (`--forget-guests` is
   root's command on a member).
-- Admit or remove through the web interface (`skepctl` and the API can,
-  from step 8c-2).
+- Admit, remove, or set maintenance through the web interface (`skepctl`
+  and the API can).
+- Set or clear maintenance as root on the host, or while any member does
+  not answer.
 - Change the address of a clustered node.
+
+## Maintenance mode (step 8f-2)
+
+Before you work on a node, put it into maintenance:
+
+```
+skepctl cluster maintenance on smith.greenbean.org
+skepctl cluster show                                  # MAINTENANCE since ...
+skepctl cluster maintenance off smith.greenbean.org
+```
+
+(`POST` and `DELETE /api/v1/cluster/members/{name}/maintenance`, permission
+`cluster:manage`, through any member, with the member's full name.) The
+flag is replicated; the node's own `skep-api` applies it to its agent within
+seconds, and the agent keeps it in `agent.db`, so it survives restarts of
+either and an upgrade. It ends only when you clear it.
+
+**What the node still does:** stop a VM (`vm.stop`, `vm.force_stop`) or a
+jail (`container.stop`), cancel a task, answer reads and consoles, finish
+running tasks, and run the agent's own housekeeping (the discovery refresh,
+retention). Every other new task is `503 node_draining` with the reason
+`maintenance` and `since`: a start, a restart, a create, a delete, a
+snapshot. A restart is refused: stop the guest. Nothing is stopped by
+setting it.
+
+**It needs quorum, and every member.** Besides a leader, every other member
+must answer that its build knows the mode, when you set it and when you
+clear it. **While any member is down or does not answer, no node can enter
+or leave maintenance** (`503 no_quorum`, `not_written`, naming the member).
+Bring it back, or remove it, first. This ends with the feature level of step
+8g. So with three nodes: set maintenance before you stop anything, and clear
+it once all are back.
+
+**Without quorum, or with `skep_cluster` stopped,** a node keeps the value
+its agent has saved. After `outcome` `unknown`, look at `skepctl cluster
+show`; do not repeat the call blindly.
+
+**Health.** The agent's check `maintenance` says since when; `skep-api`'s
+`cluster_maintenance` says when the cluster's flag and the agent's have
+differed for more than 10 s.
+
+**Upgrade.** `skep-setup upgrade` says that the node stays in maintenance,
+and **ends with exit code 0**: the agent's health is `degraded` in
+maintenance, and when the check `maintenance` is the only one that reports a
+problem the upgrade prints "agent health: degraded only by maintenance mode:
+accepted (the node stays in maintenance)" and goes on to its last steps. Any
+other problem in the agent's health still ends it with exit code 4. The node
+is still in maintenance afterwards; clear it when you are ready.
+
+**Join, wipe, removal.** `skep-cluster join` is refused while the host is in
+maintenance: clear it first. `leave --wipe` ends it: the new one-node
+cluster has no flag, and `skep-api` clears the agent's within a minute. A
+member removed while in maintenance stays in maintenance on its own host
+until `leave --wipe`.
+
+**Going back to an earlier package:** see
+[Upgrading a host](../installation/upgrading.md#to-step-8f-2-or-later-maintenance-mode).
+
+Each change is in the access audit (`cluster.member.maintenance.set`,
+`.clear`), in every node's cluster audit (`member.maintenance`, `on` or
+`off`, the actor `user:NAME`), and in the node's agent audit
+(`node.maintenance.set`, `.cleared`, with `skep-api` as the actor).
 
 ## The guest inventory (step 8d-1)
 
@@ -775,6 +843,7 @@ skepctl cluster admit 'skep-join-request:...'
 skepctl cluster withdraw wu
 skepctl cluster remove wu                  # shows wu, asks for the cluster ID
 skepctl cluster remove wu --cluster-id ID  # without a terminal
+skepctl cluster maintenance on|off wu      # see "Maintenance mode"
 ```
 
 - **admit** takes the line `skep-cluster join-request` printed on the new

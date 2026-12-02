@@ -1,6 +1,7 @@
 package membership
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -161,5 +162,38 @@ func TestAPIPinValidation(t *testing.T) {
 		if err := f.validate(); (err == nil) != c.ok {
 			t.Errorf("%s: %v", c.name, err)
 		}
+	}
+}
+
+// D2 of step 8f-2: a member's maintenance fields never reach the file: its
+// bytes are those of the same membership without them.
+func TestMaintenanceIsNotInTheFile(t *testing.T) {
+	mem := func(on bool) clusterstate.Membership {
+		m := clusterstate.Member{ID: "a1a1a1a1-0000-4000-8000-00000000000a", Name: "smith", Address: "10.0.0.1:8444",
+			Pin: "sha256:" + strings.Repeat("a", 64), APIPin: "sha256:" + strings.Repeat("e", 64), State: clusterstate.StateMember}
+		if on {
+			m.Maintenance, m.MaintenanceAt = true, 77
+		}
+		return clusterstate.Membership{ClusterID: "c1c1c1c1-0000-4000-8000-000000000001", Epoch: 1, Index: 9, Members: []clusterstate.Member{m}}
+	}
+	var files [2][]byte
+	for i, on := range []bool{false, true} {
+		dir := t.TempDir()
+		w, err := NewWriter(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Write(mem(on)); err != nil {
+			t.Fatal(err)
+		}
+		if files[i], err = os.ReadFile(filepath.Join(dir, FileName)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Read(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !bytes.Equal(files[0], files[1]) || bytes.Contains(files[1], []byte("maintenance")) {
+		t.Fatalf("the files differ:\n%s\n%s", files[0], files[1])
 	}
 }

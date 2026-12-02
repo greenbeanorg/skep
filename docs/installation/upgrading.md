@@ -58,6 +58,22 @@ all three backups are made before anything is restarted. An upgrade from
 0.1 takes the API-stop path, and a host that had no cluster has no cluster
 store to back up. There is no restore of the cluster store yet (step 8g).
 
+## To step 8f-2 or later: maintenance mode
+
+Nothing to do by hand; one node at a time. No node can be put into
+maintenance until every member runs a build that has it (the leader asks
+each of them). `agent.db` gets migration `0006`.
+
+**Before going back to an earlier package, clear maintenance on every
+node**: a build before step 8f-2 cannot read a snapshot (format 8) or a
+member entry that carries it. Once maintenance was ever set in a cluster
+that is not enough: the `member.maintenance` entries are in the log, where
+an earlier build's state machine stops at the first one it replays, and its
+`skep-cluster audit verify` and its service refuse the audit lines with the
+field `maintenance`. Such a node goes back only with its backups, or with
+`skep-cluster leave --wipe` and a new join. An earlier `skep-agent` also
+refuses the newer `agent.db` schema, as after any migration.
+
 ## To step 8d-1 or later: the guest inventory
 
 From step 8d-1 the cluster keeps a replicated inventory of every VM and

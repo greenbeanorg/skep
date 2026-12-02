@@ -115,7 +115,7 @@ func TestOutputKeepsPlainText(t *testing.T) {
 			calls += len(regexp.MustCompile(`output\(e, `).FindAll(b, -1))
 		}
 	}
-	if calls != 18 {
+	if calls != 19 {
 		t.Errorf("output is called %d times: add the new printer to these tests", calls)
 	}
 }

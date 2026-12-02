@@ -125,6 +125,10 @@ const (
 	// leader (step 8e-1, D8). The node is the calling key's, never the
 	// body's.
 	OpAPIKey = "api-key"
+	// OpMaintenance is an administrator's maintenance request passed by a
+	// member to the leader (step 8f-2, D8): the member it names, the actor
+	// and the request ID are the body's.
+	OpMaintenance = "maintenance"
 )
 
 // Operation says which kinds of key may call an operation.
@@ -169,6 +173,7 @@ var Operations = []Operation{
 	// Every key that may call status may ask what this build supports.
 	{Name: OpSupports, Joining: true, Member: true, Removing: true},
 	{Name: OpAPIKey, Member: true},
+	{Name: OpMaintenance, Member: true},
 }
 
 // Allowed reports whether a key of this kind may call the operation. An

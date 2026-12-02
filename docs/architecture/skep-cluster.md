@@ -351,6 +351,7 @@ forbidden`.
 | `api-key` | `POST /cluster/v1/api-key` | no | yes |
 | `peers-read` | `GET /cluster/v1/peers` | no | yes |
 | `guest-owner` | `GET /cluster/v1/guests/owner` | no | yes |
+| `maintenance` | `POST /cluster/v1/maintenance` | no | yes |
 
 `backup` (step 8f-1) is root-only: its answer holds every password hash.
 Its errors are `409 removed`, `joining` and `stalled` and `500 too_large`;
@@ -454,6 +455,7 @@ phase.
 | `guests-write` (passed to the leader, step 8d-1) | no | no | yes | no | the leader answers only after its barrier of the current term; the entry's owner is the node of the calling key, never the body |
 | `supports` (whether this build applies an entry type and version, step 8e-1) | no | yes | yes | yes | |
 | `api-key` (passed to the leader, step 8e-1) | no | no | yes | no | the leader answers only after its barrier and after every other member answered `supports` with true; the node is the calling key's, never the body |
+| `maintenance` (passed to the leader, step 8f-2) | no | no | yes | no | the leader answers only after its barrier and after every other member answered `supports` with true; the node it names, the actor and the request ID are the body's |
 
 The table is `raftnet.Operations`; the tests are driven from it. On a
 joining node that its own membership does not list yet, the admission's
@@ -535,12 +537,14 @@ cluster being upgraded still reads it:
 | 4 | 8b-2b | a member's next pin | a member rotates its key |
 | 5 | 8c-1 | users, users index, forgotten operation IDs | the state holds a user or forgot an ID |
 | 6 | 8d-1 | guests, reservations, guests index | a guest or a reservation exists, or the guests index is above 0 |
+| 7 | 8e-1 | a member's API pin | a member has an API pin |
+| 8 | 8f-2 | a member's maintenance flag and time | a member is in maintenance |
 
 ### The applied-membership file
 
 `membership.json` (ADR 0013 amendment 1, point 5): the cluster ID, the
 epoch, the log index it reflects, and every member entry (ID, name,
-address, pin, API pin, state), **no pending entry**; mode `0600`, written
+address, pin, API pin, state), **no pending entry** and no maintenance flag; mode `0600`, written
 by the service as the service account through a temporary file in the same
 directory, `fsync`, `rename`, `fsync` of the directory.
 
@@ -1191,6 +1195,35 @@ format are the document's. Three places make or read it:
 (0, 3 postponed, anything else failed). Its drain is in
 `internal/setup/drain.go`; see
 [skep-setup, "Upgrades"](../installation/skep-setup.md#upgrades).
+
+## Step 8f-2: maintenance mode (ADR 0013 amendment 12)
+
+Accepted 2026-12-02 (Andy, with the merge of PR #124); facts in
+[0013-evidence/8f2-facts-20261201.md](../decisions/0013-evidence/8f2-facts-20261201.md).
+
+**Entry.** `member.maintenance` version 1, `{node_id, on, at}`
+(`clusterstate/maintenance.go`): refused when the node is not a member
+(`not_found`) or not in state `member` (`invalid`); the value it already has
+changes nothing; otherwise the member's `maintenance` and `maintenance_at`, a
+membership change. A `member.removed` takes them along. Snapshot format 8
+while a member has it; `membership.json` never carries it. The cluster audit
+field `maintenance` is `on` or `off`.
+
+**Operations.** The socket's `maintenance` (the API account only: no root
+override), `{name, on, actor, request_id}`, and the peer operation of the
+same name. The leader writes the entry only after its barrier and after
+every other member answered `supports` with true (`Service.supportsGuard`,
+shared with `api-key`). A repeat by the caller is never safe: each call has
+its own operation ID, `maintenance:<node ID>:<uuid>`.
+
+**`peers-read`** carries `maintenance` and `maintenance_at` per member, this
+node's own too; the status carries them in the member entries.
+
+**The applier** (`internal/maintenance`, in skep-api, on every node) sets
+the agent's mode to this node's flag, only on an answer that is fresh,
+current, not joining, removed or stalled, and lists this node. Its health
+check is `cluster_maintenance`. The agent's side is in
+[the overview](overview.md#maintenance-mode-step-8f-2-adr-0013-amendment-12).
 
 ## Step 8d-1: the guest inventory
 

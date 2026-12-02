@@ -162,6 +162,32 @@ func agentDrain(ctx context.Context, socket, method string) (drainAnswer, error)
 	return a, err
 }
 
+// agentMaintenance reads the agent's maintenance mode (step 8f-2, D20).
+func agentMaintenance(ctx context.Context, socket string) (agentproto.Maintenance, error) {
+	var m agentproto.Maintenance
+	err := agentCall(ctx, socket, http.MethodGet, "/maintenance", nil, &m)
+	return m, err
+}
+
+// refuseInMaintenance refuses the join of a host in maintenance mode,
+// before the admission is read and before anything changes. An agent that
+// does not answer is refused as it is for its guest list.
+func refuseInMaintenance(ctx context.Context, e env, socket string) error {
+	m, err := e.agentMaintenance(ctx, socket)
+	if err != nil {
+		return fmt.Errorf("refused: join needs to read skep-agent's maintenance mode: %s; nothing was changed", termSafe(err.Error()))
+	}
+	if m.Enabled {
+		return errors.New("refused: this host is in maintenance mode: clear it first (skepctl cluster maintenance off NAME, or the API) and join again; nothing was changed")
+	}
+	return nil
+}
+
+// agentNotAnswering is the join's refusal for an agent it cannot read.
+func agentNotAnswering(err error) error {
+	return fmt.Errorf("refused: join needs the guest list from skep-agent: %s; nothing was changed", termSafe(err.Error()))
+}
+
 // isDrainActive reports whether err is the agent's 409 drain_active: a
 // drain of another reason is active.
 func isDrainActive(err error) bool {

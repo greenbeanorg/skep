@@ -1478,6 +1478,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/cluster/members/{name}/maintenance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The member's node name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Put a member into maintenance
+         * @description Requires `cluster:manage`. Takes no request body. The flag is
+         *     replicated; the member's skep-api applies it to its agent within
+         *     seconds. Its agent then refuses every new task with `503
+         *     node_draining` (details `reason` `maintenance` and `since`) except
+         *     the guest stops; cancellation, reads, running tasks and the agent's
+         *     own housekeeping go on. Nothing is written while any other member
+         *     does not answer or runs a build without maintenance mode: `503
+         *     no_quorum`, `details.outcome` `not_written`, naming it. A member
+         *     that is joining or being removed is `409 cluster_refused`. A degraded
+         *     session is refused before anything is sent. A call must not be
+         *     repeated by itself after `details.outcome` `unknown`: read the
+         *     cluster first.
+         */
+        post: operations["setMemberMaintenance"];
+        /**
+         * Take a member out of maintenance
+         * @description Requires `cluster:manage`. Takes no request body. The same rules as
+         *     setting it, the rule about members that do not answer included.
+         */
+        delete: operations["clearMemberMaintenance"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/metrics": {
         parameters: {
             query?: never;
@@ -2290,6 +2329,13 @@ export interface components {
              */
             api_pin?: string;
             voter: boolean;
+            /** @description The member is in maintenance (step 8f-2). */
+            maintenance: boolean;
+            /**
+             * Format: date-time
+             * @description When it was put into maintenance; absent while it is not.
+             */
+            maintenance_since?: string;
         };
         ClusterPending: {
             node_id: string;
@@ -2343,6 +2389,18 @@ export interface components {
             op_id: string;
             /** @description The member was the leader and handed the leadership over first. */
             handed_over: boolean;
+        };
+        ClusterMaintenance: {
+            node_id: string;
+            name: string;
+            maintenance: boolean;
+            cluster_id: string;
+            op_id: string;
+            /**
+             * @description unchanged means the member already had the value.
+             * @enum {string}
+             */
+            outcome: "applied" | "unchanged" | "duplicate";
         };
         ClusterGuest: {
             /** @description The guest's ID; absent for a reservation. */
@@ -5280,6 +5338,64 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ClusterRemoval"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["ClusterRefused"];
+            503: components["responses"]["ClusterNoQuorum"];
+        };
+    };
+    setMemberMaintenance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The member's node name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The member is in maintenance (outcome applied or unchanged). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterMaintenance"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["ClusterRefused"];
+            503: components["responses"]["ClusterNoQuorum"];
+        };
+    };
+    clearMemberMaintenance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The member's node name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The member is not in maintenance (outcome applied or unchanged). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterMaintenance"];
                 };
             };
             400: components["responses"]["InvalidRequest"];

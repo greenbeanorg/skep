@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
+	"time"
 
 	"github.com/greenbeanorg/skep/pkg/version"
 )
@@ -171,4 +172,17 @@ func WithCaller(ctx context.Context, c Caller) context.Context {
 func CallerFrom(ctx context.Context) (Caller, bool) {
 	c, ok := ctx.Value(contextKey{}).(Caller)
 	return c, ok
+}
+
+// Maintenance is the agent's answer of its maintenance operations (ADR 0013
+// amendment 12): Since and ChangedBy only while it is enabled.
+type Maintenance struct {
+	Enabled   bool       `json:"enabled"`
+	Since     *time.Time `json:"since,omitempty"`
+	ChangedBy string     `json:"changed_by,omitempty"`
+}
+
+// MaintenanceRequest is the body of maintenance-set; Enabled is required.
+type MaintenanceRequest struct {
+	Enabled *bool `json:"enabled"`
 }
