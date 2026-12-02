@@ -361,7 +361,13 @@ implemented:
   refuses new work; it stops no guest, and stopping guests stays possible.
   Accepted by Andy, 2026-12-01 (ADR 0013 amendment 12). A change of the
   cluster's flag is in every node's cluster audit with the user, a change of
-  the agent's mode in that agent's audit with the peer UID.
+  the agent's mode in that agent's audit with the peer UID. A compromised
+  member's `skep-cluster` can pass the peer operation `maintenance` to the
+  leader for any member under any actor name it writes in the body, as it
+  can `users-write` (for both the leader checks only the actor's form, not
+  that the user asked); the leader takes the origin from the calling key's
+  node, never the body, so the cluster audit records the origin node of
+  every entry.
 - For a cancellation the agent writes its own audit entry with the actor
   the API named, the peer UID it read from the kernel, the client's
   address, and the request ID. That entry is in `agent.db`, which

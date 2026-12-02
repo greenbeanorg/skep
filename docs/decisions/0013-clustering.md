@@ -3952,6 +3952,13 @@ set or clear its own agent's maintenance directly on the agent's socket,
 which it could already approximate by submitting tasks; the applier of an
 honest `skep-api` sets it back within seconds. The agent's audit names the
 peer UID, the cluster audit on every node the user and the request.
+A compromised member's `skep-cluster` can pass the peer operation
+`maintenance` to the leader for any member under any actor name it writes in
+the body, as it can `users-write`: for both the leader checks only the
+actor's form (`user:NAME`; `users-write` also accepts `local:UID`), not that
+the user asked, and takes the entry's origin from the calling key's node,
+never from the body, so the cluster audit records the origin node of every
+entry (fix round, F4).
 
 ### 6. Join, wipe, removal
 
