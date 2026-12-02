@@ -25,13 +25,18 @@ var (
 	system         = models.TaskActor{ID: audit.System, Name: audit.System}
 )
 
-// brokenStore fails every write while fail is set.
+// brokenStore fails every write while fail is set; before, when set, runs
+// at the start of every write.
 type brokenStore struct {
 	tasks.MaintenanceStore
-	fail bool
+	fail   bool
+	before func()
 }
 
 func (b *brokenStore) SetMaintenance(ctx context.Context, on bool, at time.Time, by string) error {
+	if b.before != nil {
+		b.before()
+	}
 	if b.fail {
 		return errors.New("disk full")
 	}
@@ -314,5 +319,90 @@ func TestMaintenanceBeforeTheQueue(t *testing.T) {
 	_, _, err = e.Submit(ctx, tasks.Request{Type: "vm.start", Actor: andy, PeerUID: peerUID})
 	if me := wantCode(t, err, models.CodeNodeDraining); me.Details["reason"] != "maintenance" {
 		t.Fatalf("%+v", me.Details)
+	}
+}
+
+// F2 of the 8f-2 fix round, V3: a slow agent.db write does not hold up
+// Submit or CurrentMaintenance; the value changes only after the write;
+// a second SetMaintenance waits for the first.
+func TestSetMaintenanceDoesNotHoldTheEngineDuringTheWrite(t *testing.T) {
+	db := openDB(t, filepath.Join(t.TempDir(), "agent.db"))
+	d, b := maintenanceEngine(t, db, true)
+	ctx := context.Background()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	b.before = func() {
+		blocked := false
+		once.Do(func() { blocked = true })
+		if blocked {
+			close(entered)
+			<-release
+		}
+	}
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
+	type result struct {
+		m   tasks.Maintenance
+		err error
+	}
+	first := make(chan result, 1)
+	go func() {
+		m, err := d.engine.SetMaintenance(ctx, true, apiMaintenance)
+		first <- result{m, err}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the store's write was not reached")
+	}
+	// During the write: Submit returns at once and sees the previous value.
+	submitted := make(chan error, 1)
+	go func() {
+		_, created, err := d.engine.Submit(ctx, tasks.Request{Type: "vm.start", Actor: andy, PeerUID: peerUID})
+		if err == nil && !created {
+			err = errors.New("not created")
+		}
+		submitted <- err
+	}()
+	select {
+	case err := <-submitted:
+		if err != nil {
+			t.Fatalf("Submit during the write: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Submit waited for the maintenance store's write")
+	}
+	if d.engine.CurrentMaintenance(ctx).Enabled {
+		t.Fatal("the value changed before the write ended")
+	}
+	// A second call waits for the first.
+	second := make(chan result, 1)
+	go func() {
+		m, err := d.engine.SetMaintenance(ctx, false, apiMaintenance)
+		second <- result{m, err}
+	}()
+	select {
+	case r := <-second:
+		t.Fatalf("a second SetMaintenance returned during the first's write: %+v", r)
+	case r := <-first:
+		t.Fatalf("the first SetMaintenance returned during its write: %+v", r)
+	case <-time.After(100 * time.Millisecond):
+	}
+	released = true
+	close(release)
+	r := <-first
+	if r.err != nil || !r.m.Enabled {
+		t.Fatalf("first: %+v", r)
+	}
+	r = <-second
+	if r.err != nil || r.m.Enabled || d.engine.CurrentMaintenance(ctx).Enabled {
+		t.Fatalf("second: %+v", r)
+	}
+	if n := d.count(`SELECT COUNT(*) FROM audit_log WHERE action LIKE 'node.maintenance.%'`); n != 2 {
+		t.Fatalf("maintenance audit entries: %d", n)
 	}
 }

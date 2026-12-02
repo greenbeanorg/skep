@@ -90,6 +90,10 @@ type Engine struct {
 	// maintenance is the maintenance mode, as maintenanceStore has it.
 	maintenance      Maintenance
 	maintenanceStore MaintenanceStore
+	// setMaintenanceMu serialises SetMaintenance, so that mu need not be
+	// held during the store's write. Lock order: setMaintenanceMu, then
+	// mu; never the other way round.
+	setMaintenanceMu sync.Mutex
 	// dequeued, when set (tests only, before Start), runs in a worker
 	// between taking a task off the queue and running it.
 	dequeued func(id string)

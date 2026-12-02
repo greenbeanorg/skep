@@ -70,14 +70,24 @@ func allowedInMaintenance(req Request) bool {
 // first: a failed write changes nothing and is the error. The value it
 // already has changes nothing and is not audited. Running tasks are not
 // touched.
+//
+// Calls are serialised by setMaintenanceMu; the engine's mu is not held
+// during the store's write or the audit entry, so a slow agent.db write
+// does not hold up Submit (F2 of the 8f-2 fix round). Until the write has
+// succeeded, Submit sees the previous value.
 func (e *Engine) SetMaintenance(ctx context.Context, on bool, by DrainActor) (Maintenance, error) {
 	if by.Actor.ID == "" || by.Actor.Name == "" {
 		return Maintenance{}, audit.ErrActorRequired
 	}
+	e.setMaintenanceMu.Lock()
+	defer e.setMaintenanceMu.Unlock()
+	// Only SetMaintenance changes e.maintenance, and it holds
+	// setMaintenanceMu: what is read here stays current until the end.
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.maintenance.Enabled == on {
-		return e.maintenance, nil
+	cur := e.maintenance
+	e.mu.Unlock()
+	if cur.Enabled == on {
+		return cur, nil
 	}
 	if e.maintenanceStore == nil {
 		return Maintenance{}, errors.New("tasks: no maintenance store")
@@ -86,12 +96,14 @@ func (e *Engine) SetMaintenance(ctx context.Context, on bool, by DrainActor) (Ma
 	if err := e.maintenanceStore.SetMaintenance(ctx, on, now, by.Actor.Name); err != nil {
 		return Maintenance{}, fmt.Errorf("tasks: save the maintenance mode: %w", err)
 	}
-	since, action := e.maintenance.Since, ActionMaintenanceCleared
-	e.maintenance = Maintenance{}
+	since, action, next := cur.Since, ActionMaintenanceCleared, Maintenance{}
 	if on {
 		since, action = now, ActionMaintenanceSet
-		e.maintenance = Maintenance{Enabled: true, Since: now, ChangedBy: by.Actor.Name}
+		next = Maintenance{Enabled: true, Since: now, ChangedBy: by.Actor.Name}
 	}
+	e.mu.Lock()
+	e.maintenance = next
+	e.mu.Unlock()
 	entry := audit.Entry{ActorID: by.Actor.ID, ActorName: by.Actor.Name, PeerUID: by.PeerUID, Action: action,
 		ResourceType: "node", ResourceID: e.nodeID, Phase: audit.Finished, Outcome: audit.Success, RequestID: by.RequestID,
 		Details: map[string]any{"since": since}}
@@ -99,7 +111,7 @@ func (e *Engine) SetMaintenance(ctx context.Context, on bool, by DrainActor) (Ma
 		e.log.Error("tasks: write the maintenance mode's audit entry", "action", action, "error", err)
 	}
 	e.log.Info("maintenance mode changed", "enabled", on, "since", since, "actor_id", by.Actor.ID, "peer_uid", by.PeerUID)
-	return e.maintenance, nil
+	return next, nil
 }
 
 // CurrentMaintenance returns the maintenance mode.
