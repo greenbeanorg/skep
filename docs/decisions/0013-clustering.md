@@ -3957,7 +3957,9 @@ peer UID, the cluster audit on every node the user and the request.
 
 `skep-cluster join` reads the agent's maintenance right after its root check
 and before the admission: in maintenance it is refused (exit 1) and nothing
-changed; an agent that cannot be read is refused as for the guest list.
+changed; an agent whose maintenance cannot be read is refused, and the
+refusal names that read ("join needs to read skep-agent's maintenance mode:
+ERR; nothing was changed"; fix round, F3).
 `leave --wipe` makes a new one-node cluster without the flag, and
 `skep-api` clears the agent's within a minute; its closing text says so. A
 member removed while in maintenance: its flag goes with its member entry,
