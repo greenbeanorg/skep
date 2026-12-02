@@ -454,9 +454,14 @@ it:
    same way;
 8. polls the agent's socket, up to 200 s, until it answers and reports the
    new build in `Skep-Agent-Version` (unless 4 did), then reports the
-   agent's health. **On a node in maintenance mode the health is `degraded`,
-   so the upgrade ends here with exit 4** although the services run the new
-   build (backlog). The agent serves its socket only after its start-up
+   agent's health. Anything but `ok` ends the upgrade here with exit 4,
+   with one exception: on a node in maintenance mode the health is
+   `degraded` by the agent's check `maintenance`, and when that check is
+   the only one that reports a problem (and is not critical) the upgrade
+   prints `agent health: degraded only by maintenance mode: accepted (the
+   node stays in maintenance)` and goes on. `degraded` by any other check,
+   alone or beside `maintenance`, or `unavailable`, is still exit 4.
+   Setup decides from the checks' names, never their texts. The agent serves its socket only after its start-up
    work, which includes completing any jail stop the restart interrupted
    (up to about 190 s per jail with the default timeouts; ADR 0010
    amendment aa). After 30 s without an answer upgrade prints one line

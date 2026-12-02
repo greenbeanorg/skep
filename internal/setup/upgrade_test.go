@@ -194,8 +194,10 @@ type fakeAgent struct {
 	buildErr, healthErr error
 }
 
-func (a fakeAgent) Build(context.Context) (string, error)  { return a.build, a.buildErr }
-func (a fakeAgent) Health(context.Context) (string, error) { return a.health, a.healthErr }
+func (a fakeAgent) Build(context.Context) (string, error) { return a.build, a.buildErr }
+func (a fakeAgent) Health(context.Context) (AgentHealth, error) {
+	return AgentHealth{Status: a.health}, a.healthErr
+}
 
 // seqAgent answers Build from a sequence: an error until the sequence
 // says otherwise, the old build before the restart, the new one after.
@@ -204,6 +206,9 @@ type seqAgent struct {
 	builds []string // "" means no answer
 	n      *int
 	health string
+	// problems are the checks that report a problem (F1 of the 8f-2
+	// fix round).
+	problems []HealthProblem
 }
 
 func (a seqAgent) Build(context.Context) (string, error) {
@@ -217,7 +222,9 @@ func (a seqAgent) Build(context.Context) (string, error) {
 	}
 	return a.builds[i], nil
 }
-func (a seqAgent) Health(context.Context) (string, error) { return a.health, nil }
+func (a seqAgent) Health(context.Context) (AgentHealth, error) {
+	return AgentHealth{Status: a.health, Problems: a.problems}, nil
+}
 
 var newBuild = version.Info{Version: "0.1.1", Commit: "abc1234"}
 
@@ -714,8 +721,8 @@ func TestUpgradeAgentNotBackIsIncomplete(t *testing.T) {
 
 type healthErrAgent struct{ seqAgent }
 
-func (healthErrAgent) Health(context.Context) (string, error) {
-	return "", errors.New("connection reset")
+func (healthErrAgent) Health(context.Context) (AgentHealth, error) {
+	return AgentHealth{}, errors.New("connection reset")
 }
 
 func TestUpgradeUnknownOldBuild(t *testing.T) {
@@ -755,8 +762,8 @@ func TestSocketAgent(t *testing.T) {
 	if b, err := a.Build(context.Background()); err != nil || b != "0.1.0+dd7a8b6" {
 		t.Fatalf("build %q %v", b, err)
 	}
-	if s, err := a.Health(context.Background()); err != nil || s != "ok" {
-		t.Fatalf("health %q %v", s, err)
+	if s, err := a.Health(context.Background()); err != nil || s.Status != "ok" || len(s.Problems) != 0 {
+		t.Fatalf("health %+v %v", s, err)
 	}
 	if _, err := (SocketAgent{Path: filepath.Join(dir, "none.sock")}).Build(context.Background()); err == nil {
 		t.Fatal("no socket, no error")
@@ -1050,11 +1057,11 @@ func (a startedAgent) Build(context.Context) (string, error) {
 	return "0.1.1+abc1234", nil
 }
 
-func (a startedAgent) Health(context.Context) (string, error) {
+func (a startedAgent) Health(context.Context) (AgentHealth, error) {
 	if !a.up() {
-		return "", errors.New("connection refused")
+		return AgentHealth{}, errors.New("connection refused")
 	}
-	return "ok", nil
+	return AgentHealth{Status: "ok"}, nil
 }
 
 // A6: a database without a tasks table is an error, not "no tasks".

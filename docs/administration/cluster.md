@@ -768,10 +768,13 @@ show`; do not repeat the call blindly.
 `cluster_maintenance` says when the cluster's flag and the agent's have
 differed for more than 10 s.
 
-**Upgrade.** `skep-setup upgrade` says that the node stays in maintenance.
-**It then ends with exit code 4** ("health is degraded") although every step
-ran, because the agent's health is `degraded` in maintenance: check
-`skep-setup check`, or clear maintenance before the upgrade.
+**Upgrade.** `skep-setup upgrade` says that the node stays in maintenance,
+and **ends with exit code 0**: the agent's health is `degraded` in
+maintenance, and when the check `maintenance` is the only one that reports a
+problem the upgrade prints "agent health: degraded only by maintenance mode:
+accepted (the node stays in maintenance)" and goes on to its last steps. Any
+other problem in the agent's health still ends it with exit code 4. The node
+is still in maintenance afterwards; clear it when you are ready.
 
 **Join, wipe, removal.** `skep-cluster join` is refused while the host is in
 maintenance: clear it first. `leave --wipe` ends it: the new one-node

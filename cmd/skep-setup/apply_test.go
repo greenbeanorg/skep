@@ -270,8 +270,10 @@ func TestApplyReportsModulesNotLoaded(t *testing.T) {
 // okAgent is an agent that answers on its socket.
 type okAgent struct{}
 
-func (okAgent) Build(context.Context) (string, error)  { return selfBuild(), nil }
-func (okAgent) Health(context.Context) (string, error) { return "ok", nil }
+func (okAgent) Build(context.Context) (string, error) { return selfBuild(), nil }
+func (okAgent) Health(context.Context) (setup.AgentHealth, error) {
+	return setup.AgentHealth{Status: "ok"}, nil
+}
 func (okAgent) Drain(context.Context) (setup.DrainStatus, error) {
 	return setup.DrainStatus{}, &setup.AgentError{Status: 404}
 }

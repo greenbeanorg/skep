@@ -42,7 +42,8 @@ const (
 	// or skep_agent failed (it may have taken effect), the agent was stopped and did not
 	// come back as the new build (its start or its check failed), skep_api
 	// did not come up after the agent's restart, the agent's socket did
-	// not answer within the wait, or health was not ok.
+	// not answer within the wait, or health was not ok (degraded by
+	// maintenance mode alone is accepted).
 	// For apply, rollback and remove: a failure after changing something.
 	exitIncomplete = 4
 )

@@ -3967,12 +3967,17 @@ its agent stays in maintenance until `leave --wipe`.
 ### 7. Upgrade
 
 `skep-setup upgrade` prints one line when the node is in maintenance and
-goes on; `skep-setup check` prints the state. **As built, an upgrade of a
-node in maintenance ends with exit code 4** although every step ran: its
-last check wants the agent's health `ok`, and the check `maintenance` makes
-it `degraded` (the import of a 0.1 host's users, after it, is then not run).
-Not changed here (nothing else in `skep-setup` changes in this step): see
-the backlog.
+goes on; `skep-setup check` prints the state. **An upgrade of a node in
+maintenance ends with exit code 0** (changed in the review round, Andy
+2026-12-01): the agent's check `maintenance` makes its health `degraded`,
+and the upgrade's last check accepts a `degraded` health when every check
+that reports a problem is `maintenance` (by name) and none is critical. It
+then prints "agent health: degraded only by maintenance mode: accepted (the
+node stays in maintenance)" and runs the steps after the check (the import
+of a 0.1 host's users). Setup reads the checks' names and critical flags,
+never their texts. Any other `degraded` (another check reports a problem,
+alone or beside `maintenance`) and `unavailable` end with exit code 4 as
+before. The agent's check is unchanged.
 
 ### 8. Mixed builds and going back
 

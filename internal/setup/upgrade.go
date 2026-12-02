@@ -3,7 +3,6 @@ package setup
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +20,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/agentproto"
 	"github.com/greenbeanorg/skep/internal/config"
 	"github.com/greenbeanorg/skep/internal/dbbackup"
+	"github.com/greenbeanorg/skep/pkg/models"
 	"github.com/greenbeanorg/skep/pkg/version"
 
 	_ "modernc.org/sqlite" // read-only look at the agent's tasks
@@ -44,8 +44,8 @@ type Agent interface {
 	// Build returns the running agent's build ID.
 	Build(ctx context.Context) (string, error)
 	// Health returns the agent's health status ("ok", "degraded",
-	// "unavailable").
-	Health(ctx context.Context) (string, error)
+	// "unavailable") and the names of the checks that report a problem.
+	Health(ctx context.Context) (AgentHealth, error)
 	// Maintenance reads the agent's maintenance mode (step 8f-2, D19).
 	// Setup never sets it.
 	Maintenance(ctx context.Context) (MaintenanceStatus, error)
@@ -87,22 +87,6 @@ func (s SocketAgent) Build(ctx context.Context) (string, error) {
 		return "", errors.New("the agent does not report its build (older than 0.1.0)")
 	}
 	return b, nil
-}
-
-// Health implements Agent.
-func (s SocketAgent) Health(ctx context.Context) (string, error) {
-	resp, err := s.get(ctx, "/health")
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	var h struct {
-		Status string `json:"status"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&h); err != nil {
-		return "", err
-	}
-	return h.Status, nil
 }
 
 // Upgrader is skep-setup upgrade: after "pkg upgrade skep" replaced the
@@ -204,7 +188,8 @@ func (r *UpgradeRefusal) Error() string {
 // skep_agent was stopped and did not come back as the new
 // build (its start or its check failed), skep_api did not come up after
 // the agent's restart, the agent did not answer on its socket within the
-// wait, or its health was not ok. skep-setup exits 4 for it.
+// wait, or its health was not ok (a health degraded by maintenance mode
+// alone is accepted). skep-setup exits 4 for it.
 type UpgradeIncomplete struct {
 	// Problem says what could not be verified; Check says what to look at.
 	Problem, Check string
@@ -598,16 +583,22 @@ func (u *Upgrader) finish(nctx context.Context, want, dir string, agentAnswered 
 					"stops and will answer when they end; then service skep_agent status and skep-setup check"}
 		}
 	}
-	status, err := u.Agent.Health(nctx)
+	health, err := u.Agent.Health(nctx)
 	if err != nil {
 		return &UpgradeIncomplete{
 			Problem: fmt.Sprintf("the services restarted at %s, but the agent's health is unknown: %v (backups in %s)", want, err, dir),
 			Check:   "the agent's log (/var/log/daemon.log) and skep-setup check"}
 	}
-	u.printf("  health: %s\n", status)
-	if status != "ok" {
+	u.printf("  health: %s\n", health.Status)
+	switch {
+	case health.Status == models.HealthOK:
+	case health.OnlyMaintenance():
+		// A node in maintenance stays in it across the upgrade (D19);
+		// its own check is the only problem (F1 of the fix round).
+		u.printf("  agent health: degraded only by maintenance mode: accepted (the node stays in maintenance)\n")
+	default:
 		return &UpgradeIncomplete{
-			Problem: fmt.Sprintf("the services restarted at %s, but health is %s (backups in %s)", want, status, dir),
+			Problem: fmt.Sprintf("the services restarted at %s, but health is %s (backups in %s)", want, health.Status, dir),
 			Check:   u.modulesHint(nctx) + "skep-setup check and the agent's log (/var/log/daemon.log)"}
 	}
 	// 10. The import of the host's users (D13).
@@ -1035,10 +1026,10 @@ func (u *Upgrader) restoreAPI(ctx context.Context, want string, cause error, sta
 		return fmt.Errorf("%w; and skep_api could not be %s: %v (%s it by hand: service skep_api %s); %s", cause, again, problem, verb, verb, state)
 	}
 	u.printf("  service skep_api %s (after the failure)\n", verb)
-	if status, err := u.Agent.Health(rctx); err != nil {
+	if health, err := u.Agent.Health(rctx); err != nil {
 		u.printf("  agent health: unknown (%v)\n", err)
 	} else {
-		u.printf("  agent health: %s\n", status)
+		u.printf("  agent health: %s\n", health.Status)
 	}
 	after := "skep_api was " + again + "; " + state
 	var r *UpgradeRefusal

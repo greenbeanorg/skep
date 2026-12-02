@@ -182,8 +182,10 @@ func (agentFunc) Maintenance(ctx context.Context) (MaintenanceStatus, error) {
 func (agentFunc) SetDrain(ctx context.Context) (DrainStatus, error) { return noDrain{}.Drain(ctx) }
 func (agentFunc) ClearDrain(ctx context.Context) error              { return noDrain{}.ClearDrain(ctx) }
 
-func (f agentFunc) Build(context.Context) (string, error)  { return "", f() }
-func (f agentFunc) Health(context.Context) (string, error) { return "ok", f() }
+func (f agentFunc) Build(context.Context) (string, error) { return "", f() }
+func (f agentFunc) Health(context.Context) (AgentHealth, error) {
+	return AgentHealth{Status: "ok"}, f()
+}
 
 // D8: the administrator waits for skep-cluster's leader; without one the
 // error says so and no admin create runs.

@@ -101,8 +101,7 @@ procedure, and results recorded as it describes are welcome.
   accepts. Restoring the copy is step 8g, not built yet.
   Step 8f-2 adds **maintenance mode** (`skepctl cluster maintenance on|off
   NAME`): while any member of the cluster does not answer, no node can enter
-  or leave it; an upgrade of a node in maintenance ends with exit 4 (health
-  degraded) although it ran; no web page and no command on the host sets it;
+  or leave it; no web page and no command on the host sets it;
   and after it was used, going back to an earlier package needs more than
   clearing it
   ([upgrading](../../installation/upgrading.md#to-step-8f-2-or-later-maintenance-mode)).
