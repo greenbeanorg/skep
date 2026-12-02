@@ -175,7 +175,7 @@ func agentMaintenance(ctx context.Context, socket string) (agentproto.Maintenanc
 func refuseInMaintenance(ctx context.Context, e env, socket string) error {
 	m, err := e.agentMaintenance(ctx, socket)
 	if err != nil {
-		return agentNotAnswering(err)
+		return fmt.Errorf("refused: join needs to read skep-agent's maintenance mode: %s; nothing was changed", termSafe(err.Error()))
 	}
 	if m.Enabled {
 		return errors.New("refused: this host is in maintenance mode: clear it first (skepctl cluster maintenance off NAME, or the API) and join again; nothing was changed")

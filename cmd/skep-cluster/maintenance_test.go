@@ -42,11 +42,12 @@ func TestJoinRefusedInMaintenance(t *testing.T) {
 	if err := run(context.Background(), args, w.env(1001)); err == nil || !strings.Contains(err.Error(), "root") || w.maintenanceReads != 0 {
 		t.Fatalf("%v, %d reads", err, w.maintenanceReads)
 	}
-	// The agent does not answer: the refusal the guest list has.
+	// The agent does not answer: the refusal names the maintenance read
+	// (F3 of the 8f-2 fix round), not the guest list.
 	w, e, args := joinWorld(t, stageResult{})
 	w.maintenanceErr = errors.New("cannot reach skep-agent")
 	if err := run(context.Background(), args, e); err == nil ||
-		err.Error() != "refused: join needs the guest list from skep-agent: cannot reach skep-agent; nothing was changed" ||
+		err.Error() != "refused: join needs to read skep-agent's maintenance mode: cannot reach skep-agent; nothing was changed" ||
 		w.guestReads != 0 || drainCalls(w) != "" || len(w.serviceActions) != 0 {
 		t.Fatalf("%v", err)
 	}
