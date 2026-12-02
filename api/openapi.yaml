@@ -79,7 +79,9 @@ info:
     no_quorum` when the reservation cannot be committed; in each case the
     host is not asked). `GET /cluster/guests` lists the inventory. While
     the host's agent is draining (an upgrade or a join), a new task
-    answers `503 node_draining` with the reason and the expiry.
+    answers `503 node_draining` with the reason and the expiry; while the
+    node is in maintenance mode, every new task but the guest stops
+    answers `503 node_draining` with the reason `maintenance` and `since`.
 
     **Authorization.** Every user has one role, and a role is a set of
     permission strings. Each endpoint requires one permission (listed in
