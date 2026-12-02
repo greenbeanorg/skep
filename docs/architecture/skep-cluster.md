@@ -1198,7 +1198,7 @@ format are the document's. Three places make or read it:
 
 ## Step 8f-2: maintenance mode (ADR 0013 amendment 12)
 
-Proposed 2026-12-01; facts in
+Accepted 2026-12-02 (Andy, with the merge of PR #124); facts in
 [0013-evidence/8f2-facts-20261201.md](../decisions/0013-evidence/8f2-facts-20261201.md).
 
 **Entry.** `member.maintenance` version 1, `{node_id, on, at}`

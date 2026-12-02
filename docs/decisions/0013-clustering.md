@@ -68,8 +68,8 @@
   backup of the cluster store and the drain clear by reason, splits step
   8f into 8f-1 and 8f-2, and holds Andy's rules for maintenance mode
   (8f-2). The passages it changes are marked "Amended (amendment 11)".
-- **Amendment 12 (2026-12-01)** is **Proposed** (accepted by approving the
-  merge of the step 8f-2 PR). It records maintenance mode: the replicated
+- **Amendment 12 (2026-12-01)** is **Accepted** 2026-12-02 (Andy, with the
+  merge of PR #124). It records maintenance mode: the replicated
   flag `member.maintenance`, `skep-api` applying it to its own agent, the
   agent's persisted mode and its refusal rule. It is at the end of this
   document; the passages it changes are marked "Amended (amendment 12)".
@@ -3833,11 +3833,11 @@ did before this step (`internal/api/guests.go`); the step adds tests.
 Maintenance mode (8f-2); restore (8g); a copy of the cluster audit; the
 name of who set a drain in the refusal's details.
 
-## Amendment 12 (2026-12-01, Proposed)
+## Amendment 12 (2026-12-01, Accepted)
 
 Written with the build of step 8f-2, from the fixed decisions D1 to D30 of
-that run. **Status: Proposed; accepted by approving the merge of the step
-8f-2 PR.** The facts it rests on are in
+that run. **Status: Accepted 2026-12-02 (Andy, with the merge of PR #124).**
+The facts it rests on are in
 [0013-evidence/8f2-facts-20261201.md](0013-evidence/8f2-facts-20261201.md).
 The passages it changes are marked "Amended (amendment 12)".
 
