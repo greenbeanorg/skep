@@ -798,6 +798,13 @@ keeps only the new pin while `node.key` has the old one) is done at the
 next round (`TestRotationLostRename`). `rotationEnded` reads `node.key`'s
 pin from the disk and never deletes `node.key.next` while it may be the
 only copy of a pinned key; `AbortRotation` also decides from the disk.
+The rotation step decides from one consistent view of the state machine
+(this node's member entry and whether its own `member.key_add` applied,
+read under one lock by `Machine.ViewAndOp`, sweep finding D1 of
+2026-12-03), ends a rotation as aborted only in phase `aborting` (in phase
+`rotating` it keeps both files and says so under the `key_rotation`
+health check), and `rotationEnded` keeps `node.key.next` while this
+node's applied member entry pins it (`TestRotationStepReadsOneView`).
 
 **Who decides.** The rotating node asks; the leader proposes. `key-add`
 and `key-abort` are member-key peer operations, and the leader takes the

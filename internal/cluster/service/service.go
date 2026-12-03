@@ -168,6 +168,12 @@ type Service struct {
 	// node's rotation; returning true stops the node's rotation work
 	// there (a crash point).
 	afterRotateStep func(step string) bool
+	// afterRotateView is a test hook, called by the rotation step right
+	// after it read the state machine.
+	afterRotateView func()
+	// rotStuck is why the rotation step left this node's rotation alone
+	// (shown under key_rotation); a change of the rotation clears it.
+	rotStuck string
 	// syncDir fsyncs a directory (layout.SyncDir; a test makes it fail).
 	syncDir func(dir string) error
 	// noticeBusy is set while a removed notice is being checked.
@@ -554,7 +560,7 @@ func (s *Service) Health(context.Context) models.Health {
 
 	problem = ""
 	if view.Stalled == nil && stats.LeaderID != "" && js == nil {
-		mem, ok := s.machine.Member(s.cfg.NodeID)
+		mem, ok := memberOf(view, s.cfg.NodeID)
 		switch {
 		case !ok:
 			problem = "this node (" + s.cfg.NodeID + ") has no member entry in the replicated state"
@@ -638,6 +644,11 @@ func (s *Service) Health(context.Context) models.Health {
 	for _, p := range s.rotationProgress(view) {
 		problem = appendProblem(problem, p)
 	}
+	s.mu.Lock()
+	if s.rotStuck != "" {
+		problem = appendProblem(problem, s.rotStuck)
+	}
+	s.mu.Unlock()
 	h.Record("key_rotation", false, problem)
 
 	// Clock offsets from this node's point of view (D3 of step 8b-2b).
