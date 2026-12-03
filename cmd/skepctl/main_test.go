@@ -22,8 +22,12 @@ import (
 	"github.com/greenbeanorg/skep/internal/api"
 	"github.com/greenbeanorg/skep/internal/apidb"
 	"github.com/greenbeanorg/skep/internal/auth"
+	"github.com/greenbeanorg/skep/internal/cluster/clustertest"
+	"github.com/greenbeanorg/skep/internal/cluster/guestapi"
+	"github.com/greenbeanorg/skep/internal/cluster/memberapi"
 	"github.com/greenbeanorg/skep/internal/ctlstate"
 	"github.com/greenbeanorg/skep/internal/database"
+	"github.com/greenbeanorg/skep/internal/guestinv"
 	"github.com/greenbeanorg/skep/internal/termpass"
 	"github.com/greenbeanorg/skep/migrations"
 	"github.com/greenbeanorg/skep/pkg/client"
@@ -95,6 +99,9 @@ type stack struct {
 	srv      *httptest.Server
 	fakeVMs  *fakeVMs
 	requests atomic.Int32
+	// other answers a request instead of this node's skep-api (the
+	// forwarding to another node, in the --node tests); nil never does.
+	other func(w http.ResponseWriter, r *http.Request) bool
 }
 
 func newStack(t *testing.T) *stack { return newStackWith(t, nil) }
@@ -119,12 +126,15 @@ func newStackWith(t *testing.T, cert **tls.Certificate) *stack {
 		t.Fatal(err)
 	}
 	access := apidb.NewAccessLog(db)
-	store := apidb.NewUserStore(db)
-	users := auth.NewUsers(store, hasher, access, quiet)
+	// The users live in a real one-node skep-cluster (step 8c-1).
+	node := clustertest.Start(t)
+	ustack := node.Users(t, db)
+	store := ustack.Store
+	users := auth.NewUsers(store, ustack.Writer, hasher, access, quiet)
 	throttle := auth.DefaultThrottleConfig()
 	throttle.PerAddress = 1000
 	authn, err := auth.NewAuthenticator(auth.AuthenticatorOptions{
-		Users: store, Sessions: apidb.NewSessionStore(db), Hasher: hasher, Audit: access, Throttle: throttle,
+		Users: store, Writer: ustack.Writer, Sessions: apidb.NewSessionStore(db), Hasher: hasher, Audit: access, Throttle: throttle,
 		Session: auth.SessionConfig{IdleTimeout: auth.DefaultIdleTimeout, AbsoluteTimeout: auth.DefaultAbsoluteTimeout},
 		Logger:  quiet,
 	})
@@ -139,10 +149,15 @@ func newStackWith(t *testing.T, cert **tls.Certificate) *stack {
 	vms := &fakeVMs{}
 	h := api.NewHandler(api.Options{
 		Backend: fakeBackend{}, VMs: vms, Auth: authn, Users: users, Audit: access, AuditLog: access, Logger: quiet,
+		Cluster: memberapi.NewClient(node.Socket),
+		Guests:  guestinv.Service{Inventory: guestinv.New(guestapi.NewClient(node.Socket), quiet)},
 	})
 	s := &stack{db: db, authn: authn, fakeVMs: vms}
 	s.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.requests.Add(1)
+		if s.other != nil && s.other(w, r) {
+			return
+		}
 		h.ServeHTTP(w, r)
 	}))
 	if cert == nil {
@@ -190,6 +205,8 @@ type terminal struct {
 	passwords []string
 	confirm   *bool // nil: no terminal
 	prompts   []string
+	// lines answer readLine; none: no terminal.
+	lines []string
 }
 
 func (term *terminal) env(stateDir string, stdin string, stdout, stderr io.Writer) env {
@@ -210,6 +227,15 @@ func (term *terminal) env(stateDir string, stdin string, stdout, stderr io.Write
 				return false, termpass.ErrNoTerminal
 			}
 			return *term.confirm, nil
+		},
+		readLine: func(_ context.Context, prompt string) (string, error) {
+			term.prompts = append(term.prompts, prompt)
+			if len(term.lines) == 0 {
+				return "", termpass.ErrNoTerminal
+			}
+			l := term.lines[0]
+			term.lines = term.lines[1:]
+			return l, nil
 		},
 	}
 }
@@ -298,7 +324,7 @@ func TestLoginTrustOnFirstUseAndReadCommands(t *testing.T) {
 	if strings.Contains(out, "\u202e") || !strings.Contains(out, "a bidi override") {
 		t.Errorf("a format character from the server reached the terminal:\n%s", out)
 	}
-	if _, _, err = skepctl(stateDir, nil, "", "hardware", "--node", "node-9"); err == nil || !strings.Contains(err.Error(), "404") {
+	if _, _, err = skepctl(stateDir, nil, "", "hardware", "--node", "00000000-0000-4000-8000-000000000009"); err == nil || !strings.Contains(err.Error(), "404") {
 		t.Errorf("hardware of an unknown node: %v", err)
 	}
 	out, errOut, err = skepctl(stateDir, nil, "", "tasks", "list", "--status", "succeeded", "--limit", "5")

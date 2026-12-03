@@ -14,7 +14,8 @@ trust on first use that pins the SHA-256 of the server's public key
 TLS client (see [below](#operator-supplied-certificates)). There is no
 flag that skips both.
 
-Validated on FreeBSD 15.1-RELEASE: as an ordinary user with the API on
+Validated on FreeBSD 15.1-RELEASE in a lab VM nested under KVM
+(`hearst`), not on bare metal: as an ordinary user with the API on
 loopback, and against the `skep_api` rc.d service from another host; see
 [tests/integration/skepctl](../../tests/integration/skepctl/README.md).
 
@@ -24,16 +25,16 @@ loopback, and against the `skep_api` rc.d service from another host; see
 skepctl login --server HOST[:PORT] --username NAME [--password-stdin] [--trust-key PIN]
 skepctl logout [--server HOST[:PORT]]
 
-skepctl system [--json]
-skepctl hardware [--node ID] [--json]
-skepctl tasks list [--status S] [--limit N] [--cursor C] [--json]
-skepctl tasks show ID [--json]
+skepctl system [--node NODE] [--json]
+skepctl hardware [--node NODE] [--json]
+skepctl tasks list [--node NODE] [--status S] [--limit N] [--cursor C] [--json]
+skepctl tasks show ID [--node NODE] [--json]
 skepctl audit list [--limit N] [--cursor C] [--json]
 skepctl version
 
-skepctl vm list [--json]
+skepctl vm list [--node NODE] [--json]
 skepctl vm show VM [--json]
-skepctl vm create -f FILE [--wait] [--json]
+skepctl vm create -f FILE [--node NODE] [--wait] [--json]
 skepctl vm start VM [--wait] [--json]
 skepctl vm stop VM [--timeout SECONDS] [--wait] [--json]
 skepctl vm force-stop VM [--wait] [--json]
@@ -45,6 +46,12 @@ skepctl vm snapshot list VM [--json]
 skepctl vm snapshot create VM NAME [--description TEXT] [--wait] [--json]
 skepctl vm snapshot rollback VM SNAPSHOT [--destroy-newer] [--wait] [--json]
 skepctl vm snapshot delete VM SNAPSHOT [--wait] [--json]
+
+skepctl cluster show [--json]
+skepctl cluster guests [--json]
+skepctl cluster admit REQUEST [--json]
+skepctl cluster withdraw NAME [--json]
+skepctl cluster remove NAME [--cluster-id ID] [--json]
 ```
 
 - The port defaults to `8443`. Only `https` is accepted.
@@ -56,6 +63,13 @@ skepctl vm snapshot delete VM SNAPSHOT [--wait] [--json]
   characters in values from the server become spaces and Unicode format
   characters (such as the bidirectional overrides) are removed; `--json`
   is not changed.
+- `NODE` is another node of the cluster, by its node ID or the member name
+  `skepctl cluster show` lists; the server asks that node. `vm list` lists
+  its VMs and `vm create` creates the VM on it. Every other `vm` command
+  (and `vm snapshot`) takes `--node NODE` too: the node on which the VM's
+  **name** is looked up. The operation itself goes by the VM's ID, which
+  the server routes to the node that has the VM, so with an ID `--node` is
+  not needed. Without `--node` everything is about the node you talk to.
 - What a user may read is decided by the server: a `viewer` gets `403` from
   `audit list`, for example.
 - `VM` is a VM's ID or its name. A write prints the task it started;
@@ -72,6 +86,16 @@ skepctl vm snapshot delete VM SNAPSHOT [--wait] [--json]
   the reminder that a clone is the same guest, with the source's
   hostname, SSH host keys, and machine ID. With `--json`, the reminder
   goes to standard error. Snapshots and clones need a ZFS pool.
+- `cluster` (step 8c-2): `show` needs `system:read`; `admit`, `withdraw`,
+  `remove` and `maintenance` need `cluster:manage` (the `admin` role). `admit` prints
+  the host's name, node ID, address and pin, asks you to compare the pin
+  with the one the host shows on its own console, then prints the
+  admission and the `skep-cluster join` command. `remove` shows the member
+  and asks for the cluster ID on the terminal (or takes `--cluster-id`),
+  and waits up to two minutes for the answer. `maintenance on|off NAME`
+  puts a member into maintenance or takes it out
+  ([Maintenance mode](cluster.md#maintenance-mode-step-8f-2)). See [Joining hosts into a
+  cluster](cluster.md#through-the-api-and-skepctl-step-8c-2).
 
 ## First login: trusting the server's key
 

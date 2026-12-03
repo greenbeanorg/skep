@@ -249,8 +249,7 @@ func (c *Client) Session(ctx context.Context) (models.SessionResponse, error) {
 
 // System returns the system document of the node.
 func (c *Client) System(ctx context.Context) (models.System, error) {
-	var out models.System
-	return out, c.do(ctx, http.MethodGet, "/system", nil, nil, &out)
+	return c.Node("").System(ctx)
 }
 
 // Hardware returns the hardware discovery result of a node.
@@ -261,24 +260,19 @@ func (c *Client) Hardware(ctx context.Context, nodeID string) (models.Hardware, 
 
 // Tasks returns one page of tasks, newest first.
 func (c *Client) Tasks(ctx context.Context, opts models.TaskListOptions) (models.TaskList, error) {
-	q := url.Values{}
-	if opts.Status != "" {
-		q.Set("status", string(opts.Status))
-	}
-	if opts.Limit > 0 {
-		q.Set("limit", strconv.Itoa(opts.Limit))
-	}
-	if opts.Cursor != "" {
-		q.Set("cursor", opts.Cursor)
-	}
-	var out models.TaskList
-	return out, c.do(ctx, http.MethodGet, "/tasks", q, nil, &out)
+	return c.Node("").Tasks(ctx, opts)
 }
 
 // Task returns one task with its events.
 func (c *Client) Task(ctx context.Context, id string) (models.TaskDetail, error) {
-	var out models.TaskDetail
-	return out, c.do(ctx, http.MethodGet, "/tasks/"+url.PathEscape(id), nil, nil, &out)
+	return c.Node("").Task(ctx, id)
+}
+
+// TaskOn returns one task from the node that runs it: node is its node ID
+// (the task's node_id) or "" for the node the client talks to. Another
+// node's task is read through this node's API (step 8e-1, D42).
+func (c *Client) TaskOn(ctx context.Context, id, node string) (models.TaskDetail, error) {
+	return c.Node(node).Task(ctx, id)
 }
 
 // AuditOptions selects a page of the access audit log.

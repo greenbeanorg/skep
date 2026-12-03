@@ -342,12 +342,44 @@ implemented:
   console). Every one is a typed request that becomes a task, or, for the
   console, a byte stream to one VM. There is no operation that takes a
   command, a path, or a shell string.
+- **Every operation names its callers** (step 8d-1): one table
+  (`internalapi.Operations`) says whether root and the API account may
+  call each operation, every route is registered from it, and one check
+  by the kernel's peer UID (root first) runs before the handler. No
+  header takes part in that decision. The drain's set and clear
+  (`POST`/`DELETE /internal/v1/drain`) are the first **root-only**
+  operations: a compromised `skep-api` cannot set or clear a drain (it can
+  read it), but it can put nodes into maintenance (below); a drain lasts 60 seconds unless
+  renewed, an agent restart clears it, and a clear names the reason it
+  clears (step 8f-1).
+- **Maintenance mode** (step 8f-2) is the other way round: the agent's set
+  operation (`PUT /internal/v1/maintenance`) and skep-cluster's `maintenance`
+  are the API account's alone, with no root override; `GET` is open to both.
+  A compromised `skep-api` can put every node of the cluster into
+  maintenance, or take it out, under any administrator's name, and the
+  `skep` account can set or clear its own agent's directly. Maintenance
+  refuses new work; it stops no guest, and stopping guests stays possible.
+  Accepted by Andy, 2026-12-01 (ADR 0013 amendment 12). A change of the
+  cluster's flag is in every node's cluster audit with the user, a change of
+  the agent's mode in that agent's audit with the peer UID. A compromised
+  member's `skep-cluster` can pass the peer operation `maintenance` to the
+  leader for any member under any actor name it writes in the body, as it
+  can `users-write` (for both the leader checks only the actor's form, not
+  that the user asked); the leader takes the origin from the calling key's
+  node, never the body, so the cluster audit records the origin node of
+  every entry.
 - For a cancellation the agent writes its own audit entry with the actor
   the API named, the peer UID it read from the kernel, the client's
   address, and the request ID. That entry is in `agent.db`, which
   `skep-api` cannot open: a compromised API can add false entries to its
   own log but cannot remove the agent's record of what it asked for. The
   request ID is the same in both logs.
+- The agent's start-up sweeps write one audit entry per action, with the
+  actor `system`: `container.sweep.stop_completed`,
+  `container.sweep.half_started_removed`,
+  `container.sweep.quarantine_removed`, `container.sweep.devfs_removed` and
+  `template.sweep.build_jail_removed`. A failure's entry carries a fixed
+  reason; the cause is in the agent's log.
 - Each process owns one database the other cannot open:
   `/var/db/skep/agent` is `root`, `0700`; `/var/db/skep/api` is `skep`,
   `0700`.
@@ -362,7 +394,302 @@ means only one was restarted.
 
 The actor of a request is the authenticated user. The health check that
 `skep-api` makes without a user carries the actor `skep-api`. The socket
-and the two rc.d services are pending FreeBSD validation.
+and the two rc.d services were validated on `hearst`, a lab VM nested
+under KVM, on 2026-11-12 (`tests/integration/peercred`,
+`tests/integration/rcd`).
+
+### skep-cluster and the cluster (Milestone 8, steps 8a, 8b-1, 8b-2a and 8b-2b)
+
+[ADR 0013](../decisions/0013-clustering.md) adds a third process,
+`skep-cluster`, with its own account (`skep-cluster`, UID/GID 410). What is
+built is in [skep-cluster](../architecture/skep-cluster.md); the join
+procedure in [Joining hosts into a cluster](../administration/cluster.md).
+
+**The local process.**
+
+- **The node key is out of `skep-api`'s reach.** It is in
+  `/var/db/skep/cluster` (`0700`, the service account), mode `0600`. The
+  API runs as `skep`, a different UID.
+- **The service never talks to the agent,** and the agent's allow-list
+  (`root`, `skep`) does not admit its account. Only the root-run commands
+  `init` (the node ID) and `join-request` / `join` (whether the host has
+  guests) read from the agent, as peer UID 0. `remove`, `leave --wipe`,
+  `join --abandon` and `listen -none` do not talk to the agent.
+- **No root-owned file in the data directory.** Root-run commands do
+  their root work (reading the agent, writing `cluster.json`, stopping and
+  starting the service) and start the same executable **as the service
+  account** for anything inside the directory; each ends by checking that
+  no file there belongs to root. Decisions with a root effect are not
+  taken on the running service's word: "is this node alone" (and for
+  `listen -none` "nothing pending") is read from the store with the
+  service stopped. `leave --wipe` and `join --abandon` stop the service
+  and do every file step as the service account; a marker (`wipe.json`)
+  or a phase (`abandoning` in `join.json`) written before the first step
+  makes the service refuse to start until the command has been run
+  again to the end.
+- **Its socket admits root and `skep` only,** by kernel peer credentials
+  on top of file permissions, and each operation names which of the two
+  may call it. `admit`, `admit --withdraw` and `remove` are root-only in
+  this step.
+- **The guest inventory** (step 8d-1): `guests-write` is open to the API
+  account only, and its request has no owner field: the owner of an entry
+  is this node, or, for a write a member passes to the leader, the node of
+  the calling key. A compromised `skep-api` or member can reserve names up
+  to the 10000 limit (denying creates in the cluster) and add or remove
+  entries of its own node only; the inventory holds no configuration
+  (ADR 0013 amendment 6, B2). From step 8d-2 `guests-read` is open to root
+  as well (for `remove --forget-guests`), and root on a member can make
+  the cluster forget another member's guests by removing it with
+  `--forget-guests`, which changes nothing on that member's host; the API
+  account's `forget_guests` is refused (`403`). `skep-cluster join` reads
+  the host's guests from the agent as root and sets the agent's drain;
+  the guest list reaches the service-account stage on its standard input,
+  never on a command line (ADR 0013 amendment 7).
+- **Without quorum** `skep-api` serves only reads (not the serial
+  console), logins, power actions and task cancellation, and a degraded
+  session (a login without quorum) keeps that limit after quorum returns;
+  the check is in the one place access is decided, and a route that does
+  not declare its rule is refused.
+- **A single host opens no cluster port.** Port 8444 opens only on a
+  listen address given by `listen`, `join-request` or `init -address`,
+  and closes again with `listen -none` (only while the node is alone with
+  nothing pending) or `leave --wipe`. `skep-api`'s port 8445 follows the
+  same address: it opens only once `skep-cluster` reports one and the API
+  node key exists, and closes with it.
+- **Forwarding between nodes (steps 8e-1 to 8e-2b, ADR 0013 amendments
+  8 to 10).** A
+  request for a guest on another node, or one that names another node,
+  reaches that node's agent only
+  through that node's `skep-api`, on port 8445: mutual TLS 1.3, the
+  client accepted only when its key is the registered API pin of a member
+  that is a Raft server, keep-alives off (every request is a new
+  handshake against the membership as it is then), and a signed,
+  short-lived envelope (30 s, a nonce, the method, the path with its
+  query, the body's hash) that the receiving `skep-api` verifies before
+  anything else, then the shape of every field it passes on to its audit,
+  its log and its agent (IDs as lower-case UUIDs, the request ID and
+  idempotency key by their rules, one address, a known method, a path
+  under `/api/v1/`; otherwise `bad_envelope`, audited with the user ID),
+  then the user in its own copy (unknown, behind, disabled
+  or a lower credential epoch is refused; a `node` parameter that does not
+  name the receiver exactly once is refused) and the user's permission with
+  its own role and its own quorum. The agent records the origin node and
+  the envelope in its audit entry and verifies neither (ADR 0004,
+  amendment of 2026-11-24). The user-facing listener never asks for a
+  client certificate and never reads an envelope; the node listener
+  serves no login, session, user, cluster or audit route and never
+  forwards. The origin sends no cookie, bearer token or `Origin` header.
+  The API node key (`/var/db/skep/api/nodekey/`, `0700`/`0600`, the
+  `skep` account) is never the user listener's and never
+  operator-supplied. It is replaced by root's `key rotate --api` and
+  removed by `leave --wipe`; both run `skep-api`'s own installed program
+  as the API account, and root never opens the API's state directory. The
+  service uses a new key only once the rename that made it `node.key` is
+  synced, never deletes a waiting one, and stops using a key that is no
+  longer the one on disk. **What a compromised
+  `skep-api` can do grows:** it can ask every other node to act as any
+  user that exists there, enabled and with the permission (it signs the
+  envelope itself), and replace its own node's API pin, no other node's.
+  Since step 8e-2a that covers creating, changing and deleting guests and
+  snapshots and building and deleting templates, not only reads and power
+  actions; since step 8e-2b also opening the serial console of any VM on
+  another node as any user who has `vm:console` there (at most 8 at a time
+  per receiver). Each receiver authorizes with its own role table: keep the
+  roles the same on every node. A create on another node is reserved and
+  owned by that node; no request names an owner.
+
+**Trust between nodes: pinned keys.** There is no cluster CA. Each node
+generates its own key; the replicated membership stores the SHA-256 of
+each member's public key (its pin), and a peer is accepted only by that
+pin.
+
+- **The fingerprint exchange.** A host asks to join with a request
+  carrying its pin (`join-request`); an administrator admits it on a member
+  (`admit`), which creates a pending entry valid for 30 minutes and prints
+  an admission carrying every member's pin; the host joins with the
+  admission (`join`). Both sides are pinned before the first connection.
+  Neither line is secret. **The administrator must compare the pin in the
+  request with `skep-cluster status` on the new host's own console**
+  before admitting it: an attacker who gets their own request admitted
+  joins with a vote. `join` prints the cluster ID and every member and asks
+  for confirmation (or `-cluster-id`), so an admission from the wrong
+  cluster is not used by mistake.
+- **What the listener accepts.** TLS 1.3 only, a client certificate whose
+  key is pinned in a member entry or a pending entry; everything else is
+  refused in the handshake. A pending key may call the join operation and
+  nothing else: no Raft RPC, no read. Withdrawal and expiry close that
+  key's open connections; a listener whose clock has passed the expiry
+  refuses the key earlier, and none is accepted after the expiry entry.
+- **The pin is the identity, on every RPC.** The node ID in each RPC's
+  header must belong to the key of the connection, that kind of key must
+  be allowed the operation, and a Raft RPC must also come from a server in
+  the receiver's latest Raft configuration and carry that node's address.
+  The TCP source address is not compared (a multi-homed host may connect
+  from another address). The dialler accepts only the pin of the node it
+  dials (either pin of a rotating node). Raft's inbound handler is Skep's own adaptation of the library's
+  (the library's does not let the receiver check the sender); it is
+  compared with upstream at every library update.
+- **A joining node trusts only its admission** until the cluster's
+  answer is accepted, then only the answer's members (the answer replaces
+  the admission's list), until it has applied a membership listing
+  itself; after a refusal that followed an unknown outcome it accepts no
+  inbound key at all. **What this leaves open:** until the joining node
+  has applied its own membership, it trusts the admission's or the
+  answer's pins as members without a Raft configuration check, so a
+  member removed after the admission was printed (or after the answer)
+  is still accepted by the joining node until the joining node applies
+  the removal. The admission is valid for 30 minutes and a removal
+  withdraws every pending admission, which bounds it.
+- **No member meets a leader it does not know**: a new node becomes a voter
+  only when every member has applied the entry carrying its pin. The
+  applied membership is kept on disk (`membership.json`), so this holds
+  across restarts.
+- Every replicated entry is checked again when it is applied, on every
+  node, the same way; an entry a node cannot read stops its state machine
+  instead of being skipped.
+
+**What one compromised node can do to the others (ADR 0013 B2).** The
+cluster is **one trust domain for Skep-managed resources**:
+
+- **Root on one node** has that node's cluster key and a full copy of the
+  replicated store. It can propose any entry and, as a voter, become
+  leader. Once users are replicated (step 8c) and requests forwarded (8e),
+  that means creating an administrator, changing roles, editing the guest
+  inventory, and through them controlling Skep-managed guests, volumes and
+  jails on **every** node, including reading and changing the guests'
+  disks through ordinary Skep operations, and attacking every user's
+  password hash offline (Argon2id slows this down; it does not stop it for
+  weak passwords). Since step 8c-1 the replicated store holds the
+  membership and the users with their Argon2id hashes: such a node can
+  admit hosts of its own, vote, create an administrator, and read every
+  user's hash.
+- It **cannot** get a root shell or run commands on another node, touch
+  anything outside another node's local allow-lists in `agent.json`, cut
+  another node's management interface, or erase another node's logs.
+- **A compromised `skep-api`** (not root) can act as any user on every
+  node and make every replicated write the socket offers to it: every
+  user write (`users-write`) and the users with their hashes
+  (`users-read`) since step 8c-1, and since step 8c-2 `admit`,
+  `admit-withdraw` and `remove` under any user's name (the socket checks
+  the form of the actor it names, `user:NAME`, not that the user asked).
+  It can therefore admit a host it controls and remove members. It
+  cannot remove a member without the remaining voters' answers
+  (`allow_unanswered` is root's alone at the socket), cannot vote, send
+  Raft RPCs or change a pin, and an admitted host still joins only with
+  root on that host. The state machine still checks every
+  user entry (the last administrator, the built-in roles, the hash's
+  form) on every node.
+- **No password hash leaves the two stores** (`api.db` and the cluster
+  store): no cluster audit record, access audit entry, log line or error
+  text carries one (step 8c-1, D10; tested).
+- After a node is compromised, every password should be changed, and the
+  node removed (`skep-cluster remove NAME` on a member). Members refuse
+  its Raft RPCs and close its connections as soon as the configuration
+  without it reaches them (a heartbeat may still be accepted for at most
+  the 250 ms age of the heartbeat path's configuration copy), and refuse
+  its key in the handshake once its member entry is removed.
+
+**Removal and the stale-member risk (ADR 0013 B2, amendment 1 point 6,
+amendment 2).** A member that was down during a removal still pins the
+removed node until it catches up: a hostile removed node could reach it
+first with a forged log at a higher term, and that member could then win
+an election among the real members. Skep 0.2 does not prevent this. It
+**names such members**: health on every member (`removal_applied`) and
+the output of `remove` list the members that have not yet applied the
+last removal. **The operator rule:** after removing a node because it is
+compromised, wipe every member that was down at that time (`skep-cluster
+leave --wipe`) before it returns, and join it again. The removed node
+itself shuts its cluster connections when it learns of the removal (a
+member's notice, or its own log). A notice is not believed on the
+sender's word: the node probes, with its own key, every other node it
+accepts, the sender included, and acts on the notice only if at least
+one answers and none that answers accepts its key (three rounds, 2 s
+apart, then the notice is dropped). A compromised member can therefore
+make another node stop its cluster service only when every other node
+that node accepts refuses its key too or does not answer (for example
+while they are down or cut off from it); with any other member up that
+still accepts the key, the notice is dropped (within the trust domain
+stated above). `leave
+--wipe` gives the node a new key, so its old pin is never accepted again.
+A removal that would leave fewer answering voters than a majority is
+refused unless the administrator overrides it with the cluster ID typed
+back.
+
+**Key rotation (step 8b-2b, amendment 3).** `skep-cluster key rotate`
+replaces a node's key without stopping anything: a second pin is added to
+its member entry, both pins are accepted as that node, the node switches
+once every member has applied the new pin, and the leader drops the old
+pin once it has seen the node present the new key (remembered: a later
+connection with the old key, which anyone holding it can make, does not
+keep the old pin alive); connections made with the old pin are then
+closed and the old key is refused in the handshake. The old private key
+leaves the disk at the switch, which is durable before the new key is
+used. A refused add is aborted rather than undone, so the node never
+deletes the only copy of a key the cluster may pin; and the leader's
+refusal of an abort sent with the new key compares the key the
+connection actually used.
+
+- **What a compromised member can do with `key-add` and `key-abort`.** The
+  leader takes the node from the caller's key, so a member can start or
+  abort a rotation **only of its own key**: it cannot add a pin to another
+  node's entry, end another node's rotation, or make the cluster accept a
+  key for another node. Root on a member could already use that member's
+  key; giving its own entry a second key it controls adds nothing beyond
+  that. What it can do is keep a rotation of its own open (an abort, or
+  never switching), which blocks admissions and other rotations until it
+  is removed; removal is allowed during a rotation and takes both pins.
+- Rotating does not make a compromised key safe by itself: if a node's
+  key was stolen, remove the node (or wipe it) — a thief with the old key
+  is refused only once the rotation has ended.
+
+**The cannot-say byte and the per-node limit (step 8b-2b).** A node whose
+state machine is stopped or behind its applied-membership file, or a
+joining node whose join was refused, cannot tell whether it would accept
+a key; it now answers such a key with one byte, 0x02, after the TLS
+handshake, instead of a refusal, so that its silence is not read as "this
+key is refused" by the removed notice's check, `join --abandon` or
+`key_refused` (they count it as no answer). **The cost:** any key that
+completes a TLS handshake, known or not, can learn that the node is not
+up to date; nothing else is told. Accepted connections are also limited
+per node (16 per member node, both pins counting as one; 4 per pending
+key) besides the 256 in total, so one member's key cannot take every
+connection slot; a connection over the limit gets 0x02.
+
+**The cluster audit (step 8b-2b, ADR 0013 B10 as amended).** Each node's
+`skep-cluster` records every replicated entry it applies or refuses, and
+its own local steps, in `/var/db/skep/cluster/audit` (hash-chained JSON
+lines, written before the entry counts as applied); `skep-cluster audit
+verify` checks it. **Its limits:** it is written by the unprivileged
+service that also parses peer traffic, so a compromised `skep-cluster`
+(or root) on a node can rewrite that node's audit from the start, and a
+cut-off tail cannot be detected; the **other members' audits are the
+cross-check**, since each records the same entries. There is no external
+anchor in 0.2 (backlog). `audit verify` runs as root over a directory the
+service account owns, so it follows no symbolic link and waits on no FIFO
+(every segment is opened with `O_NOFOLLOW|O_NONBLOCK` and checked with
+`fstat`). `skep-cluster init` and `init -check`, also root, open no file
+there at all: they look at names with `lstat` only. A failed append is undone, so it cannot leave a broken chain; a
+broken audit stops the service, which prints the way out (move it aside,
+keep it, begin a new one).
+
+**Clock health.** Each node measures the other members' clock offsets
+and warns (5 s) or reports critical (15 s); nothing is refused because
+of a clock until forwarding (8e).
+
+**Not built yet:** replicated users (8c), forwarding (8e), skep-api's
+node-to-node key.
+
+**The cluster-store backup (step 8f-1).** `skep-cluster db backup` and the
+socket operation `backup` are root's alone: the copy holds every user's
+password hash, and the `skep` account must not get it. It holds no private
+key. It is written `0600` under `/var/db/skep/backup` (`0700`, root). Root
+opens nothing under `/var/db/skep/cluster`: the running service hands the
+state over its socket, and with the service stopped a stage reads it as
+the `skep-cluster` account. Root believes neither: it decodes strictly and
+checks the SHA-256 and that the state restores before it writes, and reads
+at most 64 MiB. Each backup is recorded in the node's cluster audit
+(`backup.taken`). A backup is as sensitive as `api.db`; keep copies as
+such.
 
 ## Host operations and confinement (Milestone 6)
 
@@ -428,6 +755,16 @@ The agent changes the host for the first time in Milestone 6
 - A console does not outlive its session: the session is re-checked every
   minute and the WebSocket closed (code 4001) when it has ended. Typing
   refreshes the session at most once a minute; guest output never does.
+  At the same check a console the quorum gate would now refuse closes with
+  4002.
+- **Through another node** (step 8e-2b) the signed envelope covers the
+  opening only, so both nodes check every minute for themselves: the
+  origin the session, its quorum and the other node's key; the VM's node
+  the origin's key, the user in its own copy (gone, disabled, changed
+  credentials), the role and its quorum. A connection between the nodes
+  that ends is close code 4003, and every stream ends at once when either
+  `skep-api` stops or replaces its key. The VM's node reads no cookie and
+  no token. Both nodes' access audits and the agent's entries record it.
 - At most four clients per console. A client that cannot keep up is
   disconnected rather than slowing the guest.
 - The web interface's CSP is unchanged (`style-src 'self'`): the terminal
@@ -659,6 +996,83 @@ bugs, and partial tampering, and with an off-host copy of the latest hash
 it detects complete tampering too. A compromised `skep-api` can damage
 its own log and archive, detectably; the agent's are out of its reach.
 
+## Task error details
+
+A failed task's `error` in the API carries `details`: the structured context
+the agent recorded with the failure, read from the task's "finished" entry in
+the agent's audit log (no new stored data). They travel inside the task
+object, next to the error's code and message, so exactly the callers who
+already receive that task's error see them: callers with `task:read`
+(`GET /api/v1/tasks`, `GET /api/v1/tasks/{id}`), and the task's own
+submitter when a request with the same `Idempotency-Key` is replayed (a
+replay matches only the same actor and request). Nothing else returns them.
+
+Only keys reviewed for each error code leave the agent
+(`internal/tasks/errordetails.go`, `ErrorDetailKeys`); a key added later is
+kept out until someone reviews it and lists it. Every key every code can
+carry today (found with a scan of every `Code` + `Details` literal and every
+helper that builds details, 2026-11-23):
+
+| Error code | Shown | Never shown (flagged) |
+|---|---|---|
+| `bridge_not_allowed` | bridge, member | |
+| `clone_addressing_required` | slots | |
+| `console_busy` | max_attachments | |
+| `container_address_in_use` | slot, address, bridge, held_by_container_id, held_by_container_name | |
+| `container_disk_quota_below_usage` | container_id, template_id, disk_quota, referenced_bytes | |
+| `container_locked_memory_above_max` | locked_memory, max_locked_memory_bytes | |
+| `container_locked_memory_exhausted` | container_id, running_bytes, required_bytes, max_locked_memory_bytes | |
+| `container_mac_in_use` | container_id, slot, mac_address, bridge, held_by_kind, held_by_id, held_by_name | **seen_on** (built from ifconfig output, up to a port name in the address table) |
+| `container_mac_invalid` | field, slot, mac_address | |
+| `container_not_provisioned`, `container_not_running`, `container_not_stopped`, `container_remove_failed`, `container_started` | container_id | |
+| `container_quarantined` | container_id | **state_detail** (the stored detail of the jail's state, which can hold a failed command's text) |
+| `container_ssh_unavailable` | template_id, template_name | |
+| `container_start_failed` | container_id, extra_devices | |
+| `devfs_ruleset_conflict` | ruleset | |
+| `disk_device_missing` | dataset, reason, volmode (only `default`, `geom`, `dev` or `none`; any other value is dropped), command, rounds | **error** (text of a failed `zfs` command) |
+| `disk_has_snapshots` | snapshots, foreign_snapshots | |
+| `insufficient_memory` | running_bytes, required_bytes, guest_memory_bytes | |
+| `insufficient_space` | pool, available_bytes, pool_size_bytes, required_bytes | |
+| `jail_parent_insecure` | path | |
+| `media_not_found` | media | |
+| `nameservers_require_nic` | nameservers_given | |
+| `pool_not_allowed` | pool | |
+| `port_filter_failed` | container_id, slot, interface, step | |
+| `port_filter_unavailable` | missing_modules | |
+| `rctl_unavailable` | container_id, racct_enabled | |
+| `release_unsupported` | template_release, host_release | |
+| `resource_busy` | task_id | |
+| `snapshot_has_clones` | clones | |
+| `snapshot_incomplete` | snapshot_id, datasets_without_snapshot | |
+| `snapshot_limit` | limit | |
+| `snapshot_not_latest` | snapshot_id, newer_snapshot_ids, foreign_snapshots | |
+| `stop_timeout` | timeout_seconds | |
+| `storage_feature_unsupported` | pool, pool_type, pools, source | |
+| `storage_locked` | dataset, keystatus | |
+| `storage_unavailable` | pool, slot | |
+| `template_archive_mismatch` | manifest_sha256, archive_sha256 | |
+| `template_build_failed` | step, exit_code | **stderr** (a build step's output), **files** (paths of SSH host key files found in the template) |
+| `template_host_changed` | (none) | **paths** (changed host files under `/etc`, `/var/db/pkg`, `/usr/share/certs`: key files among them), **build_error** (free text) |
+| `template_not_provisioned` | template_id | |
+| `template_script_unknown` | package, version, kind, phase, sha256, path | **text** (a package script's text) |
+| `template_trigger_left` | files | |
+| `vm_mac_in_use` | slot, mac_address, held_by_kind, held_by_id, held_by_name | |
+| `vm_not_running`, `vm_not_stopped`, `vm_start_failed` | state | |
+| any template build code | | **cleanup_error** (text of failed clean-up steps) |
+
+No key holds a password, a passphrase or an encryption key. `storage_locked`
+shows `keystatus` (`available`/`unavailable`), never a key location. The
+flagged keys stay in the agent's operation audit log, which the API does not serve (it is read on the host, as root).
+The `held_by_*` names are already in those errors' messages.
+
+This table covers `details` only. An error's `message` is separate and was
+already public before `details` existed: the `container_mac_in_use` message
+includes the text `seen_on` holds, the `disk_device_missing` message for
+`volmode_not_dev` includes the dataset's volmode as read (control characters
+replaced, 64 characters at most), and a `container_quarantined` message can
+include a failed removal's text. `state_detail` also stays on the container
+resource itself (`container:read`), as it did before.
+
 ## Installer (Milestone 10)
 
 `skep-setup` runs as root and edits host files, so it is held to the
@@ -703,7 +1117,11 @@ Database backups (`db backup`) are `0600` in a `0700` directory and
 contain everything the databases do (password hashes, session hashes,
 audit logs): treat them as the databases themselves.
 
-All of this is pending FreeBSD validation.
+All of this ran on two lab VMs nested under KVM, `smith` and
+`langrishe`, on 2026-11-22
+([record](../../tests/integration/setup/results/lab-vm-validation-20261122.md)),
+not on bare metal; pkg did not enforce the pre-deinstall refusal, which
+is why the scripts now only warn.
 
 ## Open items
 
@@ -718,8 +1136,6 @@ All of this is pending FreeBSD validation.
   the media directory and does not verify checksums.
 - **Root helper.** Whether to split a minimal root helper out of the agent
   is revisited before 1.0.
-- **Signed per-request tokens** replace the API-asserted identity before
-  any agent accepts requests from another node.
 - **Per-entry hash chaining** of the audit logs, which would make
   tampering inside the live table detectable too, and **signed segments**,
   which wait for node keys (ADR 0007, decision 5).
@@ -731,3 +1147,19 @@ All of this is pending FreeBSD validation.
 Skep is pre-release software with no deployed users. Until a security
 contact is published, report issues privately to the repository owner rather
 than in a public issue.
+
+## The agent's start check
+
+At start, as root on FreeBSD, `skep-agent` refuses to run unless its binary,
+the configuration file it reads, its data directory, the socket's directory,
+and every parent of each are owned by root, not writable by their group or
+others, and carry no ACL beyond the entries that mirror the mode. If
+`/bin/getfacl` fails or its output is not understood, the agent refuses.
+Symbolic links are followed one component at a time, checking the directory
+that holds each link; more than 16 links in a path, or a loop, is a refusal.
+The database's directory is checked as well, and a ZFS path whose mode needs
+`deny` entries (for example `0705`) is refused, with a mode such as `0755` or
+`0700` as the fix.
+There is no override. See
+[ADR 0004](../decisions/0004-privilege-boundary.md), amendment of 2026-11-23.
+

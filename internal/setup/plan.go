@@ -30,7 +30,9 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/greenbeanorg/skep/internal/auth"
 	"github.com/greenbeanorg/skep/internal/config"
+	"github.com/greenbeanorg/skep/internal/pkgrepo"
 )
 
 // Kind is what the plan says about one item.
@@ -56,6 +58,7 @@ const (
 	ActServiceStop  = "service-stop"  // stop a Skep service (remove)
 	ActRemovePath   = "remove-path"   // delete Skep's data (remove --purge-data)
 	ActPwDelete     = "pw-delete"     // delete the skep account (remove --purge-data)
+	ActClusterInit  = "cluster-init"  // skep-cluster init: this host becomes a one-node cluster
 )
 
 // Action is one change apply makes. Paths are host paths (under the root).
@@ -115,6 +118,8 @@ func (a Action) String() string {
 		return "rm -rf " + a.File
 	case ActPwDelete:
 		return "pw userdel " + a.Name + "; pw groupdel " + a.Name
+	case ActClusterInit:
+		return "skep-cluster init (a one-node cluster; reads the node ID from the running agent; opens no port)"
 	}
 	return a.Type
 }
@@ -188,6 +193,20 @@ type Options struct {
 	// Admins answers whether Admin exists once api.db does. Nil: the
 	// plan cannot ask, and refuses -admin while api.db exists.
 	Admins AdminChecker
+	// Cluster answers whether this host's cluster is initialised
+	// ("skep-cluster init -check", as root). Nil: it cannot be asked,
+	// and ClusterReason says why; apply then refuses, check and plan
+	// say it was not checked (D5 of step 8c-2).
+	Cluster       Cluster
+	ClusterReason string
+	// Agent is the running agent's socket, asked for its build before a
+	// cluster-init; SelfBuild is skep-setup's own (version+commit). An
+	// empty SelfBuild skips the comparison.
+	Agent     Agent
+	SelfBuild string
+	// Apply is set when the plan is for apply: a cluster that cannot be
+	// asked is then a refusal.
+	Apply bool
 
 	// fileOwner returns a file's owner UID; the tests, which do not run
 	// as root, replace it. Nil means the owner from stat(2).
@@ -235,6 +254,10 @@ var (
 // hostPath joins a host path onto the root.
 func hostPath(root, p string) string { return filepath.Join(root, strings.TrimPrefix(p, "/")) }
 
+// ErrNoMgmt is returned by ValidateOptions when no management interface
+// is named.
+var ErrNoMgmt = errors.New("name the management interface (--mgmt): setup will not guess which interface carries management")
+
 // ValidateOptions checks the answers' syntax. Everything they name is
 // checked against the host by Compute.
 func ValidateOptions(o Options) error {
@@ -242,7 +265,7 @@ func ValidateOptions(o Options) error {
 		return errors.New("root must not be empty")
 	}
 	if len(o.Mgmt) == 0 {
-		return errors.New("name the management interface (--mgmt): setup will not guess which interface carries management")
+		return ErrNoMgmt
 	}
 	for _, m := range o.Mgmt {
 		if !ifNameRE.MatchString(m) {
@@ -328,6 +351,8 @@ func Compute(ctx context.Context, o Options, f Facts) (Plan, error) {
 	b.editability()
 	b.loaderLines()
 	b.kldList()
+	b.liveModules()
+	b.staleTunables()
 	b.storage()
 	b.management()
 	b.bridges()
@@ -339,11 +364,32 @@ func Compute(ctx context.Context, o Options, f Facts) (Plan, error) {
 	b.media()
 	b.readOnlyChecks()
 	b.guests()
+	b.clusterAccount()
+	initItem := b.clusterInit()
+	if !o.Start && initItem != nil {
+		b.item(*initItem)
+	}
 	if o.Start {
-		for _, svc := range []string{"skep_agent", "skep_api"} {
-			if f.Running[svc] {
+		// The order of D6: the agent, the cluster (init reads the node
+		// ID from the running agent), skep_cluster, then skep_api, which
+		// reads the users from skep-cluster.
+		for _, svc := range []string{"skep_agent", "skep_cluster", "skep_api"} {
+			if svc == "skep_cluster" && initItem != nil {
+				b.item(*initItem)
+			}
+			switch v, set := b.rc.Get(svc + "_enable"); {
+			case f.Running[svc]:
 				b.ok("services", svc, "running")
-			} else {
+			case set && !strings.EqualFold(v, "YES"):
+				// rc.d would exit 0 and start nothing (F4 of the
+				// 8c-2 review).
+				fix := "sysrc " + svc + "_enable=YES"
+				if over := b.rc.OverriddenIn(svc + "_enable"); over != "" {
+					fix = "it is set in " + strings.TrimPrefix(over, b.o.Root) + "; change it there"
+				}
+				b.refuse("services", "start "+svc, fmt.Sprintf("%s_enable is %q, perhaps from an earlier remove: set it to YES (%s), then run apply again",
+					svc, v, fix))
+			default:
 				b.add("services", "start "+svc, "", Action{Type: ActServiceStart, Service: svc})
 			}
 		}
@@ -390,7 +436,23 @@ func (b *builder) admin() {
 	case err != nil:
 		b.refuse("api", what, "cannot tell whether "+b.o.Admin+" exists: "+err.Error())
 	case found:
-		b.ok("api", what, "exists (skep-api admin exists: "+detail+")")
+		role, disabled, ok := parseAdminExists(detail)
+		switch {
+		case !ok:
+			b.warn("api", what, "exists, but skep-api's answer could not be read (skep-api admin exists: "+detail+"); check that it is an enabled administrator")
+		case disabled || role != auth.RoleAdmin:
+			var why []string
+			if role != auth.RoleAdmin {
+				why = append(why, "has the role "+role+", not "+auth.RoleAdmin)
+			}
+			if disabled {
+				why = append(why, "is disabled")
+			}
+			b.warn("api", what, "exists but "+strings.Join(why, " and ")+" (skep-api admin exists: "+detail+
+				"); setup never changes an existing user, so this user cannot administer Skep until an administrator changes it in the web interface or the API")
+		default:
+			b.ok("api", what, "exists (skep-api admin exists: "+detail+")")
+		}
 	default:
 		b.add("api", what, "not in the API database (skep-api admin exists: "+detail+"); never a password in a flag, a file, or the journal",
 			Action{Type: ActAdminCreate, Username: b.o.Admin})
@@ -422,35 +484,6 @@ func (b *builder) refuse(area, what, detail string) {
 }
 func (b *builder) add(area, what, detail string, a Action) {
 	b.item(Item{Kind: Add, Area: area, What: what, Detail: detail, Action: &a})
-}
-
-func readLoader(root string) (RCConf, error) {
-	var l RCConf
-	var err error
-	if l.Main, err = ReadShVars(hostPath(root, loaderConfPath)); err != nil {
-		return l, err
-	}
-	local, err := ReadShVars(hostPath(root, "/boot/loader.conf.local"))
-	if err != nil {
-		return l, err
-	}
-	if !local.Missing {
-		l.Overrides = append(l.Overrides, local)
-	}
-	entries, err := os.ReadDir(hostPath(root, "/boot/loader.conf.d"))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return l, err
-	}
-	for _, e := range entries {
-		if e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".conf") {
-			v, err := ReadShVars(hostPath(root, "/boot/loader.conf.d/"+e.Name()))
-			if err != nil {
-				return l, err
-			}
-			l.Overrides = append(l.Overrides, v)
-		}
-	}
-	return l, nil
 }
 
 // platform: FreeBSD 15.x amd64 only, kernel and userland at the same
@@ -541,9 +574,9 @@ func (b *builder) setVar(file string, conf RCConf, editable bool, name, want, de
 
 func (b *builder) loaderLines() {
 	b.setVar(loaderConfPath, b.loader, b.loaderOK, "vmm_load", "YES",
-		"bhyve; takes effect at the next boot (setup never reboots or runs kldload; now: kldload vmm)")
+		"bhyve; takes effect at the next boot (setup never reboots or runs kldload; see \"kernel modules\")")
 	b.setVar(loaderConfPath, b.loader, b.loaderOK, "nmdm_load", "YES",
-		"VM serial consoles; takes effect at the next boot (now: kldload nmdm)")
+		"VM serial consoles; takes effect at the next boot (see \"kernel modules\")")
 	if b.o.NoRACCT {
 		if v, _ := b.loader.Get("kern.racct.enable"); v != "1" {
 			b.warn(loaderConfPath, "kern.racct.enable", "left off (--no-racct): jail limits other than disk_quota are refused without RACCT")
@@ -676,6 +709,27 @@ func members(line string) []string {
 	return out
 }
 
+// sorted returns a sorted copy.
+func sorted(s []string) []string {
+	c := slices.Clone(s)
+	slices.Sort(c)
+	return c
+}
+
+// adminExistsRE is skep-api admin exists' answer for a user that exists:
+// user "NAME" exists (role ROLE[, disabled]).
+var adminExistsRE = regexp.MustCompile(`^user ".*" exists \(role ([^,()]+)(, disabled)?\)$`)
+
+// parseAdminExists reads the role and the disabled flag from skep-api admin
+// exists' answer; ok is false when it does not have that shape.
+func parseAdminExists(detail string) (role string, disabled, ok bool) {
+	m := adminExistsRE.FindStringSubmatch(strings.TrimSpace(detail))
+	if m == nil {
+		return "", false, false
+	}
+	return m[1], m[2] != "", true
+}
+
 func (b *builder) bridgeDefined(name string) bool {
 	_, line := b.rc.Get("ifconfig_" + name)
 	cloned, _ := b.rc.Get("cloned_interfaces")
@@ -693,31 +747,58 @@ func (b *builder) bridges() {
 			b.refuse("network", br, "does not exist; to have setup create it, use --create-bridge "+br+" --uplink IF")
 			continue
 		}
-		line, _ := b.rc.Get("ifconfig_" + br)
-		m := members(line)
-		if bad := slices.IndexFunc(m, func(x string) bool { return slices.Contains(b.o.Mgmt, x) }); bad >= 0 {
-			b.refuse("network", br, fmt.Sprintf("has the management interface %s as a member; Skep never puts guests next to management", m[bad]))
+		line, inRC := b.rc.Get("ifconfig_" + br)
+		rcMembers := members(line)
+		rcFilter := slices.Contains(strings.Fields(line), "vlanfilter")
+		live, isLive := b.f.Bridges[br]
+		// The members now and at the next boot both count: a management
+		// interface in either is refused.
+		m := rcMembers
+		if isLive {
+			m = live.Members
+		}
+		all := slices.Clone(m)
+		for _, x := range rcMembers {
+			if !slices.Contains(all, x) {
+				all = append(all, x)
+			}
+		}
+		if bad := slices.IndexFunc(all, func(x string) bool { return slices.Contains(b.o.Mgmt, x) }); bad >= 0 {
+			where := "in rc.conf"
+			if isLive && slices.Contains(live.Members, all[bad]) {
+				where = "now"
+			}
+			b.refuse("network", br, fmt.Sprintf("has the management interface %s as a member (%s); Skep never puts guests next to management", all[bad], where))
 			continue
 		}
-		b.ok("network", br, fmt.Sprintf("exists (members %v); setup allow-lists it and changes nothing on it", m))
-		if slices.Contains(strings.Fields(line), "vlanfilter") {
+		if _, exists := b.f.Interfaces[br]; exists && !isLive && b.f.Bridges != nil {
+			b.refuse("network", br, "exists but is not a bridge (not in ifconfig -g bridge)")
+			continue
+		}
+		switch {
+		case isLive && inRC && !slices.Equal(sorted(live.Members), sorted(rcMembers)):
+			b.ok("network", br, fmt.Sprintf("exists (members now %v, in rc.conf %v); setup allow-lists it and changes nothing on it", live.Members, rcMembers))
+		case isLive:
+			b.ok("network", br, fmt.Sprintf("exists (members %v); setup allow-lists it and changes nothing on it", live.Members))
+		default:
+			b.ok("network", br, fmt.Sprintf("in rc.conf (members %v), not created yet; setup allow-lists it and changes nothing on it", rcMembers))
+		}
+		if isLive && !inRC {
+			b.warn("network", br, "exists only at run time: rc.conf has no ifconfig_"+br+" line, so after a reboot it is gone (or comes back without its members) and guests on it lose their network")
+		}
+		filterNow := rcFilter
+		if isLive {
+			filterNow = live.VLANFilter
+		}
+		if filterNow {
 			b.ok("network", br+" vlanfilter", "on")
+			if isLive && inRC && !rcFilter {
+				b.warn("network", br+" vlanfilter", "on now, but not in ifconfig_"+br+" in rc.conf: it is off after a reboot, and the agent then reports bridge_vlan_unfiltered")
+			}
 			continue
 		}
-		steps := []string{}
-		for _, x := range m {
-			steps = append(steps, fmt.Sprintf("ifconfig %s ifuntagged %s 1", br, x))
-		}
-		steps = append(steps, "ifconfig "+br+" defuntagged 1", "ifconfig "+br+" vlanfilter")
-		var persist []string
-		for _, x := range m {
-			persist = append(persist, "ifuntagged "+x+" 1")
-		}
-		steps = append(steps, fmt.Sprintf(`sysrc ifconfig_%s="%s"`, br,
-			strings.TrimSpace(strings.Replace(line, " up", "", 1)+" "+strings.Join(persist, " ")+" defuntagged 1 vlanfilter up")))
-		b.item(Item{Kind: Manual, Area: "network", What: br + " vlanfilter",
-			Detail: "not set; changing an existing bridge can cut off its members, so setup prints the steps (each member's PVID first, then defuntagged, then vlanfilter); run them from the console. Without it the agent reports bridge_vlan_unfiltered",
-			Steps:  steps})
+		_, exists := b.f.Interfaces[br]
+		b.item(vlanfilterSteps(br, line, inRC, rcFilter, rcMembers, m, isLive || exists, isLive, b.rc))
 	}
 	if b.o.CreateBridge != "" {
 		b.newBridge()
@@ -760,6 +841,10 @@ func (b *builder) newBridge() {
 			b.refuse("network", br, fmt.Sprintf("the uplink %s already has settings (%q); setup will not merge them", up, line))
 			return
 		}
+	}
+	if other, ok := b.f.BridgeOf(up); ok {
+		b.refuse("network", br, fmt.Sprintf("the uplink %s is a member of %s now (ifconfig %s); it is in use", up, other, other))
+		return
 	}
 	for _, v := range []ShVars{b.rc.Main} {
 		for k, val := range v.Vals {
@@ -839,7 +924,63 @@ func (b *builder) account() {
 
 func (b *builder) services() {
 	b.setVar(rcConfPath, b.rc, b.rcOK, "skep_agent_enable", "YES", "")
+	b.setVar(rcConfPath, b.rc, b.rcOK, "skep_cluster_enable", "YES", "the cluster service; skep-api reads the users from it (ADR 0013 amendment 4)")
 	b.setVar(rcConfPath, b.rc, b.rcOK, "skep_api_enable", "YES", "")
+}
+
+// clusterAccount checks the skep-cluster account (D3).
+func (b *builder) clusterAccount() { b.item(clusterAccountItem(b.o.Root)) }
+
+// clusterInit decides the cluster item (D5): nil when the host is
+// initialised (an OK item is recorded) or when it was not checked (a
+// refusal or a warning is recorded); otherwise the item to place, which
+// with -start goes after the agent's start.
+func (b *builder) clusterInit() *Item {
+	what := "the cluster on this host"
+	notChecked := func(why string) *Item {
+		if b.o.Apply {
+			b.refuse("cluster", what, "cannot tell whether this host is initialised: "+why)
+		} else {
+			b.warn("cluster", what, "not checked: "+why)
+		}
+		return nil
+	}
+	if b.o.Cluster == nil {
+		return notChecked(b.o.ClusterReason)
+	}
+	done, err := b.o.Cluster.Initialised(b.ctx)
+	if err != nil {
+		if b.o.Apply {
+			b.refuse("cluster", what, "skep-cluster init -check failed, so apply cannot tell whether to initialise this host: "+err.Error())
+		} else {
+			b.warn("cluster", what, "skep-cluster init -check failed: "+err.Error())
+		}
+		return nil
+	}
+	if done {
+		b.ok("cluster", what, "initialised (skep-cluster init -check)")
+		return nil
+	}
+	running := b.f.Running["skep_agent"]
+	if !running && !b.o.Start {
+		return &Item{Kind: Manual, Area: "cluster", What: what,
+			Detail: "not initialised; skep-cluster init reads the node ID from the running agent, so it needs skep_agent running: run the same apply again with -start",
+			Steps:  []string{"skep-setup apply ... -start"}}
+	}
+	if running && b.o.Agent != nil && b.o.SelfBuild != "" {
+		got, err := b.o.Agent.Build(b.ctx)
+		switch {
+		case err != nil:
+			b.refuse("cluster", what, "not initialised, and the running agent's build cannot be read ("+Clean(err.Error())+"); skep-cluster init needs the agent's socket")
+			return nil
+		case got != b.o.SelfBuild:
+			b.refuse("cluster", what, fmt.Sprintf("not initialised, and the running agent is %s, not %s: run skep-setup upgrade", Clean(got), b.o.SelfBuild))
+			return nil
+		}
+	}
+	return &Item{Kind: Add, Area: "cluster", What: what,
+		Detail: "not initialised; rollback does not undo this (skep-setup remove -purge-data deletes it)",
+		Action: &Action{Type: ActClusterInit}}
 }
 
 // listenAddress returns the API's listen address from the answers or the
@@ -1031,17 +1172,40 @@ func (b *builder) media() {
 	}
 }
 
+// firmwareFiles are the files of the edk2-bhyve package the agent needs to
+// create a VM: hostops.FirmwareCodeFile and hostops.FirmwareVarsFile.
+var firmwareFiles = []string{"BHYVE_UEFI.fd", "BHYVE_UEFI_VARS.fd"}
+
+// missingFirmware returns the firmware files that are not regular files in
+// firmwareDir (a symbolic link to one counts).
+func missingFirmware(root string) []string {
+	var missing []string
+	for _, f := range firmwareFiles {
+		if st, err := os.Stat(hostPath(root, firmwareDir+"/"+f)); err != nil || !st.Mode().IsRegular() {
+			missing = append(missing, f)
+		}
+	}
+	return missing
+}
+
 func (b *builder) readOnlyChecks() {
-	if st, err := os.Stat(hostPath(b.o.Root, firmwareDir)); err != nil || !st.IsDir() {
-		b.item(Item{Kind: Manual, Area: "packages", What: "edk2-bhyve",
-			Detail: "UEFI firmware for VMs is not installed; jails do not need it", Steps: []string{"pkg install edk2-bhyve"}})
+	if missing := missingFirmware(b.o.Root); len(missing) > 0 {
+		// A warning, not a manual step: setup does not install the
+		// package. The skep package depends on it, so this is for a host
+		// installed by hand or one where the firmware was removed later;
+		// without it no VM can be created, so the operator is told
+		// plainly.
+		b.item(Item{Kind: Warn, Area: "packages", What: "edk2-bhyve",
+			Detail: "the bhyve UEFI firmware package edk2-bhyve is not installed (" + strings.Join(missing, ", ") +
+				" missing in " + firmwareDir + "): VMs cannot be created without it; jails do not need it. Setup does not install it",
+			Steps: []string{"pkg install edk2-bhyve"}})
 	} else {
 		b.ok("packages", "edk2-bhyve", firmwareDir)
 	}
 	if !baseRepoEnabled(b.o.Root) {
 		b.item(Item{Kind: Manual, Area: "packages", What: "FreeBSD-base repository",
 			Detail: "disabled; the pkgbase jail template source needs it (or use the dist source)",
-			Steps:  []string{`printf 'FreeBSD-base: { enabled: yes }\n' >> /usr/local/etc/pkg/repos/FreeBSD.conf`}})
+			Steps:  []string{pkgrepo.EnableBase}})
 	} else {
 		b.ok("packages", "FreeBSD-base repository", "enabled")
 	}
@@ -1070,30 +1234,13 @@ func vmxReady(dmesg string) bool {
 	return false
 }
 
-var baseRepoRE = regexp.MustCompile(`(?s)FreeBSD-base\s*:\s*\{[^}]*enabled\s*:\s*(yes|true)`)
-
-// baseRepoEnabled reads the pkg repository files (/etc/pkg, then
-// /usr/local/etc/pkg/repos, which wins).
+// baseRepoEnabled reports whether pkg's repository files under root
+// (/etc/pkg, then /usr/local/etc/pkg/repos, which wins) enable FreeBSD-base,
+// by the same rules the agent uses (package pkgrepo). root is never empty:
+// -root defaults to "/" and ValidateOptions refuses "", which matters
+// because os.DirFS("") fails every read and would always say disabled.
 func baseRepoEnabled(root string) bool {
-	enabled := false
-	for _, dir := range []string{"/etc/pkg", "/usr/local/etc/pkg/repos"} {
-		entries, _ := os.ReadDir(hostPath(root, dir))
-		for _, e := range entries {
-			if !strings.HasSuffix(e.Name(), ".conf") {
-				continue
-			}
-			bs, err := os.ReadFile(hostPath(root, dir+"/"+e.Name()))
-			if err != nil {
-				continue
-			}
-			s := string(bs)
-			if baseRepoRE.MatchString(s) {
-				enabled = true
-			} else if regexp.MustCompile(`FreeBSD-base\s*:`).MatchString(s) {
-				enabled = false
-			}
-		}
-	}
+	enabled, _ := pkgrepo.Base(os.DirFS(root))
 	return enabled
 }
 

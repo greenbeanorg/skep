@@ -12,6 +12,14 @@ Two binaries run on a host ([ADR 0004](../decisions/0004-privilege-boundary.md),
 runs as root, discovers the host, keeps the node's state in SQLite, runs
 tasks, and listens on a Unix socket only.
 
+A third binary, `skep-cluster` ([ADR 0013](../decisions/0013-clustering.md)),
+holds the node's cluster key and the Raft store as its own unprivileged
+account. Since Milestone 8, step 8a it exists and runs, and since step
+8b-1 a host can join another's cluster (with its guests since step 8d-2).
+`skep-api` uses it since step 8c-1 (the users) and 8d-1 (the guest
+inventory); the agent's service does not use it. It is described in
+[skep-cluster](skep-cluster.md) and left out of the picture below.
+
 ```
             HTTPS (TLS 1.3; session cookie or bearer token)
                           |
@@ -168,6 +176,123 @@ cancelled (`POST /tasks/{id}/cancel`, permission `task:cancel`); the agent
 records the authenticated user as the actor of the cancellation.
 Submission over the socket arrives with the first operation that needs
 it.
+
+### The internal API's operations (step 8d-1)
+
+The agent's socket admits two peers by the kernel's credentials: root and
+the API account (`skep`). Every operation of the internal API is in one
+table (`internalapi.Operations`) that says which of the two may call it;
+every route is registered from it, and a route not in it does not exist.
+One function (`authorize`) checks the caller of an operation by the peer
+UID, root first, before the handler runs. No header takes part in the
+decision; the actor headers are recorded, never trusted for access. A
+test checks this table against the code.
+
+| Operation | Method and path | Root | API |
+|---|---|---|---|
+| `health` | `GET /internal/v1/health` | yes | yes |
+| `system` | `GET /internal/v1/system` | yes | yes |
+| `node-hardware` | `GET /internal/v1/nodes/{id}/hardware` | yes | yes |
+| `tasks-list` | `GET /internal/v1/tasks` | yes | yes |
+| `task-get` | `GET /internal/v1/tasks/{id}` | yes | yes |
+| `task-cancel` | `POST /internal/v1/tasks/{id}/cancel` | yes | yes |
+| `task-by-key` | `GET /internal/v1/tasks/by-key/{key}` | yes | yes |
+| `drain-get` | `GET /internal/v1/drain` | yes | yes |
+| `drain-set` | `POST /internal/v1/drain` | yes | no |
+| `drain-clear` | `DELETE /internal/v1/drain` | yes | no |
+| `maintenance-get` | `GET /internal/v1/maintenance` | yes | yes |
+| `maintenance-set` | `PUT /internal/v1/maintenance` | no | yes |
+| `vms-list` | `GET /internal/v1/vms` | yes | yes |
+| `vm-create` | `POST /internal/v1/vms` | yes | yes |
+| `vm-get` | `GET /internal/v1/vms/{id}` | yes | yes |
+| `vm-update` | `PUT /internal/v1/vms/{id}` | yes | yes |
+| `vm-delete` | `DELETE /internal/v1/vms/{id}` | yes | yes |
+| `vm-action` | `POST /internal/v1/vms/{id}/actions` | yes | yes |
+| `vm-console` | `GET /internal/v1/vms/{id}/console/serial` | yes | yes |
+| `vm-snapshots-list` | `GET /internal/v1/vms/{id}/snapshots` | yes | yes |
+| `vm-snapshot-create` | `POST /internal/v1/vms/{id}/snapshots` | yes | yes |
+| `vm-snapshot-get` | `GET /internal/v1/vms/{id}/snapshots/{sid}` | yes | yes |
+| `vm-snapshot-delete` | `DELETE /internal/v1/vms/{id}/snapshots/{sid}` | yes | yes |
+| `vm-snapshot-rollback` | `POST /internal/v1/vms/{id}/snapshots/{sid}/rollback` | yes | yes |
+| `vm-clone` | `POST /internal/v1/vms/{id}/clone` | yes | yes |
+| `storage-pools` | `GET /internal/v1/storage/pools` | yes | yes |
+| `storage-media` | `GET /internal/v1/storage/media` | yes | yes |
+| `storage-datasets` | `GET /internal/v1/storage/datasets` | yes | yes |
+| `template-sources` | `GET /internal/v1/storage/template-sources` | yes | yes |
+| `templates-list` | `GET /internal/v1/storage/templates` | yes | yes |
+| `template-create` | `POST /internal/v1/storage/templates` | yes | yes |
+| `template-get` | `GET /internal/v1/storage/templates/{id}` | yes | yes |
+| `template-delete` | `DELETE /internal/v1/storage/templates/{id}` | yes | yes |
+| `containers-list` | `GET /internal/v1/containers` | yes | yes |
+| `container-create` | `POST /internal/v1/containers` | yes | yes |
+| `container-get` | `GET /internal/v1/containers/{id}` | yes | yes |
+| `container-update` | `PUT /internal/v1/containers/{id}` | yes | yes |
+| `container-delete` | `DELETE /internal/v1/containers/{id}` | yes | yes |
+| `container-action` | `POST /internal/v1/containers/{id}/actions` | yes | yes |
+| `container-console-log` | `GET /internal/v1/containers/{id}/console-log` | yes | yes |
+| `container-snapshots-list` | `GET /internal/v1/containers/{id}/snapshots` | yes | yes |
+| `container-snapshot-create` | `POST /internal/v1/containers/{id}/snapshots` | yes | yes |
+| `container-snapshot-get` | `GET /internal/v1/containers/{id}/snapshots/{sid}` | yes | yes |
+| `container-snapshot-delete` | `DELETE /internal/v1/containers/{id}/snapshots/{sid}` | yes | yes |
+| `container-snapshot-rollback` | `POST /internal/v1/containers/{id}/snapshots/{sid}/rollback` | yes | yes |
+| `container-clone` | `POST /internal/v1/containers/{id}/clone` | yes | yes |
+| `metrics` | `GET /internal/v1/metrics` | yes | yes |
+
+### The drain (step 8d-1, ADR 0013 amendment 6)
+
+`POST /internal/v1/drain` with `{"reason":"upgrade"|"join"}` (root only)
+sets a drain for 60 seconds from now, or renews the drain of the same
+reason; it answers the reason, the expiry and the number of unfinished
+tasks. Another reason while a drain is active is `409 drain_active` and
+changes nothing. `DELETE /internal/v1/drain?reason=upgrade|join` (root
+only; step 8f-1) clears the drain of that reason and no other: `409
+drain_active` while another reason's is active, 400 for any other query,
+and the same 200 without a drain. `GET /internal/v1/drain` is open to root
+and skep-api.
+
+While a drain is active the task engine refuses every new task with
+`503 node_draining` (details: the reason and the expiry), recorded as a
+refused submission; a replay by idempotency key, which creates nothing,
+is answered as it is with a full queue. Cancelling and reading are not
+affected. The drain lives in the engine's memory: it expires by the
+engine's clock unless renewed, and an agent restart clears it. Setting
+it (not each renewal), clearing it, and the first time the engine notices
+it expired each write one agent audit entry (`node.drain.set`,
+`node.drain.cleared`, `node.drain.expired`) with the actor and the peer
+UID. While it is active the health document has a non-critical `drain`
+check with the reason and the expiry. `skep-cluster join` sets it since
+step 8d-2 and `skep-setup upgrade` since step 8f-1. Maintenance mode
+(next section) is not a drain: its refusals use the same code with the
+reason `maintenance`.
+
+### Maintenance mode (step 8f-2, ADR 0013 amendment 12)
+
+`PUT /internal/v1/maintenance` with `{"enabled":true|false}`, for the API
+account alone (there is no root override), sets or clears the node's
+maintenance mode; `GET /internal/v1/maintenance` is open to both. Both
+answer `{enabled, since, changed_by}`, the last two only while it is on. The
+engine writes `agent.db` (`node_maintenance`, migration 0006) first and
+changes its memory only when that succeeded, so the mode survives a restart;
+it is read before the engine exists. Setting the value it already has
+changes nothing; a change is audited (`node.maintenance.set`,
+`node.maintenance.cleared`).
+
+In maintenance the engine accepts `vm.stop`, `vm.force_stop` and
+`container.stop` from any actor, and the agent's own housekeeping
+(`discovery.refresh` and `maintenance.retention`, only from the actor
+`system`). Every other new task is `503 node_draining` with the reason
+`maintenance` and `since`; a replay is answered, and cancelling, reading and
+running tasks are not affected. An active drain is wider and wins: its
+refusal is the one given, for the stops too. The health document has a
+non-critical `maintenance` check while the mode is on.
+
+skep-api's applier (`internal/maintenance`) is what calls it: it compares
+the agent's value with this node's member entry in its copy of
+skep-cluster's peers, and sets the agent's to the cluster's.
+
+`GET /internal/v1/tasks/by-key/{key}` returns the task created with an
+idempotency key (404 without one). skep-api's guest reconciliation reads
+the task of a name reservation with it; it is not in the public API.
 
 ## Persistence
 
@@ -391,13 +516,20 @@ skep-agent
 
 ## FreeBSD validation status
 
-Validated means it ran on FreeBSD 15.1-RELEASE-p6 (amd64, UFS-root, `hearst`)
-and the output was checked. Everything else is **pending FreeBSD validation**,
-even though it cross-compiles and passes unit tests on Linux.
+Validated means it ran on FreeBSD 15.1-RELEASE amd64 on a lab virtual
+machine nested under KVM (Proxmox, Intel VT-x) and the output was checked.
+Unless a row names another host, that is `hearst` (UFS root, a file-backed
+test pool; 15.1-RELEASE-p6, later p7). `smith` (UFS root)
+and `langrishe` (ZFS root) are lab VMs of the same kind. Nothing has been
+validated on bare metal or on an AMD host
+([known issues](../release/0.1/known-issues.md)). Everything else is
+**pending FreeBSD validation**, even though it cross-compiles and passes
+unit tests on Linux. A row records the build and date of its run; a later
+build is not revalidated unless the row says so.
 
-Last validation run: 2026-11-11, in two host states. First with vmm not
-loaded and no pools; then with vmm loaded and the file-backed pool `skeptest`
-imported, both as an unprivileged user and as root.
+The first validation run, on 2026-11-11, used two host states: first with
+vmm not loaded and no pools; then with vmm loaded and the file-backed pool
+`skeptest` imported, both as an unprivileged user and as root.
 
 | Item | Status |
 |---|---|
@@ -423,7 +555,7 @@ imported, both as an unprivileged user and as root.
 | Core count on a host with SMT | **Pending FreeBSD validation** (the lab VM has no SMT) |
 | Running under rc.d as a service: start, stop, restart, status, crash supervision, start at boot | Validated (2026-11-12, Milestone 3 as `skep`, and again for Milestone 4 with the agent as root; see `tests/integration/rcd`) |
 | A crash loop (agent exits at every start) and `skep_agent_restart_delay=0` under rc.d | Validated (2026-11-12, see `tests/integration/rcd`) |
-| A tmpfs `/var/run` | **Pending FreeBSD validation** |
+| A tmpfs `/var/run` | **Verified for service start** on smith (UFS root, FreeBSD 15.1-RELEASE-p7, build 2323afd, 2026-11-23): both services start at boot, their rc.d scripts create `/var/run/skep` as `root:skep 0750`, the agent's start check passes, health `ok`. **Still pending:** running a VM or jail with `/var/run` on tmpfs, and a ZFS-root host |
 | Agent on a Unix socket only, API through the socket, peer UID check, mandatory actor: both processes as one ordinary user | Validated (2026-11-12) |
 | Unit tests of the new packages run natively (`internalapi`, `agentclient`, `apitls`, `auth`, `apidb`, `api`, `privdrop`, `sysaccount`, `tests/e2e`, both commands) | Validated (2026-11-12) |
 | TLS: certificate generation, file modes, TLS 1.3 only, renewal with the same key on a live server, `SIGHUP` reload, `tls regenerate`, `tls fingerprint`, operator certificates | Validated as an ordinary user (2026-11-12, see `tests/integration/apitls`) |
@@ -443,12 +575,15 @@ imported, both as an unprivileged user and as root.
 | `skep-api` from the FreeBSD build (`make build-freebsd`) serving the web interface under rc.d on the management address, with a scratch state directory: the headers, login (a wrong password first), every page in both themes, a viewer refused Users, a session ended underneath an open page and the return to the same address, task cancel, logout, no CSP violation; the Playwright suite run from merrick against hearst; back to loopback and stopped afterwards | Validated (2026-11-13, `web/e2e`, 5 tests) |
 | The rc.d harness `api` phase with the health statuses of #15 (`unavailable` with the agent down) | Validated (2026-11-13, 71 checks, see `tests/integration/rcd`) |
 | VM storage on ZFS: datasets and zvols with `volmode=dev`, `volblocksize=16K`, full or no reservation, `skep:` user properties; refusals outside the confinement; deletion of the VM's datasets only | Validated (2026-11-14, see `tests/integration/vm`) |
-| Booting a bhyve guest: runner, taps, nmdm console in the browser, a FreeBSD install to a zvol, guest reboot, media detach, stop and `stop_timeout`, force stop (also runner-less), restart, agent restart and `kill -9`, host reboot with drift, console audit, limit, logout and idle, permissions, concurrency, interrupted create, capabilities with `vmm` unloaded, unit tests natively | Validated (2026-11-14, after the nested-KVM workaround; see `tests/integration/vm`). Guest network isolation first failed because the lab firewall routed the guest VLAN to the SERVERS and MGMT VLANs; passed after the firewall fix |
+| Booting a bhyve guest: runner, taps, nmdm console in the browser, a FreeBSD install to a zvol, guest reboot, media detach, stop and `stop_timeout`, force stop (also runner-less), restart, agent restart and `kill -9`, host reboot with drift, console audit, limit, logout and idle, permissions, concurrency, interrupted create, capabilities with `vmm` unloaded, unit tests natively | Validated (2026-11-14, build 44a8784, after the nested-KVM workaround; `tests/integration/vm/results/step6-checks.txt`). Guest network isolation first failed because the lab firewall routed the guest VLAN to the SERVERS and MGMT VLANs; passed after the firewall fix. Not rerun since: later builds started VMs at the bhyve level only, with no console, guest boot or login inspected (on `hearst` f73f4fd and dd7a8b6 on 2026-11-22, `tests/integration/jails/results/m7c-validation.md` and `validation-2026-11-22.md`, and ce1d910 on 2026-11-23, recorded in `docs/backlog.md` only; on `smith` and `langrishe`, VMs with empty disks on 2026-11-22 and 23, `tests/integration/setup/results/lab-vm-validation-20261122.md`, `zvol-device-node-20261122.md`, `task-error-details-20261123.md`). On the 0.1 build (installed package from c8ce17b), on `smith` (UFS root) on 2026-11-24: create, start, stop, force-stop and delete of a VM with one zvol disk and no NIC, and a boot from the FreeBSD 15.1 bootonly ISO to the installer's first prompt on the serial console (`tests/integration/vm/results/smoke-0.1-c8ce17b-20261124-smith.md`); no guest install, installed guest's boot or guest networking on that build |
 | Storage, phase 7a: inventory, snapshots (running and stopped), rollback with and without `destroy_newer`, linked clones booting with their own lease, disk add, grow, remove, directory pools with a FreeBSD guest installed on a file disk, `/metrics` against `zpool`, `zfs`, `df`, and `ps`, `storage_capacity`, `storage_locked` with an encrypted root and its key unloaded, the viewer refused every write, the clone note in the browser, `skepctl vm snapshot` | Validated (2026-11-14 and 15, see `tests/integration/storage`) |
 | Guest-port anti-spoofing (ADR 0011): module check, install before `addm` for jails and VMs, programs identical to the generated ones, every probe case for static, DHCP and VM ports, ordering, fail-open detection, reinstall, detach, three-in-a-row, agent restart, upgrade from b61e578, a real DHCP lease, VLAN filtering on both bridges | Validated (2026-11-22, `tests/integration/jails/results/m7c-validation.md`; the VM program's hostile-frame cases emulated on a hand-made epair). Reboot with `kld_list` (Decision 12 item 10): validated 2026-11-22 (`tests/integration/jails/results/validation-2026-11-22.md`) |
 | `skep-setup check` and `plan` against a real host (read-only, `hearst`) | Validated (2026-11-22, `tests/integration/setup/results/hearst-check-plan-20261122.txt`) |
-| The package (`pkg create`, the pre-install and pre-deinstall scripts, `PKG_UPGRADE`), `skep-setup apply`, `rollback`, `upgrade`, `remove`, `db backup` on live databases, the version handshake between deployed programs | **Pending FreeBSD validation** (needs the two lab VMs of ADR 0012) |
-| ZFS-root host | **Pending FreeBSD validation** (the lab VM is UFS-root) |
+| The package (`pkg create`, the pre-install and pre-deinstall scripts, `PKG_UPGRADE`), `skep-setup apply`, `rollback`, `upgrade`, `remove`, `db backup` on live databases, the version handshake between deployed programs (`503 agent_version_mismatch`) | Validated on `smith` (UFS root) and `langrishe` (ZFS root), 2026-11-22, builds e8836a8 to 67fa267 (`tests/integration/setup/results/lab-vm-validation-20261122.md`). pkg deletes the files even when the pre-deinstall script refuses; `skep-setup remove` is the guard. An install on hardware is pending |
+| Jail templates (7b): the pkgbase builder with the real host operations, through its test binary and through a deployed agent; the `dist` source | Validated: pkgbase on `hearst` (`tests/integration/jails/results/step6-build.txt`, `step6-deployed.txt`); on 2026-11-22 the `dist` source on `smith` and a pkgbase build through the installed agent on `langrishe` (`tests/integration/setup/results/lab-vm-validation-20261122.md`) |
+| Jails (7b, steps 7 to 9): lifecycle, the `jail.conf` baseline checked against the kernel, `/dev` allow-list, SSH key before the first start, VNET epairs with DHCP and static IPv4, RCTL limits, `refquota`, jail usage in `/metrics`, snapshots, rollback, clones; the web interface's Containers section | Validated on `hearst` (`tests/integration/jails/README.md`, the step 7 to 10 progress logs; the Containers section on 2026-11-21, section 26 of `step10-progress.md`). Since then: two jails starting at once with the same static address (`hearst`, dd7a8b6, `tests/integration/jails/results/validation-2026-11-22.md`); a host without RACCT (`langrishe`, eadd643, 2026-11-24, `racct-off-guest-20261124-langrishe.md`); the start-up sweeps' audit entries (`langrishe`, eadd643, `sweep-audit-entries-20261124-langrishe.md`) |
+| Jails: a start refused for an RCTL limit without RACCT; the refusal to clone a started static-address jail (ADR 0010 amendment ab); leftover devfs removal by the start and delete paths | **Pending FreeBSD validation** (unit-tested; for amendment ab the backlog notes a live check on `langrishe` at e05b380 that no results file records) |
+| ZFS-root host | Partly validated on `langrishe` (ZFS root): the package and `skep-setup` (2026-11-22), a pkgbase template build, jails without RACCT and the start-up sweeps (2026-11-24), and a VM with an empty disk started at the bhyve level (2026-11-22 and 23). A guest operating system, the storage checks of phase 7a and the services' tmpfs `/var/run` start are not validated on a ZFS-root host |
 | arm64 | Not a target yet |
 
 ## Known limitations
@@ -464,19 +599,14 @@ imported, both as an unprivileged user and as root.
 - The local node is the only node.
 - The node inventory (hardware discovery) is refreshed only at start, not
   periodically.
-- **Follow-up: the agent does not check its own files.** `skep-agent`
-  runs as root but starts even when its executable, its configuration
-  file, or a directory above either is writable by another user (the
-  lab's test installation under `/home/aba` was such a case until it moved
-  to the package layout on 2026-11-15). It should
-  refuse to start, naming the path, owner, and mode: owner uid 0, no
-  group or other write bit, for the file and every directory up to `/`;
-  a `-dev` build on Linux only warns. Whether `skep-api` checks its own
-  binary and `api.json` the same way is part of that change. Logged
-  2026-11-15, before phase 7b; `scripts/deploy-test.sh` already installs
-  root-owned files and warns about such parent directories.
+- **The agent checks its own files; `skep-api` does not.** As root on
+  FreeBSD, `skep-agent` refuses to start when its binary, configuration,
+  data or socket directory, or any parent, is not root-owned, is group-
+  or other-writable, or has a non-trivial ACL, and prints the fix; there
+  is no override (ADR 0004 amendment of 2026-11-23, `internal/startcheck`).
+  `skep-api` runs unprivileged and has no such check.
 - Resource monitoring keeps current values only; there is no history and
-  no export (Prometheus or otherwise) yet. Per-jail values come with 7b.
+  no export (Prometheus or otherwise) yet.
 - Retention does not shrink the database files: SQLite reuses freed pages,
   so a file stops growing. `VACUUM` is a manual step.
 - Archived audit entries are read on the host (`audit export`); the API
@@ -492,7 +622,7 @@ imported, both as an unprivileged user and as root.
   unloaded.
 - Discovery searches a fixed list of directories for binaries, not `$PATH`.
 - Nested bhyve under KVM with APIC virtual interrupt delivery enabled can
-  stop the whole host at a guest's first start (a KVM bug). Skep does not
-  detect it yet; the workaround is in the
-  [VM guide](../administration/virtual-machines.md). Follow-up: a startup
-  check that warns before a start.
+  stop the whole host at a guest's first start (a KVM bug). The agent
+  warns at start and reports a degraded `nested_interrupts` health check
+  when it sees this, but does not prevent a start; the workaround is in the
+  [VM guide](../administration/virtual-machines.md).

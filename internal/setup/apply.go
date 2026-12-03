@@ -34,15 +34,68 @@ type Applier struct {
 	// time.Sleep and DefaultAdminWait).
 	Sleep     func(time.Duration)
 	AdminWait time.Duration
+	// Cluster runs skep-cluster's commands (cluster-init, and the wait
+	// for a leader before the first administrator); Agent is the agent's
+	// socket, which cluster-init waits for. Nil Cluster skips the leader
+	// wait (tests of other actions).
+	Cluster Cluster
+	Agent   Agent
+	// AgentWait and LeaderWait bound those waits (defaults
+	// DefaultClusterAgentWait and DefaultLeaderWait).
+	AgentWait, LeaderWait time.Duration
+}
+
+// DefaultClusterAgentWait is how long cluster-init waits for the agent's
+// socket to answer (D7 of step 8c-2).
+const DefaultClusterAgentWait = 60 * time.Second
+
+// DefaultLeaderWait is how long apply waits for skep-cluster to show a
+// leader before it creates the first administrator (D8).
+const DefaultLeaderWait = 30 * time.Second
+
+func (a *Applier) sleep(d time.Duration) {
+	if a.Sleep != nil {
+		a.Sleep(d)
+		return
+	}
+	time.Sleep(d)
+}
+
+// clusterInit waits up to AgentWait for the agent's socket to answer, then
+// runs "skep-cluster init". A failure may have changed the host (the run
+// records it as uncertain); rollback never undoes it.
+func (a *Applier) clusterInit(ctx context.Context) error {
+	if a.Cluster == nil || a.Agent == nil {
+		return errors.New("skep-cluster cannot be run from here")
+	}
+	wait := a.AgentWait
+	if wait <= 0 {
+		wait = DefaultClusterAgentWait
+	}
+	for waited := time.Duration(0); ; waited += time.Second {
+		_, err := a.Agent.Health(ctx)
+		if err == nil {
+			break
+		}
+		if waited >= wait {
+			return fmt.Errorf("the agent did not answer on its socket within %s (skep-cluster init reads the node ID from it): %v", wait, err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		a.sleep(time.Second)
+	}
+	return markInterrupted(ctx, a.Cluster.Init(ctx))
 }
 
 // DefaultAdminWait is how long apply waits for skep_api's pid file and
 // api.db before it creates the first administrator.
 const DefaultAdminWait = 30 * time.Second
 
-// AdminCreateError is a failed "skep-api admin create". Every other action
-// of the run was made and the journal is complete, so the same apply can
-// simply be run again: it plans only the administrator.
+// AdminCreateError is a failed "skep-api admin create". The run went on to
+// its end and the journal is complete, so the same apply can simply be run
+// again: it plans only the administrator. Alone it means the run changed
+// nothing else; after other changes it is wrapped in an *Incomplete.
 type AdminCreateError struct {
 	Username string
 	Journal  string
@@ -50,8 +103,7 @@ type AdminCreateError struct {
 }
 
 func (e *AdminCreateError) Error() string {
-	return fmt.Sprintf("creating the administrator %s failed: %v. Every other change was made (journal %s, complete)",
-		e.Username, e.Err, e.Journal)
+	return fmt.Sprintf("creating the administrator %s failed: %v (journal %s, complete)", e.Username, e.Err, e.Journal)
 }
 
 func (e *AdminCreateError) Unwrap() error { return e.Err }
@@ -96,13 +148,19 @@ func (a *Applier) Apply(ctx context.Context, p Plan) (*Journal, error) {
 	}
 	j, err := a.newJournal(cmd, acts)
 	if err != nil {
-		return nil, err
+		var partial *partialJournalError
+		if errors.As(err, &partial) {
+			return nil, fmt.Errorf("could not create the journal: %w; no action ran, so the host's configuration was not changed", err)
+		}
+		return nil, fmt.Errorf("could not create the journal: %w; no action ran, so nothing was changed", err)
 	}
 	backedUp := map[string]bool{}
 	var adminErr *AdminCreateError
+	// What each entry did to the host, for the message if the run fails.
+	effects := make([]effect, len(j.Entries))
 	for i := range j.Entries {
 		if err := ctx.Err(); err != nil {
-			return j, a.fail(j, i, err)
+			return j, a.cancelled(j, i, effects, err)
 		}
 		e := &j.Entries[i]
 		act := e.Action
@@ -111,13 +169,14 @@ func (a *Applier) Apply(ctx context.Context, p Plan) (*Journal, error) {
 			e.File = act.File
 			if !backedUp[act.File] {
 				if err := a.backup(j, e); err != nil {
-					return j, a.fail(j, i, err)
+					return j, a.fail(j, i, effects, err)
 				}
 				backedUp[act.File] = true
 			}
 		}
 		a.printf("  %s\n", act)
-		err := a.do(ctx, act)
+		before := a.snapshot(act, e.File)
+		noop, err := a.do(ctx, act)
 		a.recordAfter(e)
 		var skip *skippedError
 		switch {
@@ -129,21 +188,33 @@ func (a *Applier) Apply(ctx context.Context, p Plan) (*Journal, error) {
 			// simply retry; the run itself is not left unfinished.
 			e.Error = err.Error()
 			adminErr = &AdminCreateError{Username: act.Username, Journal: j.ID, Err: err}
+			var killed *interruptedError
+			if errors.As(err, &killed) {
+				effects[i] = effectUncertain
+			}
 		case err != nil:
-			return j, a.fail(j, i, err)
+			effects[i] = a.failedEffect(act, e.File, before)
+			return j, a.fail(j, i, effects, err)
 		default:
 			e.Done = true
+			if !noop && a.changed(act, e.File, before) {
+				effects[i] = effectChanged
+			}
 		}
 		if err := j.save(a.Root); err != nil {
-			return j, err
+			return j, a.saveFailed(j, effects, err)
 		}
 	}
 	now := a.Now().UTC()
 	j.Complete, j.FinishedAt = true, &now
 	if err := j.save(a.Root); err != nil {
-		return j, err
+		j.Complete, j.FinishedAt = false, nil
+		return j, a.saveFailed(j, effects, err)
 	}
 	if adminErr != nil {
+		if inc := adminIncomplete(j, effects, adminErr); inc != nil {
+			return j, inc
+		}
 		return j, adminErr
 	}
 	return j, nil
@@ -170,18 +241,77 @@ func (a *Applier) newJournal(command string, acts []Action) (*Journal, error) {
 		}
 		return nil, err
 	}
+	// From here the directory exists, and the next plan refuses on it as
+	// an unfinished run until it is rolled back.
 	if err := os.Mkdir(filepath.Join(JournalDir(a.Root, j.ID), "files"), 0o700); err != nil {
-		return nil, err
+		return nil, &partialJournalError{fmt.Errorf("%w (clear the partial journal before running %s again: skep-setup rollback %s)", err, command, j.ID)}
 	}
-	return j, j.save(a.Root)
+	if err := j.save(a.Root); err != nil {
+		return nil, &partialJournalError{fmt.Errorf("%w (clear the partial journal before running %s again: skep-setup rollback %s)", err, command, j.ID)}
+	}
+	return j, nil
 }
 
-func (a *Applier) fail(j *Journal, i int, err error) error {
+// partialJournalError is a journal creation that failed after the journal's
+// directory was made, so the directory is left for rollback to clear.
+type partialJournalError struct{ error }
+
+func (e *partialJournalError) Unwrap() error { return e.error }
+
+// fail records a failed action. With nothing changed it is a plain error
+// (exit 3); after any change, or when the failed action may have changed
+// something, it is an *Incomplete.
+func (a *Applier) fail(j *Journal, i int, effects []effect, err error) error {
 	j.Entries[i].Error = err.Error()
-	if serr := j.save(a.Root); serr != nil {
-		return fmt.Errorf("%w (and the journal could not be saved: %v)", err, serr)
+	serr := j.save(a.Root)
+	if anyEffect(effects) {
+		inc := newIncomplete(j, effects, fmt.Sprintf("%s failed: %v", j.Entries[i].Action, err))
+		if serr != nil {
+			inc.Problem += fmt.Sprintf(" (and the journal could not be saved: %v, so it may not list the last change)", serr)
+		}
+		inc.Err = err
+		return inc
 	}
-	return fmt.Errorf("%s failed: %w; nothing after it was done. Undo with: skep-setup rollback %s", j.Entries[i].Action, err, j.ID)
+	if serr != nil {
+		return fmt.Errorf("%s failed: %w; the host's configuration was not changed (and the journal could not be saved: %v). Clear this run before running %s again: skep-setup rollback %s",
+			j.Entries[i].Action, err, serr, j.Command, j.ID)
+	}
+	return fmt.Errorf("%s failed: %w; the host's configuration was not changed. Clear this run before running %s again: skep-setup rollback %s",
+		j.Entries[i].Action, err, j.Command, j.ID)
+}
+
+// cancelled records a run cancelled between actions: action i never
+// started, so the message names the point of interruption and does not
+// present that action as having failed.
+func (a *Applier) cancelled(j *Journal, i int, effects []effect, cause error) error {
+	point := fmt.Sprintf("cancelled (%v) before %s started; that action did not run", cause, j.Entries[i].Action)
+	j.Entries[i].Error = point
+	serr := j.save(a.Root)
+	if anyEffect(effects) {
+		inc := newIncomplete(j, effects, point)
+		if serr != nil {
+			inc.Problem += fmt.Sprintf(" (and the journal could not be saved: %v, so it may not list the last change)", serr)
+		}
+		inc.Err = cause
+		return inc
+	}
+	if serr != nil {
+		return fmt.Errorf("%s; the host's configuration was not changed (and the journal could not be saved: %v). Clear this run before running %s again: skep-setup rollback %s: %w",
+			point, serr, j.Command, j.ID, cause)
+	}
+	return fmt.Errorf("%s; the host's configuration was not changed. Clear this run before running %s again: skep-setup rollback %s: %w",
+		point, j.Command, j.ID, cause)
+}
+
+// saveFailed is a journal that could not be saved after an action.
+func (a *Applier) saveFailed(j *Journal, effects []effect, err error) error {
+	if !anyEffect(effects) {
+		return fmt.Errorf("the journal could not be saved: %w; the host's configuration was not changed. Clear this run before running %s again: skep-setup rollback %s",
+			err, j.Command, j.ID)
+	}
+	inc := newIncomplete(j, effects, fmt.Sprintf("the journal could not be saved (%v), so it may not list the last change", err))
+	inc.Err = err
+	return inc
 }
 
 // backupName is the copy's name inside the journal's files/ directory.
@@ -218,43 +348,80 @@ func (a *Applier) recordAfter(e *Entry) {
 }
 
 // do runs one action.
-func (a *Applier) do(ctx context.Context, act Action) error {
+// do runs one action. noop reports that it succeeded without changing
+// anything (the service was already in that state).
+func (a *Applier) do(ctx context.Context, act Action) (noop bool, err error) {
 	switch act.Type {
 	case ActSysrc:
-		return a.sysrc(ctx, act)
+		return false, a.sysrc(ctx, act)
 	case ActWrite:
-		return a.writeNew(act)
+		return false, a.writeNew(act)
 	case ActMkdir:
-		return a.mkdir(act)
+		return false, a.mkdir(act)
 	case ActServiceStart:
 		if _, err := a.Runner.Run(ctx, Cmd{Name: cmdService, Args: []string{act.Service, "status"}}); err == nil {
 			a.printf("    %s is running already\n", act.Service)
+			return true, nil
+		}
+		if _, err := a.Runner.Run(ctx, Cmd{Name: cmdService, Args: []string{act.Service, "start"}}); err != nil {
+			return false, err
+		}
+		return false, a.startedCheck(ctx, act.Service)
+	case ActAdminCreate:
+		return false, a.adminCreate(ctx, act.Username)
+	case ActServiceStop:
+		return stopIfRunning(ctx, a.Runner, act.Service, a.printf)
+	case ActRemovePath:
+		return false, a.removePath(act.File)
+	case ActPwDelete:
+		return false, a.pwDelete(ctx, act.Name)
+	case ActClusterInit:
+		return false, a.clusterInit(ctx)
+	}
+	return false, fmt.Errorf("unknown action %q", act.Type)
+}
+
+// startedWait is how long a started service has to show as running.
+const startedWait = 10 * time.Second
+
+// startedCheck is the backstop after a "service NAME start" that exited 0
+// (F4 of the 8c-2 review): rc.d exits 0 without starting a service whose
+// _enable line is not YES, so "service NAME status" must succeed within
+// startedWait.
+func (a *Applier) startedCheck(ctx context.Context, svc string) error {
+	for waited := time.Duration(0); ; waited += time.Second {
+		if _, err := a.Runner.Run(ctx, Cmd{Name: cmdService, Args: []string{svc, "status"}}); err == nil {
 			return nil
 		}
-		_, err := a.Runner.Run(ctx, Cmd{Name: cmdService, Args: []string{act.Service, "start"}})
-		return err
-	case ActAdminCreate:
-		return a.adminCreate(ctx, act.Username)
-	case ActServiceStop:
-		return stopService(ctx, a.Runner, act.Service, a.printf)
-	case ActRemovePath:
-		return a.removePath(act.File)
-	case ActPwDelete:
-		return a.pwDelete(ctx, act.Name)
+		if waited >= startedWait || ctx.Err() != nil {
+			return fmt.Errorf("\"service %s start\" exited 0, but %s is not running after %s: check %s_enable in /etc/rc.conf "+
+				"(rc.d starts no service whose _enable line is not YES, and says nothing)", svc, svc, startedWait, svc)
+		}
+		a.sleep(time.Second)
 	}
-	return fmt.Errorf("unknown action %q", act.Type)
 }
 
 // stopService stops an rc.d service that is running; one that is not
 // ("service NAME status" fails) is left as it is, since "service NAME
 // stop" fails on it.
 func stopService(ctx context.Context, r Runner, svc string, printf func(string, ...any)) error {
+	_, err := stopIfRunning(ctx, r, svc, printf)
+	return err
+}
+
+// stopIfRunning is stopService, also reporting that the service was not
+// running, so nothing changed.
+func stopIfRunning(ctx context.Context, r Runner, svc string, printf func(string, ...any)) (noop bool, err error) {
 	if _, err := r.Run(ctx, Cmd{Name: cmdService, Args: []string{svc, "status"}}); err != nil {
 		printf("    %s is not running\n", svc)
-		return nil
+		return true, nil
 	}
-	_, err := r.Run(ctx, Cmd{Name: cmdService, Args: []string{svc, "stop"}})
-	return err
+	_, err = r.Run(ctx, Cmd{Name: cmdService, Args: []string{svc, "stop"}})
+	var killed *interruptedError
+	if errors.As(markInterrupted(ctx, err), &killed) {
+		return false, fmt.Errorf("the stop of %s was killed and may have taken effect: %w", svc, err)
+	}
+	return false, err
 }
 
 // adminCreate runs "skep-api admin create" as the skep account (its UID
@@ -294,9 +461,24 @@ func (a *Applier) adminCreate(ctx context.Context, username string) error {
 		}
 		sleep(time.Second)
 	}
-	_, err = a.Runner.Run(ctx, Cmd{Name: hostPath(a.Root, apiBin), Args: []string{"admin", "create", "--username", username},
+	// The administrator is written through skep-cluster (ADR 0013
+	// amendment 4): wait for its leader first (D8 of step 8c-2).
+	if a.Cluster != nil {
+		lw := a.LeaderWait
+		if lw <= 0 {
+			lw = DefaultLeaderWait
+		}
+		if _, err := waitForLeader(ctx, a.Cluster, lw, a.sleep); err != nil {
+			return fmt.Errorf("skep-cluster is not ready to write the administrator (it needs a leader and a running state machine; service skep_cluster status, skep-cluster status): %w", err)
+		}
+	}
+	svc, err := apiServiceArgs(a.Root)
+	if err != nil {
+		return err
+	}
+	_, err = a.Runner.Run(ctx, Cmd{Name: hostPath(a.Root, apiBin), Args: append([]string{"admin", "create", "--username", username}, svc...),
 		Interactive: true, As: cred})
-	return err
+	return markInterrupted(ctx, err)
 }
 
 // skepCredential is the skep account's UID and primary GID from the
@@ -324,20 +506,22 @@ func isRegular(path string) bool {
 }
 
 // removePath deletes Skep's own data only: something under /var/db/skep
-// other than setup's journals, or agent.json or api.json.
+// other than setup's journals, or agent.json, api.json or cluster.json.
+// os.RemoveAll unlinks a symbolic link inside the tree and never follows
+// it (facts F8 of step 8c-2).
 func (a *Applier) removePath(p string) error {
 	clean := filepath.Clean(p)
 	inData := strings.HasPrefix(clean, dataRoot+"/") && strings.Count(clean, "/") == strings.Count(dataRoot, "/")+1 &&
 		clean != dataRoot+"/setup"
-	if !inData && clean != agentJSONPath && clean != apiJSONPath {
+	if !inData && clean != agentJSONPath && clean != apiJSONPath && clean != clusterJSONPath {
 		return fmt.Errorf("refusing to delete %s: not Skep's data", p)
 	}
 	return os.RemoveAll(hostPath(a.Root, clean))
 }
 
-// pwDelete removes the skep user and its group.
+// pwDelete removes the skep or the skep-cluster user and its group.
 func (a *Applier) pwDelete(ctx context.Context, name string) error {
-	if name != skepAccount {
+	if name != skepAccount && name != clusterAccount {
 		return fmt.Errorf("refusing to delete the account %q", name)
 	}
 	pw := func(args ...string) Cmd {
@@ -810,6 +994,11 @@ func Rollback(root, id string, now time.Time) (RollbackReport, error) {
 			// mode, so a crash leaves the old or the new content, never
 			// a part.
 			if err := replaceFile(full, b); err != nil {
+				// The rename may have happened before a failed directory
+				// sync: report what is on disk.
+				if sum, herr := fileSHA256(full); herr == nil && sum == before {
+					r.Restored = append(r.Restored, path)
+				}
 				return r, err
 			}
 			r.Restored = append(r.Restored, path)
@@ -818,6 +1007,8 @@ func Rollback(root, id string, now time.Time) (RollbackReport, error) {
 	for i := len(j.Entries) - 1; i >= 0; i-- {
 		e := j.Entries[i]
 		switch {
+		case e.Action.Type == ActClusterInit && e.Error != "":
+			r.Kept = append(r.Kept, "skep-cluster init (failed, may have changed the host): rollback does not undo it (skep-setup remove -purge-data deletes the cluster)")
 		case !e.Done:
 		case e.Action.Type == ActMkdir:
 			if err := os.Remove(hostPath(root, e.Action.File)); err != nil {
@@ -834,7 +1025,9 @@ func Rollback(root, id string, now time.Time) (RollbackReport, error) {
 		case e.Action.Type == ActRemovePath && e.File == "":
 			r.Kept = append(r.Kept, e.Action.File+": deleted data cannot be restored")
 		case e.Action.Type == ActPwDelete:
-			r.Kept = append(r.Kept, "the skep account: rollback does not create it again (reinstall the package)")
+			r.Kept = append(r.Kept, "the "+e.Action.Name+" account: rollback does not create it again (reinstall the package)")
+		case e.Action.Type == ActClusterInit:
+			r.Kept = append(r.Kept, "skep-cluster init: rollback does not undo it (skep-setup remove -purge-data deletes the cluster)")
 		}
 	}
 	t := now.UTC()

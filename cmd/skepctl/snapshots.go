@@ -19,7 +19,8 @@ const snapshotUsage = `usage:
 VM is a VM's ID or name; SNAPSHOT is a snapshot's ID or name. A snapshot of
 a running VM is crash-consistent. Rollback needs the VM stopped, and rolls
 back to an older snapshot only with --destroy-newer, which destroys every
-newer snapshot. Every command takes --server.`
+newer snapshot. Every command takes --server, and --node NODE: the node, by ID
+or name, on which VM's name is looked up (default: the node skep-api runs on).`
 
 // cloneNote is said wherever a clone is made (ADR 0010 decision 3).
 const cloneNote = "Note: a clone is the same guest. It keeps the source's hostname, SSH host keys, and machine ID; change them inside the clone."
@@ -33,6 +34,7 @@ func cmdSnapshot(ctx context.Context, args []string, e env) error {
 	switch sub {
 	case "list":
 		f := newReadFlags("skepctl vm snapshot list", e)
+		node := f.nodeFlag(lookupUsage)
 		pos, err := f.parse(rest, 1)
 		if err != nil {
 			return err
@@ -42,7 +44,7 @@ func cmdSnapshot(ctx context.Context, args []string, e env) error {
 			return err
 		}
 		defer s.client.Close()
-		vm, err := resolveVM(ctx, s.client, pos[0])
+		vm, err := resolveVM(ctx, s.client, *node, pos[0])
 		if err != nil {
 			return s.explain(err)
 		}
@@ -53,6 +55,7 @@ func cmdSnapshot(ctx context.Context, args []string, e env) error {
 		return output(e, *f.json, list, func(w io.Writer) error { return printSnapshots(w, list) })
 	case "create":
 		f := newReadFlags("skepctl vm snapshot create", e)
+		node := f.nodeFlag(lookupUsage)
 		desc := f.set.String("description", "", "a description of the snapshot")
 		wait := f.set.Bool("wait", false, "wait until the snapshot is taken")
 		pos, err := f.parse(rest, 2)
@@ -64,7 +67,7 @@ func cmdSnapshot(ctx context.Context, args []string, e env) error {
 			return err
 		}
 		defer s.client.Close()
-		vm, err := resolveVM(ctx, s.client, pos[0])
+		vm, err := resolveVM(ctx, s.client, *node, pos[0])
 		if err != nil {
 			return s.explain(err)
 		}
@@ -74,7 +77,7 @@ func cmdSnapshot(ctx context.Context, args []string, e env) error {
 		}
 		task := created.Task
 		if *wait {
-			if task, err = waitTask(ctx, s, task.ID); err != nil {
+			if task, err = waitTask(ctx, s, task); err != nil {
 				return err
 			}
 		}
@@ -92,6 +95,7 @@ func cmdSnapshot(ctx context.Context, args []string, e env) error {
 		return taskFailure(task)
 	case "rollback", "delete":
 		f := newReadFlags("skepctl vm snapshot "+sub, e)
+		node := f.nodeFlag(lookupUsage)
 		wait := f.set.Bool("wait", false, "wait until the task ends")
 		var destroyNewer *bool
 		if sub == "rollback" {
@@ -106,7 +110,7 @@ func cmdSnapshot(ctx context.Context, args []string, e env) error {
 			return err
 		}
 		defer s.client.Close()
-		vm, err := resolveVM(ctx, s.client, pos[0])
+		vm, err := resolveVM(ctx, s.client, *node, pos[0])
 		if err != nil {
 			return s.explain(err)
 		}
@@ -124,7 +128,7 @@ func cmdSnapshot(ctx context.Context, args []string, e env) error {
 			return s.explain(err)
 		}
 		if *wait {
-			if task, err = waitTask(ctx, s, task.ID); err != nil {
+			if task, err = waitTask(ctx, s, task); err != nil {
 				return err
 			}
 		}
@@ -144,6 +148,7 @@ func cmdSnapshot(ctx context.Context, args []string, e env) error {
 // cmdClone is "skepctl vm clone VM NAME [--snapshot SNAPSHOT]".
 func cmdClone(ctx context.Context, args []string, e env) error {
 	f := newReadFlags("skepctl vm clone", e)
+	node := f.nodeFlag(lookupUsage)
 	snapRef := f.set.String("snapshot", "", "the snapshot to clone, by ID or name (default: take one now, named after the clone)")
 	desc := f.set.String("description", "", "a description of the clone")
 	wait := f.set.Bool("wait", false, "wait until the clone is provisioned")
@@ -156,7 +161,7 @@ func cmdClone(ctx context.Context, args []string, e env) error {
 		return err
 	}
 	defer s.client.Close()
-	vm, err := resolveVM(ctx, s.client, pos[0])
+	vm, err := resolveVM(ctx, s.client, *node, pos[0])
 	if err != nil {
 		return s.explain(err)
 	}
@@ -174,7 +179,7 @@ func cmdClone(ctx context.Context, args []string, e env) error {
 	}
 	task := created.Task
 	if *wait {
-		if task, err = waitTask(ctx, s, task.ID); err != nil {
+		if task, err = waitTask(ctx, s, task); err != nil {
 			return err
 		}
 	}

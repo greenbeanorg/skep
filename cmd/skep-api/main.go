@@ -27,11 +27,19 @@ import (
 	"github.com/greenbeanorg/skep/internal/apitls"
 	"github.com/greenbeanorg/skep/internal/audit"
 	"github.com/greenbeanorg/skep/internal/auth"
+	"github.com/greenbeanorg/skep/internal/cluster/guestapi"
+	"github.com/greenbeanorg/skep/internal/cluster/memberapi"
+	"github.com/greenbeanorg/skep/internal/cluster/peerapi"
+	"github.com/greenbeanorg/skep/internal/cluster/userapi"
 	"github.com/greenbeanorg/skep/internal/config"
 	"github.com/greenbeanorg/skep/internal/database"
+	"github.com/greenbeanorg/skep/internal/forward"
+	"github.com/greenbeanorg/skep/internal/guestinv"
 	"github.com/greenbeanorg/skep/internal/logging"
+	"github.com/greenbeanorg/skep/internal/maintenance"
 	"github.com/greenbeanorg/skep/internal/privdrop"
 	"github.com/greenbeanorg/skep/internal/termpass"
+	"github.com/greenbeanorg/skep/internal/usercopy"
 	"github.com/greenbeanorg/skep/internal/webui"
 	"github.com/greenbeanorg/skep/migrations"
 	"github.com/greenbeanorg/skep/pkg/models"
@@ -82,8 +90,8 @@ var errRoot = errors.New("refusing to run as root: skep-api is the network-facin
 	"must run as the unprivileged skep account (use the skep_api rc.d service)")
 
 // run is the whole program; main only maps its error to an exit code.
-// Without a command it runs the server; "admin", "tls", "audit", and "db"
-// are local commands for the host's administrator.
+// Without a command it runs the server; "admin", "tls", "audit", "db",
+// and "nodekey" are local commands for the host's administrator.
 func run(ctx context.Context, args []string, e env) error {
 	if len(args) > 0 {
 		switch args[0] {
@@ -95,6 +103,8 @@ func run(ctx context.Context, args []string, e env) error {
 			return runAudit(ctx, args[1:], e)
 		case "db":
 			return runDB(ctx, args[1:], e)
+		case "nodekey":
+			return runNodeKey(ctx, args[1:], e)
 		}
 	}
 	return runServer(ctx, args, e)
@@ -108,6 +118,7 @@ func runServer(ctx context.Context, args []string, e env) error {
 		dev         = flags.Bool("dev", false, "development mode: local data directory, text logs, debug level")
 		listen      = flags.String("listen", "", "listen address (default "+config.DefaultAPIListenAddress+")")
 		agentSocket = flags.String("agent-socket", "", "Unix socket of skep-agent (default "+config.DefaultSocketPath+")")
+		clusterSock = flags.String("cluster-socket", "", "Unix socket of skep-cluster (default "+config.DefaultClusterSocket+")")
 		dataDir     = flags.String("data-dir", "", "state directory")
 		logLevel    = flags.String("log-level", "", "debug, info, warn, or error")
 		logFormat   = flags.String("log-format", "", "json or text")
@@ -130,6 +141,7 @@ func runServer(ctx context.Context, args []string, e env) error {
 	overrides := config.APIOverrides{
 		ListenAddress: *listen,
 		AgentSocket:   *agentSocket,
+		ClusterSocket: *clusterSock,
 		DataDir:       *dataDir,
 		LogLevel:      *logLevel,
 		LogFormat:     *logFormat,
@@ -183,15 +195,26 @@ func runServer(ctx context.Context, args []string, e env) error {
 	if err != nil {
 		return err
 	}
+	// The users are the cluster's (step 8c-1): the copy in api.db is kept
+	// by a long poll of skep-cluster, and every change goes through it.
 	userStore := apidb.NewUserStore(db)
-	users := auth.NewUsers(userStore, hasher, access, log)
+	ucopy := usercopy.New(userStore, userapi.NewClient(cfg.ClusterSocket), log)
+	copyCtx, stopCopy := context.WithCancel(ctx)
+	copyDone := make(chan struct{})
+	go func() { defer close(copyDone); ucopy.Run(copyCtx) }()
+	defer func() {
+		stopCopy()
+		<-copyDone
+	}()
+	writer := usercopy.NewWriter(ucopy)
+	users := auth.NewUsers(userStore, writer, hasher, access, log)
 	throttle := auth.DefaultThrottleConfig()
 	throttle.PerAddress = cfg.Auth.Login.PerAddressPerMinute
 	throttle.FailuresBeforeDelay = cfg.Auth.Login.FailuresBeforeDelay
 	throttle.MaxDelay = cfg.Auth.Login.MaxDelay.Std()
 	throttle.PerUsername = cfg.Auth.Login.PerUsernameFailures
 	authn, err := auth.NewAuthenticator(auth.AuthenticatorOptions{
-		Users: userStore, Sessions: apidb.NewSessionStore(db), Hasher: hasher, Audit: access,
+		Users: userStore, Writer: writer, Sessions: apidb.NewSessionStore(db), Hasher: hasher, Audit: access,
 		Throttle: throttle,
 		Session: auth.SessionConfig{
 			IdleTimeout:     cfg.Auth.Session.IdleTimeout.Std(),
@@ -209,8 +232,11 @@ func runServer(ctx context.Context, args []string, e env) error {
 	if exists, err := users.AdminExists(ctx); err != nil {
 		return err
 	} else if !exists {
-		log.Warn("no administrator exists yet: nobody can log in. Create one on this host with " +
-			"'skep-api admin create --username NAME'")
+		log.Warn("this node's copy of the cluster's users has no administrator yet: nobody can log in. Once skep-cluster "+
+			"answers, create one on this host with 'skep-api admin create --username NAME'", "cluster_socket", cfg.ClusterSocket)
+	}
+	if cs, err := userStore.CopyState(ctx); err == nil && cs.Import == apidb.ImportPending {
+		log.Warn("this host's users are not yet the cluster's: user changes are refused until 'skep-api admin import-users' runs as root")
 	}
 	go authn.Run(ctx, sessionSweepInterval)
 
@@ -243,11 +269,59 @@ func runServer(ctx context.Context, args []string, e env) error {
 		<-archiveDone
 	}()
 
-	checks := map[string]models.HealthProbe{}
+	// The guest inventory (step 8d-1): the create and clone paths reserve
+	// names through it, and one reconciliation goroutine brings it in
+	// line with this node's agent.
+	members := memberapi.NewClient(cfg.ClusterSocket)
+	inventory := guestinv.New(guestapi.NewClient(cfg.ClusterSocket), log)
+	reconciler := guestinv.NewReconciler(guestinv.ReconcilerOptions{
+		Agent: agent, Inventory: inventory, Quorum: ucopy.Quorum, Logger: log,
+		NodeID: func(ctx context.Context) (string, error) {
+			v, err := members.Status(ctx)
+			return v.NodeID, err
+		},
+	})
+	recCtx, stopRec := context.WithCancel(ctx)
+	recDone := make(chan struct{})
+	go func() { defer close(recDone); reconciler.Run(recCtx) }()
+	defer func() {
+		stopRec()
+		<-recDone
+	}()
+
+	// Forwarding between nodes (step 8e-1): the API node key in its own
+	// directory, the peers skep-cluster reports, the key's registration
+	// and the node listener on port 8445 (only with a listen address).
+	node := forward.NewNode(forward.NodeOptions{
+		KeyDir: nodeKeyDir(cfg), Cluster: peerapi.NewClient(cfg.ClusterSocket),
+		Users: userStore, Logger: log,
+		Switched: func(ctx context.Context, oldPin, newPin string) {
+			writeAudit(ctx, access, log, audit.AccessEntry{ActorName: audit.System, Action: actionNodeKeySwitched, ResourceType: nodeKeyResource,
+				Outcome: audit.Success, Details: map[string]any{"old_pin": oldPin, "new_pin": newPin}})
+		},
+	})
+
+	// This node's maintenance flag, from the same peers copy, applied to
+	// the agent (step 8f-2). The copy is kept on every node, a single host
+	// without a listen address included.
+	applier := maintenance.New(node.Peers(), agent, log, time.Now)
+	applyCtx, stopApply := context.WithCancel(ctx)
+	applyDone := make(chan struct{})
+	go func() { defer close(applyDone); applier.Run(applyCtx) }()
+	defer func() {
+		stopApply()
+		<-applyDone
+	}()
+
+	checks := map[string]models.HealthProbe{usercopy.CheckName: ucopy.Health, forward.CheckName: node.Health,
+		maintenance.CheckName: applier.Health}
 	if archive != nil {
 		checks[models.CheckAccessAuditArchive] = archive.Health
 	}
-	handler := api.NewHandler(api.Options{
+	apiOpts := api.Options{
+		Cluster:  members,
+		Quorum:   ucopy.Quorum,
+		Guests:   guestinv.Service{Inventory: inventory, Reconciler: reconciler},
 		Checks:   checks,
 		Backend:  agent,
 		Auth:     authn,
@@ -261,7 +335,22 @@ func runServer(ctx context.Context, args []string, e env) error {
 		},
 		TrustedProxies: proxies,
 		UI:             webui.Handler(),
-	})
+		Forward:        node,
+	}
+	handler := api.NewHandler(apiOpts)
+	// The node listener's handler shares the backends and the audit, and
+	// never forwards. It keeps TLS, which a forwarded GET /system reports
+	// as a local one does.
+	nodeOpts := apiOpts
+	nodeOpts.Forward, nodeOpts.UI, nodeOpts.Streams = nil, nil, node
+	node.SetHandler(api.NewNodeHandler(nodeOpts, node.Receiver()))
+	nodeCtx, stopNode := context.WithCancel(ctx)
+	nodeDone := make(chan struct{})
+	go func() { defer close(nodeDone); node.Run(nodeCtx) }()
+	defer func() {
+		stopNode()
+		<-nodeDone
+	}()
 	if webui.Embedded() {
 		log.Info("web interface embedded; serving it on every path outside /api")
 	} else {

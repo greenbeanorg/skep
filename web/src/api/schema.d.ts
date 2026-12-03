@@ -31,6 +31,19 @@ export interface paths {
          *     where each check says whether it is critical. The same document is
          *     in the system document's `health` field.
          *
+         *     When the agent's socket does not answer, the `agent` check's
+         *     `error` is a fixed text: the agent is down, still starting, or
+         *     refusing to start; see `/var/log/daemon.log`, where a refused start
+         *     is logged. It never
+         *     carries the agent's own error text or the paths it refused on, and
+         *     a caller without a session still gets the status alone.
+         *
+         *     This is the only health endpoint. `/health` and `/healthz` at the
+         *     root of the HTTPS port, outside `/api/v1`, with or without a
+         *     trailing slash, answer `404` with the
+         *     standard error body naming this path, so that a check pointed at
+         *     them cannot pass on the web interface's `200`.
+         *
          *     Two checks concern the audit archives: `audit_archive` (the
          *     agent's operation audit log) and `access_audit_archive`
          *     (skep-api's access audit log). Each is `degraded` when the
@@ -38,6 +51,14 @@ export interface paths {
          *     when the previous month is still unsealed 7 days into the new
          *     one. Neither is critical. A check is absent when archiving is
          *     turned off.
+         *
+         *     `nested_interrupts` appears only on a host that runs under another
+         *     hypervisor with `hw.vmm.vmx.cap.virtual_interrupt_delivery` not 0,
+         *     where the first VM start can freeze the whole host. It is
+         *     `degraded`, is not critical, and names the `loader.conf` line.
+         *     The condition is evaluated once, at agent start: if `vmm` is loaded
+         *     after the agent started, there is no warning and no check until the
+         *     agent restarts.
          *
          *     Two concern storage (ADR 0010 decision 15), both from the agent's
          *     resource sample (`GET /metrics`, at most a minute old):
@@ -176,8 +197,12 @@ export interface paths {
         };
         /**
          * Hardware and capabilities of a node
-         * @description Result of read-only host discovery. Only the local node exists in
-         *     0.1.0; use the `node_id` from `/system`. Results are cached briefly
+         * @description Result of read-only host discovery of the node whose ID is in the
+         *     path: a node ID (the `node_id` of `/system`, or a member's `id` in
+         *     `/cluster`), never a name, and the route takes no `node` parameter.
+         *     Another member's ID forwards the request to that node (step 8e-2a).
+         *     Without a current list of members, any node ID but this node's is
+         *     `503 node_unreachable`. Results are cached briefly
          *     (`discovery.cache_ttl`, 10 seconds by default).
          *
          *     A probe that fails does not fail the request: the capability is
@@ -243,7 +268,24 @@ export interface paths {
     };
     "/tasks/{id}/cancel": {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404`; a member that cannot be
+                 *     forwarded to is `503 node_unreachable`. Every route about a node
+                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
+            };
             header?: never;
             path: {
                 id: string;
@@ -708,7 +750,29 @@ export interface paths {
          *     minute, and when the session has ended, expired, or been revoked
          *     the WebSocket closes with code 4001. Keystrokes count as use of
          *     the session (at most once a minute); output from the guest does
-         *     not, so an unattended console idles out.
+         *     not, so an unattended console idles out. At the same check, a
+         *     console the quorum gate would now refuse to open (the node has no
+         *     quorum, or the session is degraded) closes with code 4002 and a
+         *     reason the client can show, recorded as `request.no_quorum`.
+         *
+         *     In a cluster the console of a VM on another node is forwarded to
+         *     the VM's owner: the `101` carries `Skep-Node`, and a refusal of
+         *     the owner (`409`, `403`, its own `503 no_quorum`) or one of the
+         *     four `node_*` codes answers before the upgrade. `node_unreachable`
+         *     with `details.reason` `busy`: the owner already serves 8 consoles
+         *     to this node, or 64 in all. Both nodes check once a minute. The
+         *     close codes:
+         *
+         *     - `4001`: the session ended, expired or was revoked; for a
+         *       forwarded console also when, in the owner's copy, the user is
+         *       gone or disabled, has new credentials, or no longer has
+         *       `vm:console`.
+         *     - `4002`: the node has no quorum or the session is degraded; for a
+         *       forwarded console also when the owner has no quorum or cannot
+         *       read its copy of the users.
+         *     - `4003` (only a forwarded console): the connection between the
+         *       two nodes ended, or one node no longer accepts the other's key.
+         *       Open the console again.
          *
          *     Attachment and detachment are recorded in the access audit log and
          *     in the agent's operation audit log (`vm.console.attach`,
@@ -890,7 +954,9 @@ export interface paths {
          * Jails
          * @description Requires `container:read`. Jails by name, cursor paginated. The
          *     state is what `jls` reports at the time of the request; a jail
-         *     that should run but does not says so in `state_detail`.
+         *     that should run but does not says so in `state_detail`, and so
+         *     does a jail that runs although it should be stopped (with the
+         *     reason its stop failed, when one was recorded).
          */
         get: operations["listContainers"];
         put?: never;
@@ -1237,15 +1303,17 @@ export interface paths {
          *     `skep1`, ... as in every jail, so the copied `rc.conf` configures
          *     them.
          *
-         *     **Static addresses** (amendment k): every NIC of the source with
-         *     a static address needs new addressing in `nics`, or the clone
-         *     would hold the source's address (`clone_addressing_required`,
-         *     422, naming the slots). New addressing or nameservers are written
-         *     into the clone's `rc.conf` and `resolv.conf`, which Skep does only
-         *     for a tree that has never run code: a clone inherits its source's
-         *     `started_once`, and for a source that has started the change is
-         *     `container_started`. So a jail with a static address can be
-         *     cloned only while it has never started.
+         *     **Static addresses** (amendment k): a jail with a static address
+         *     can be cloned only while it has never started. Once it has, every
+         *     clone request is `container_started` (409), with or without new
+         *     addressing. Before that, every NIC of the source with a static
+         *     address needs new addressing in `nics`, or the clone would hold
+         *     the source's address (`clone_addressing_required`, 422, naming the
+         *     slots). New addressing or nameservers are written into the clone's
+         *     `rc.conf` and `resolv.conf`, which Skep does only for a tree that
+         *     has never run code: a clone inherits its source's `started_once`,
+         *     and for a source that has started such a change is
+         *     `container_started`.
          *
          *     **A clone is the same guest.** Skep does not change what is inside
          *     the tree: the clone's `/etc/ssh` host keys and `/etc/hostid` are
@@ -1259,6 +1327,191 @@ export interface paths {
          */
         post: operations["cloneContainer"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cluster": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * This node's view of its cluster
+         * @description Requires `system:read`. What this node's `skep-cluster` knows: the
+         *     cluster ID, the members (with their key pins and whether they
+         *     vote), the pending admissions, what removals and key rotations
+         *     wait for, the members' clocks and the service's health. Nothing in
+         *     it is secret. Without `skep-cluster` on this node: `503
+         *     no_quorum`. Open to a degraded session (a login without quorum).
+         */
+        get: operations["getCluster"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cluster/guests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The cluster's guest inventory
+         * @description Requires `system:read`, `vm:read` and `container:read`. Every VM
+         *     and jail in the replicated inventory (state `present`) with the
+         *     node that owns it, and every name reserved by a create or clone
+         *     under way (state `creating`, no ID). Among guests of the same kind
+         *     and name every one but the one added first is `flagged`. Served
+         *     without quorum and to a degraded session. Without `skep-cluster`
+         *     on this node: `503 no_quorum`.
+         */
+        get: operations["getClusterGuests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cluster/admissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Admit a host to the cluster
+         * @description Requires `cluster:manage`. `request` is the line `skep-cluster
+         *     join-request` printed on the host (at most 2 KiB). The answer is
+         *     the admission line to paste into `skep-cluster join` there;
+         *     compare the pin with the one the host shows on its own console
+         *     first. This node needs a listen address (`skep-cluster listen
+         *     -address ADDR` as root): otherwise `409 cluster_refused`. Sent
+         *     once; never repeated by skep-api. A degraded session (a login
+         *     without quorum) is refused before anything is sent: `503
+         *     no_quorum`, `details.outcome` `not_written`, audited as a failure.
+         */
+        post: operations["admitHost"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cluster/admissions/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The admitted host's node name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Withdraw a pending admission
+         * @description Requires `cluster:manage`. No such admission is `404 not_found`.
+         *     A degraded session (a login without quorum) is refused before
+         *     anything is sent: `503 no_quorum`, `details.outcome`
+         *     `not_written`, audited as a failure.
+         */
+        delete: operations["withdrawAdmission"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cluster/members/{name}/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The member's node name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove a member from the cluster
+         * @description Requires `cluster:manage`. `cluster_id` is required and must be
+         *     the cluster's (compared on this node and again on the leader):
+         *     otherwise `409 cluster_id_mismatch` and nothing is written (a
+         *     node that does not know its cluster ID yet answers `503
+         *     no_quorum`, `not_written`: not ready). When too few of the
+         *     remaining voters answer now, `409 voters_unanswered`, naming the
+         *     voters that did not answer, and nothing is written; the API offers
+         *     no override. A degraded session (a login without quorum) is
+         *     refused before anything is sent: `503 no_quorum`,
+         *     `details.outcome` `not_written`, audited as a failure. The answer comes once the first entry of the removal is
+         *     committed (up to about 90 s); the leader finishes the removal by
+         *     itself. Removing the leader hands the leadership over first
+         *     (`handed_over`); afterwards that node's API answers `503
+         *     no_quorum`. The removed host keeps its guests running and needs
+         *     `skep-cluster leave --wipe` before it can join again. A member
+         *     that owns guests or name reservations is refused with `409
+         *     cluster_refused`, whose message names the root command `skep-cluster
+         *     remove --forget-guests NAME`: the API cannot make the cluster
+         *     forget guests.
+         */
+        post: operations["removeMember"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cluster/members/{name}/maintenance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The member's node name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Put a member into maintenance
+         * @description Requires `cluster:manage`. Takes no request body. The flag is
+         *     replicated; the member's skep-api applies it to its agent within
+         *     seconds. Its agent then refuses every new task with `503
+         *     node_draining` (details `reason` `maintenance` and `since`) except
+         *     the guest stops; cancellation, reads, running tasks and the agent's
+         *     own housekeeping go on. Nothing is written while any other member
+         *     does not answer or runs a build without maintenance mode: `503
+         *     no_quorum`, `details.outcome` `not_written`, naming it. A member
+         *     that is joining or being removed is `409 cluster_refused`. A degraded
+         *     session is refused before anything is sent. A call must not be
+         *     repeated by itself after `details.outcome` `unknown`: read the
+         *     cluster first.
+         */
+        post: operations["setMemberMaintenance"];
+        /**
+         * Take a member out of maintenance
+         * @description Requires `cluster:manage`. Takes no request body. The same rules as
+         *     setting it, the rule about members that do not answer included.
+         */
+        delete: operations["clearMemberMaintenance"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1653,6 +1906,11 @@ export interface components {
             rctl: boolean;
             /** @description 100 per CPU of the host, the bound of `cpu_percent`. */
             max_cpu_percent: number;
+            /**
+             * Format: int64
+             * @description The host's total of `locked_memory` over all running jails (`containers.max_locked_memory_bytes`, by default a quarter of physical memory). It is the limit, not the memory wired now. A reported 0 means none was configured and physical memory could not be read. A non-zero `locked_memory`, and so `options.mlock`, is refused at create, update, and start. A jail without `locked_memory` is unaffected, and a jail already running keeps its rule.
+             */
+            readonly max_locked_memory_bytes?: number;
         };
         ContainerIPv4: {
             /** @enum {string} */
@@ -2021,6 +2279,157 @@ export interface components {
             pools: string[];
             bridges: string[];
         };
+        Cluster: {
+            cluster_id: string;
+            node_id: string;
+            node_name: string;
+            /** @description Whether this node knows a leader now. */
+            leader_known: boolean;
+            /**
+             * Format: int64
+             * @description The log index the replicated state machine stopped at (an entry this build cannot apply).
+             */
+            state_machine_stopped_at?: number;
+            members: components["schemas"]["ClusterMember"][];
+            pending_admissions: components["schemas"]["ClusterPending"][];
+            /** @description Per member being removed, what its removal waits for. */
+            removals?: string[];
+            /** @description Per member rotating its key, what the rotation waits for. */
+            rotations?: string[];
+            /** @description Members that have not applied the last removal yet. */
+            unapplied_removal?: string[];
+            clocks?: components["schemas"]["ClusterClock"][];
+            health: components["schemas"]["Health"];
+            joining?: {
+                phase: string;
+                cluster_id: string;
+                message?: string;
+            };
+            removed?: {
+                cluster_id: string;
+                at: string;
+                how: string;
+            };
+            build: string;
+        };
+        ClusterMember: {
+            id: string;
+            name: string;
+            /** @description member, joining or removing. */
+            state: string;
+            /** @description The node-to-node address, or "" for a node without a listener. */
+            address: string;
+            /** @description The SHA-256 pin of the member's node key. */
+            pin: string;
+            /** @description Set while the member rotates its key. */
+            next_pin?: string;
+            /**
+             * @description The SHA-256 pin of the member's skep-api node-to-node key, once
+             *     that skep-api has registered it (step 8e-1); absent before.
+             */
+            api_pin?: string;
+            voter: boolean;
+            /** @description The member is in maintenance (step 8f-2). */
+            maintenance: boolean;
+            /**
+             * Format: date-time
+             * @description When it was put into maintenance; absent while it is not.
+             */
+            maintenance_since?: string;
+        };
+        ClusterPending: {
+            node_id: string;
+            name: string;
+            address: string;
+            pin: string;
+            /** Format: date-time */
+            expires_at: string;
+        };
+        ClusterClock: {
+            node_id: string;
+            name: string;
+            known: boolean;
+            /** Format: int64 */
+            offset_ms?: number;
+            /** Format: int64 */
+            uncertainty_ms?: number;
+            /** Format: int64 */
+            round_trip_ms?: number;
+            note?: string;
+        };
+        ClusterAdmitRequest: {
+            /** @description The line "skep-cluster join-request" printed on the host. */
+            request: string;
+        };
+        ClusterAdmission: {
+            /** @description The line to paste into "skep-cluster join" on the host. */
+            admission: string;
+            cluster_id: string;
+            node_id: string;
+            name: string;
+            address: string;
+            pin: string;
+            /** Format: date-time */
+            expires_at: string;
+            op_id: string;
+        };
+        ClusterWithdrawal: {
+            node_id: string;
+            name: string;
+            op_id: string;
+        };
+        ClusterRemoveRequest: {
+            /** @description The cluster's ID, typed back (GET /cluster). */
+            cluster_id: string;
+        };
+        ClusterRemoval: {
+            node_id: string;
+            name: string;
+            cluster_id: string;
+            op_id: string;
+            /** @description The member was the leader and handed the leadership over first. */
+            handed_over: boolean;
+        };
+        ClusterMaintenance: {
+            node_id: string;
+            name: string;
+            maintenance: boolean;
+            cluster_id: string;
+            op_id: string;
+            /**
+             * @description unchanged means the member already had the value.
+             * @enum {string}
+             */
+            outcome: "applied" | "unchanged" | "duplicate";
+        };
+        ClusterGuest: {
+            /** @description The guest's ID; absent for a reservation. */
+            id?: string;
+            name: string;
+            /** @enum {string} */
+            kind: "vm" | "container";
+            owner: {
+                node_id: string;
+                node_name: string;
+            };
+            /** @enum {string} */
+            state: "creating" | "present";
+            /** @description Another guest of the same kind and name was added first. */
+            flagged: boolean;
+            /** @description The create or clone task, where it is known. */
+            task_id?: string;
+            /**
+             * Format: date-time
+             * @description When the entry was written, by the cluster leader's clock.
+             */
+            time: string;
+        };
+        ClusterGuestList: {
+            cluster_id: string;
+            /** Format: int64 */
+            guests_index: number;
+            items: components["schemas"]["ClusterGuest"][];
+        };
         ErrorResponse: {
             error: {
                 /**
@@ -2029,7 +2438,7 @@ export interface components {
                  *     by task submission, which is not exposed yet.
                  * @enum {string}
                  */
-                code: "invalid_request" | "not_found" | "method_not_allowed" | "internal_error" | "service_unavailable" | "agent_unavailable" | "agent_version_mismatch" | "unauthenticated" | "invalid_credentials" | "forbidden" | "rate_limited" | "setup_required" | "username_taken" | "last_admin" | "unknown_role" | "resource_busy" | "idempotency_key_conflict" | "not_cancellable" | "queue_full" | "shutting_down";
+                code: "invalid_request" | "not_found" | "method_not_allowed" | "internal_error" | "service_unavailable" | "agent_unavailable" | "agent_version_mismatch" | "unauthenticated" | "invalid_credentials" | "forbidden" | "rate_limited" | "setup_required" | "username_taken" | "last_admin" | "unknown_role" | "no_quorum" | "users_import_pending" | "too_many_users" | "cluster_refused" | "voters_unanswered" | "cluster_id_mismatch" | "resource_busy" | "idempotency_key_conflict" | "not_cancellable" | "queue_full" | "shutting_down" | "node_draining" | "too_many_guests";
                 /** @description Human-readable description. */
                 message: string;
                 request_id?: string;
@@ -2079,6 +2488,18 @@ export interface components {
                 /** @example timeout */
                 code: string;
                 message: string;
+                /**
+                 * @description Structured context the agent recorded with the failure, for example `dataset`, `reason` and `command` for `disk_device_missing`. Only the keys reviewed for each error code are included (the list is in the security overview); a key that could hold a secret, a key path, a password, or free text from a command or package is never included. Visible to every caller who can read the task. Absent when there is none.
+                 * @example {
+                 *       "dataset": "tank/skep/vm/0193.../disk0",
+                 *       "reason": "volmode_none",
+                 *       "volmode": "none",
+                 *       "command": "zfs set volmode=dev tank/skep/vm/0193.../disk0"
+                 *     }
+                 */
+                details?: {
+                    [key: string]: unknown;
+                };
             };
             /** Format: date-time */
             created_at: string;
@@ -2237,6 +2658,11 @@ export interface components {
                  * @description How long the session survives without use.
                  */
                 idle_timeout_seconds: number;
+                /**
+                 * @description True for a session created while `skep-cluster` had no
+                 *     quorum: it ends at most one hour after the login.
+                 */
+                degraded?: boolean;
             };
             /** @description The permission strings of the user's role. An asterisk means every permission. */
             permissions: string[];
@@ -2510,6 +2936,37 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
+        /**
+         * @description The cluster refused (`cluster_refused`, the message says why; for a
+         *     node without a listen address it names `skep-cluster listen
+         *     -address ADDR`), too few remaining voters answered
+         *     (`voters_unanswered`), or the cluster ID given is not the
+         *     cluster's (`cluster_id_mismatch`). Nothing was written.
+         */
+        ClusterRefused: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /**
+         * @description Nothing can be committed now (`no_quorum`). `details.outcome` is
+         *     `not_written` (no leader, skep-cluster not reachable, joining,
+         *     removed, a degraded session on a change, …) or `unknown` (sent and no answer, or the outcome was
+         *     not known within the cluster's limit: check GET /cluster). A
+         *     request refused by the limit on a node without quorum also has
+         *     `details.reason`: `no_quorum` or `degraded_session`.
+         */
+        ClusterNoQuorum: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
         /** @description The resource or endpoint does not exist (`not_found`). */
         NotFound: {
             headers: {
@@ -2595,7 +3052,10 @@ export interface components {
         /**
          * @description The host agent cannot be reached (`agent_unavailable`), is another
          *     build than skep-api (`agent_version_mismatch`), or the request was
-         *     cancelled or timed out (`service_unavailable`).
+         *     cancelled or timed out (`service_unavailable`). A request forwarded
+         *     to another node (step 8e-1) may also answer `node_unreachable`,
+         *     `node_behind`, `node_clock_skew` or `node_version_mismatch`, with
+         *     `details.node_id`, `details.node_name` and `details.outcome`.
          */
         Unavailable: {
             headers: {
@@ -2607,6 +3067,22 @@ export interface components {
         };
     };
     parameters: {
+        /**
+         * @description The node the request is about, by node ID or name (for a task, its
+         *     `node_id`). This node's own ID or name, or no parameter, serves the
+         *     request here; another member's forwards it (`Skep-Node` names it);
+         *     a name or ID no member has is `404`; a member that cannot be
+         *     forwarded to is `503 node_unreachable`. Every route about a node
+         *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+         *     create is handed over whole: the named node reserves the name and
+         *     owns the guest. A route that names a guest takes none (the guest's
+         *     owner serves it), nor does one that is never forwarded: `400
+         *     invalid_request`. It is given at most once: given twice, it is
+         *     `400 invalid_request` on every route, and so is a query string
+         *     that cannot be parsed (such as `%zz`, or a `;` between
+         *     parameters), whatever parameter it is in.
+         */
+        Node: string;
         /**
          * @description Makes a retry safe: a second request with the same key and the
          *     same body returns the task of the first; with a different body it
@@ -2627,6 +3103,12 @@ export interface components {
     headers: {
         /** @description ID that correlates the response with the server logs. */
         RequestID: string;
+        /**
+         * @description The ID of the node that served a forwarded request (steps 8e-1 and
+         *     8e-2a).
+         *     Absent when the node the client talks to served it.
+         */
+        SkepNode: string;
     };
     pathItems: never;
 }
@@ -2726,7 +3208,10 @@ export interface operations {
             429: components["responses"]["RateLimited"];
             /**
              * @description No administrator exists yet (`setup_required`). Create one on
-             *     the host with `skep-api admin create --username NAME`.
+             *     the host with `skep-api admin create --username NAME`. Or
+             *     `skep-cluster` has no quorum (`no_quorum`): only an enabled
+             *     administrator may log in then, with a degraded session, and
+             *     an empty copy of the users answers `no_quorum` for everyone.
              */
             503: {
                 headers: {
@@ -2826,7 +3311,24 @@ export interface operations {
     };
     getSystem: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404`; a member that cannot be
+                 *     forwarded to is `503 node_unreachable`. Every route about a node
+                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
+            };
             header?: {
                 /**
                  * @description Marks a request the client made by itself (a timer, a refetch on
@@ -2844,6 +3346,7 @@ export interface operations {
             /** @description The system document. */
             200: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     "X-Request-ID": components["headers"]["RequestID"];
                     [name: string]: unknown;
                 };
@@ -2851,8 +3354,10 @@ export interface operations {
                     "application/json": components["schemas"]["System"];
                 };
             };
+            400: components["responses"]["InvalidRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["Unavailable"];
@@ -2881,6 +3386,7 @@ export interface operations {
             /** @description The hardware document. */
             200: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     "X-Request-ID": components["headers"]["RequestID"];
                     [name: string]: unknown;
                 };
@@ -2900,6 +3406,22 @@ export interface operations {
     listTasks: {
         parameters: {
             query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404`; a member that cannot be
+                 *     forwarded to is `503 node_unreachable`. Every route about a node
+                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
                 /** @description Only return tasks in this status. */
                 status?: components["schemas"]["TaskStatus"];
                 /** @description Page size. */
@@ -2924,6 +3446,7 @@ export interface operations {
             /** @description One page of tasks. */
             200: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     "X-Request-ID": components["headers"]["RequestID"];
                     [name: string]: unknown;
                 };
@@ -2934,13 +3457,32 @@ export interface operations {
             400: components["responses"]["InvalidRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
             500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
         };
     };
     getTask: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404`; a member that cannot be
+                 *     forwarded to is `503 node_unreachable`. Every route about a node
+                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
+            };
             header?: {
                 /**
                  * @description Marks a request the client made by itself (a timer, a refetch on
@@ -2961,6 +3503,7 @@ export interface operations {
             200: {
                 headers: {
                     "X-Request-ID": components["headers"]["RequestID"];
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -2973,11 +3516,29 @@ export interface operations {
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
             500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
         };
     };
     cancelTask: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404`; a member that cannot be
+                 *     forwarded to is `503 node_unreachable`. Every route about a node
+                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
+            };
             header?: never;
             path: {
                 id: string;
@@ -2989,6 +3550,7 @@ export interface operations {
             /** @description The task after the request. */
             200: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -2998,7 +3560,15 @@ export interface operations {
             400: components["responses"]["InvalidRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
+            /** @description No such task, or no node with the name or ID the `node` parameter gives. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description A running task of this type cannot be cancelled (`not_cancellable`). */
             409: {
                 headers: {
@@ -3210,6 +3780,22 @@ export interface operations {
     listVMs: {
         parameters: {
             query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404`; a member that cannot be
+                 *     forwarded to is `503 node_unreachable`. Every route about a node
+                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
                 /** @description Only return VMs in this observed state. */
                 state?: components["schemas"]["VMState"];
                 limit?: number;
@@ -3232,6 +3818,7 @@ export interface operations {
             /** @description One page of VMs. */
             200: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3241,12 +3828,30 @@ export interface operations {
             400: components["responses"]["InvalidRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             503: components["responses"]["Unavailable"];
         };
     };
     createVM: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404`; a member that cannot be
+                 *     forwarded to is `503 node_unreachable`. Every route about a node
+                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
+            };
             header?: {
                 /**
                  * @description Makes a retry safe: a second request with the same key and the
@@ -3267,6 +3872,7 @@ export interface operations {
             /** @description The VM, not yet provisioned, and the task that provisions it. */
             202: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     Location?: string;
                     [name: string]: unknown;
                 };
@@ -3277,6 +3883,7 @@ export interface operations {
             400: components["responses"]["InvalidRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             409: components["responses"]["VMConflict"];
             422: components["responses"]["VMUnprocessable"];
             501: components["responses"]["NotImplemented"];
@@ -3305,6 +3912,7 @@ export interface operations {
             /** @description The VM with its disks, install media, and network interfaces. */
             200: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3343,6 +3951,7 @@ export interface operations {
             /** @description The task. */
             202: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3379,6 +3988,7 @@ export interface operations {
             /** @description The task. */
             202: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3418,6 +4028,7 @@ export interface operations {
             /** @description The task. */
             202: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3455,6 +4066,7 @@ export interface operations {
             /** @description The snapshots. */
             200: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3492,6 +4104,7 @@ export interface operations {
             /** @description The snapshot, not yet taken, and its task. */
             202: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3530,6 +4143,7 @@ export interface operations {
             /** @description The snapshot. */
             200: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3564,6 +4178,7 @@ export interface operations {
             /** @description The task. */
             202: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3605,6 +4220,7 @@ export interface operations {
             /** @description The task. */
             202: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3645,6 +4261,7 @@ export interface operations {
             /** @description The clone, not yet provisioned, and its task. */
             202: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3688,7 +4305,24 @@ export interface operations {
     };
     listStoragePools: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404`; a member that cannot be
+                 *     forwarded to is `503 node_unreachable`. Every route about a node
+                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
+            };
             header?: {
                 /**
                  * @description Marks a request the client made by itself (a timer, a refetch on
@@ -3706,20 +4340,39 @@ export interface operations {
             /** @description The allow-listed pools. */
             200: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["StoragePoolList"];
                 };
             };
+            400: components["responses"]["InvalidRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             503: components["responses"]["Unavailable"];
         };
     };
     listStorageDatasets: {
         parameters: {
             query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404`; a member that cannot be
+                 *     forwarded to is `503 node_unreachable`. Every route about a node
+                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
                 /** @description Only list this allow-listed pool. */
                 pool?: string;
                 limit?: number;
@@ -3742,6 +4395,7 @@ export interface operations {
             /** @description One page of the inventory. */
             200: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3751,6 +4405,7 @@ export interface operations {
             400: components["responses"]["InvalidRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             409: components["responses"]["VMConflict"];
             422: components["responses"]["VMUnprocessable"];
             503: components["responses"]["Unavailable"];
@@ -3758,7 +4413,24 @@ export interface operations {
     };
     getTemplateSources: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404`; a member that cannot be
+                 *     forwarded to is `503 node_unreachable`. Every route about a node
+                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
+            };
             header?: {
                 /**
                  * @description Marks a request the client made by itself (a timer, a refetch on
@@ -3776,20 +4448,39 @@ export interface operations {
             /** @description The template sources of this host. */
             200: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["TemplateSources"];
                 };
             };
+            400: components["responses"]["InvalidRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             503: components["responses"]["Unavailable"];
         };
     };
     listTemplates: {
         parameters: {
             query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404`; a member that cannot be
+                 *     forwarded to is `503 node_unreachable`. Every route about a node
+                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
                 limit?: number;
                 cursor?: string;
             };
@@ -3810,6 +4501,7 @@ export interface operations {
             /** @description One page of templates. */
             200: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3819,12 +4511,30 @@ export interface operations {
             400: components["responses"]["InvalidRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             503: components["responses"]["Unavailable"];
         };
     };
     createTemplate: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404`; a member that cannot be
+                 *     forwarded to is `503 node_unreachable`. Every route about a node
+                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
+            };
             header?: {
                 /**
                  * @description Makes a retry safe: a second request with the same key and the
@@ -3845,6 +4555,7 @@ export interface operations {
             /** @description The template, not yet provisioned, and its build task. */
             202: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     Location?: string;
                     [name: string]: unknown;
                 };
@@ -3855,6 +4566,7 @@ export interface operations {
             400: components["responses"]["InvalidRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             409: components["responses"]["VMConflict"];
             422: components["responses"]["VMUnprocessable"];
             503: components["responses"]["Unavailable"];
@@ -3862,7 +4574,24 @@ export interface operations {
     };
     getTemplate: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404`; a member that cannot be
+                 *     forwarded to is `503 node_unreachable`. Every route about a node
+                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
+            };
             header?: {
                 /**
                  * @description Marks a request the client made by itself (a timer, a refetch on
@@ -3882,6 +4611,7 @@ export interface operations {
             /** @description The template. */
             200: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3897,7 +4627,24 @@ export interface operations {
     };
     deleteTemplate: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404`; a member that cannot be
+                 *     forwarded to is `503 node_unreachable`. Every route about a node
+                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
+            };
             header?: {
                 /**
                  * @description Makes a retry safe: a second request with the same key and the
@@ -3916,6 +4663,7 @@ export interface operations {
             /** @description The delete task. */
             202: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3933,6 +4681,22 @@ export interface operations {
     listContainers: {
         parameters: {
             query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404`; a member that cannot be
+                 *     forwarded to is `503 node_unreachable`. Every route about a node
+                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
                 limit?: number;
                 cursor?: string;
             };
@@ -3953,6 +4717,7 @@ export interface operations {
             /** @description One page of jails. */
             200: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3962,12 +4727,30 @@ export interface operations {
             400: components["responses"]["InvalidRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             503: components["responses"]["Unavailable"];
         };
     };
     createContainer: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404`; a member that cannot be
+                 *     forwarded to is `503 node_unreachable`. Every route about a node
+                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
+            };
             header?: {
                 /**
                  * @description Makes a retry safe: a second request with the same key and the
@@ -3988,6 +4771,7 @@ export interface operations {
             /** @description The jail, not yet provisioned, and its task. */
             202: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     Location?: string;
                     [name: string]: unknown;
                 };
@@ -3998,6 +4782,7 @@ export interface operations {
             400: components["responses"]["InvalidRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             409: components["responses"]["VMConflict"];
             422: components["responses"]["VMUnprocessable"];
             503: components["responses"]["Unavailable"];
@@ -4025,6 +4810,7 @@ export interface operations {
             /** @description The jail. */
             200: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -4063,6 +4849,7 @@ export interface operations {
             /** @description The update task. */
             202: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -4099,6 +4886,7 @@ export interface operations {
             /** @description The delete task. */
             202: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -4138,6 +4926,7 @@ export interface operations {
             /** @description The power task. */
             202: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -4175,6 +4964,7 @@ export interface operations {
             /** @description The log tail. */
             200: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -4210,6 +5000,7 @@ export interface operations {
             /** @description The snapshots. */
             200: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -4247,6 +5038,7 @@ export interface operations {
             /** @description The snapshot, not yet taken, and its task. */
             202: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -4285,6 +5077,7 @@ export interface operations {
             /** @description The snapshot. */
             200: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -4319,6 +5112,7 @@ export interface operations {
             /** @description The task. */
             202: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -4360,6 +5154,7 @@ export interface operations {
             /** @description The task. */
             202: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -4400,6 +5195,7 @@ export interface operations {
             /** @description The clone, not yet provisioned, and its task. */
             202: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -4415,9 +5211,221 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
-    getMetrics: {
+    getCluster: {
         parameters: {
             query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The view. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Cluster"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            503: components["responses"]["ClusterNoQuorum"];
+        };
+    };
+    getClusterGuests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The inventory. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterGuestList"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            503: components["responses"]["ClusterNoQuorum"];
+        };
+    };
+    admitHost: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClusterAdmitRequest"];
+            };
+        };
+        responses: {
+            /** @description Admitted; the admission is pending until the host joins or it expires. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterAdmission"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["ClusterRefused"];
+            503: components["responses"]["ClusterNoQuorum"];
+        };
+    };
+    withdrawAdmission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The admitted host's node name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Withdrawn. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterWithdrawal"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["ClusterRefused"];
+            503: components["responses"]["ClusterNoQuorum"];
+        };
+    };
+    removeMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The member's node name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClusterRemoveRequest"];
+            };
+        };
+        responses: {
+            /** @description The removal is under way. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterRemoval"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["ClusterRefused"];
+            503: components["responses"]["ClusterNoQuorum"];
+        };
+    };
+    setMemberMaintenance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The member's node name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The member is in maintenance (outcome applied or unchanged). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterMaintenance"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["ClusterRefused"];
+            503: components["responses"]["ClusterNoQuorum"];
+        };
+    };
+    clearMemberMaintenance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The member's node name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The member is not in maintenance (outcome applied or unchanged). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterMaintenance"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["ClusterRefused"];
+            503: components["responses"]["ClusterNoQuorum"];
+        };
+    };
+    getMetrics: {
+        parameters: {
+            query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404`; a member that cannot be
+                 *     forwarded to is `503 node_unreachable`. Every route about a node
+                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
+            };
             header?: {
                 /**
                  * @description Marks a request the client made by itself (a timer, a refetch on
@@ -4435,20 +5443,40 @@ export interface operations {
             /** @description The latest sample. */
             200: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["Metrics"];
                 };
             };
+            400: components["responses"]["InvalidRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             503: components["responses"]["Unavailable"];
         };
     };
     listMedia: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404`; a member that cannot be
+                 *     forwarded to is `503 node_unreachable`. Every route about a node
+                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
+            };
             header?: {
                 /**
                  * @description Marks a request the client made by itself (a timer, a refetch on
@@ -4466,14 +5494,17 @@ export interface operations {
             /** @description The media, ordered by name. */
             200: {
                 headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["MediaList"];
                 };
             };
+            400: components["responses"]["InvalidRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             503: components["responses"]["Unavailable"];
         };
     };

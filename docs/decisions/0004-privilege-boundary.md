@@ -186,12 +186,17 @@ key if any.
   the API.
 - The agent also records the *verified* peer: the UID read from the socket
   (`audit_log.peer_uid`, also mandatory).
-- **Multi-node is the trigger for signed tokens.** Trusting an asserted
+- **Multi-node is the trigger for signed envelopes.** Trusting an asserted
   identity is acceptable while the only caller is a local process that the
-  kernel has identified. As soon as an agent accepts requests that
-  originate on another node, the asserted identity is replaced by a signed,
-  short-lived token that the agent verifies. That work is part of the
-  clustering milestone and must be done before a remote caller exists.
+  kernel has identified. A request that originates on another node reaches
+  an agent only through that agent's own `skep-api`. It carries a signed,
+  short-lived envelope from the originating node's API (ADR 0013 B8),
+  which the receiving node's API verifies, together with the user and
+  their role, before the request reaches its agent. The agent records the
+  envelope and the originating node in its audit entry; it does not
+  verify the envelope itself, and refuses one larger than 4 KiB. That
+  work is part of the clustering milestone and must be done before any
+  request is forwarded. (Amended 2026-11-24.)
 
 Audit is written on both sides. The API records authentication events and
 authorization decisions, including denials that never reach the agent. The
@@ -244,13 +249,19 @@ the API restarts, nothing happens to tasks.
 
 - The API's TLS private key and session secrets are readable by `skep`
   only. The agent never sees them.
-- Password hashes live in `api.db`. The agent never sees them.
-- The node's future mutual-TLS key belongs to the agent and is readable by
-  root only. The API never sees it.
+- Password hashes live in the replicated cluster store, held by
+  `skep-cluster` on every member (voter or not), and in `skep-api`'s read
+  copy in `api.db`. The agent never sees them. (Amended 2026-11-24.)
+- The node's cluster key belongs to `skep-cluster`, which runs as its own
+  account, and is readable by that account only. Neither the API nor the
+  agent sees it. The key `skep-api` uses for node-to-node forwarding
+  (ADR 0013 B8) belongs to `skep-api`; the agent never sees it. (Amended
+  2026-11-24.)
 
 ### Clusters
 
-Not designed here; the cluster technology is undecided. Two constraints
+Designed in ADR 0013 (Raft in an unprivileged `skep-cluster` service).
+(Amended 2026-11-24.) Two constraints
 carry forward. The internal API is independent of its transport, so a
 remote agent can be reached later without changing operations. And any
 network path to an agent will require mutual TLS with peer identity
@@ -318,7 +329,8 @@ Accepted on 2026-11-11 with these outcomes.
 4. **Trust the API's asserted identity, for now.** Accepted, with
    conditions: the actor field is mandatory, it is recorded in the agent's
    audit log, and multi-node operation is the trigger for moving to signed
-   tokens that the agent verifies.
+   envelopes, verified by the receiving node's API and recorded by the
+   agent (amendment of 2026-11-24, ADR 0013 B8).
 5. **Audit on both sides.** Accepted.
 6. **Two processes in dev mode.** Accepted.
 7. **Service account `skep`.** Accepted, for both the user and the group.
@@ -340,7 +352,7 @@ accepting this ADR.
 | Authentication, sessions, RBAC, TLS | Done (Milestone 4, [ADR 0006](0006-api-split-authentication-tls.md)) |
 | First operation that carries a user across the boundary: task cancel, with the actor and the verified peer in the agent's audit log | Done (Milestone 4) |
 | Privileged operations package (`internal/hostops`) and host confinement configuration | With the first privileged operation |
-| Signed per-request tokens | Clustering milestone, before any remote caller |
+| Signed per-request envelopes, verified by the receiving API and recorded in the agent's audit | Milestone 8, step 8e, before any forwarded request |
 
 The agent no longer has a network listener. `skep-api` serves the public
 API and reaches the agent through the socket only.
@@ -380,3 +392,309 @@ Pending FreeBSD validation:
 - A socket under `/var/run` on a host where `/var/run` is really emptied
   at boot (tmpfs). The rc.d script recreates the directory at every start;
   that was validated by removing it, not by a tmpfs.
+
+## Amendment (2026-11-23, Accepted): the agent checks its binary and configuration at start
+
+Status: **Accepted**, 2026-11-23 (Andy). Branch `fix/agent-start-perms`.
+
+### Problem
+
+`skep-agent` runs as root and executes its own binary and reads
+`agent.json`, which allow-lists pools, directories, bridges and management
+interfaces (the confinement every privileged operation is checked against).
+Anyone who can replace the binary, or change `agent.json`, or rename any
+directory above either, controls what root runs or what the confinement
+allows. The package installs them root-owned (`0555`, `0600`, directories
+`0755`), and `skep-setup` checks only `/var/db/skep` and its parents; nothing
+stops an agent from starting on a host where a hand install left one of
+these writable by another user.
+
+### What is checked
+
+At start, before the socket is created and before any task runs, only when
+the process runs as root on FreeBSD (a Linux development agent, which runs
+as the developer from the source tree, does not check):
+
+1. **The binary**: the path the kernel reports for the running process
+   (`os.Executable`, which on FreeBSD reads `kern.proc.pathname`, so
+   symbolic links are already resolved).
+2. **The configuration file actually loaded**: `-config PATH`, or
+   `/usr/local/etc/skep/agent.json` when it exists. With no configuration
+   file there is nothing to check (the built-in defaults are in the binary).
+3. **Every parent directory of each, up to `/`.**
+
+Each of these must be **owned by UID 0** and **not writable by its group or
+by others** (`mode & 022 == 0`). There are no exceptions: not for the group
+`wheel` (its members are not root), and not for the sticky bit (a sticky
+world-writable directory above the binary still lets others create entries
+next to it).
+
+### Symbolic links
+
+For the configuration path, both chains are checked: the path as given, each
+component with `lstat` (so the directories that hold any link are covered:
+whoever can write there can point the link elsewhere), and the fully
+resolved path (`filepath.EvalSymlinks`) with its parents. A link's own owner
+and mode do not matter on FreeBSD (a link cannot be rewritten in place, only
+replaced, which needs write access to its directory). The binary's path is
+already resolved by the kernel; its parents are checked as resolved.
+
+### What the error says
+
+The agent logs one error and exits with status 1, naming the first path that
+fails, why, and the command that fixes it, for example:
+
+```
+skep-agent: refusing to start: /usr/local/etc/skep is writable by its group or others (mode 0775, owner root:wheel); a user other than root could change the configuration this root process reads. Fix: chmod go-w /usr/local/etc/skep
+skep-agent: refusing to start: /usr/local/sbin/skep-agent is owned by UID 1002 (skep), not root; that user could replace the program root runs. Fix: chown root:wheel /usr/local/sbin/skep-agent
+```
+
+Under `daemon(8)` (the rc.d script) the agent is restarted after
+`skep_agent_restart_delay` and refuses again, each time with the same line in
+`daemon.log`; `skep-setup check` should report the same paths (a follow-up,
+so the operator sees it before starting).
+
+### What a hand-installed host sees (hearst)
+
+hearst (skep UID 1002, installed by hand with `scripts/deploy-test.sh` in the
+package layout since 2026-11-15) has, by that script and the recorded
+layout: `/usr/local/sbin/skep-agent` `root:wheel 0555`, `/usr/local/sbin`
+made `root:wheel 0755`, `/usr/local/etc/skep/agent.json` `root:wheel 0600`,
+and stock `/usr/local`, `/usr`, `/` (`root:wheel 0755`). It would start
+normally. The skep account (UID 1002) owns nothing on these paths; its
+directory `/var/db/skep/api` is not checked by this amendment. **Pending
+verification:** hearst is powered off tonight; the prediction comes from
+the deploy script and the layout record, not from the host. The two lab VMs
+(package install) were read: smith has `root:wheel` and `0755`/`0555`/`0600`
+on every checked path.
+
+A host where someone ran the agent from a home directory (the pre-2026-11-15
+hearst layout under `/home/aba/skep-m6`, removed since) would be refused:
+`/home/aba` is owned by `aba`.
+
+### Questions and Andy's answers (2026-11-23)
+
+1. **ACLs.** On ZFS (`nfsv4acls`, langrishe's root) and on UFS mounted with
+   `acls`, an ACL entry can let another user write a file or directory whose
+   mode bits show `0755`. Mode bits alone miss that. Options: (a) ignore
+   ACLs and document it; (b) refuse a path with a non-trivial ACL, detected
+   by running `/bin/getfacl -q -n PATH` (fixed arguments, at start only) and
+   accepting only the entries that mirror the mode (`owner@`, `group@`,
+   `everyone@`, or `user::`, `group::`, `other::`); (c) the same through the
+   `__acl_get_file` system call in Go without cgo (more code, no exec).
+   Recommendation: (b), simplest to review; (c) later if exec at start is
+   unwanted.
+2. **Scope.** Also check the data directory (`/var/db/skep`, with the rule
+   `skep-setup` already applies) and the socket's directory
+   (`/var/run/skep`)? Recommendation: yes for both, in this same check.
+3. **Refuse or warn.** The job asked for a refusal; a refusal on an existing
+   host stops every running VM's management until fixed (guests keep
+   running). Recommendation: refuse, as asked, with `skep-setup check`
+   reporting it first.
+4. **No override.** Recommendation: no flag to skip the check (it would be
+   a silent weakening).
+
+**Answers.**
+
+1. **(b).** Refuse a path with a non-trivial ACL, found with `/bin/getfacl`
+   and fixed arguments. If getfacl fails or its output is not understood,
+   refuse.
+2. **Yes**, also `/var/db/skep` and `/var/run/skep` (not `/var/db/skep/api`).
+3. **Refuse.**
+4. **No override.**
+
+### As built
+
+- `internal/startcheck` holds the rules behind a small `FS` interface (a fake
+  in unit tests, the host in `host_freebsd.go`). `cmd/skep-agent` calls it
+  only as root on FreeBSD.
+- **Two calls, both earlier than this amendment required.** The binary and
+  the configuration file are checked before root parses the file. The data
+  directory and the socket's directory are checked right after, before the
+  database is opened and before the socket exists. These are the directories
+  the loaded configuration names, by default `/var/db/skep` and
+  `/var/run/skep`; either may not exist yet, and its existing parents are
+  still checked.
+- **A trivial ACL** is exactly three entries, one per class, with no write
+  for the group or others. POSIX.1e: `user::`, `group::`, `other::`. NFSv4:
+  `owner@`, `group@`, `everyone@`, type `allow`, no inheritance flags, and
+  for `group@` and `everyone@` none of write, append, delete, delete child,
+  write attributes, write extended attributes, write ACL, or write owner.
+  Anything else well-formed is an extended ACL; anything else is not
+  understood. Both are refused.
+- **Also refused:** a path with a `..` component (it cannot be checked
+  component by component) and a dangling symbolic link.
+- **Symbolic links** are walked one component at a time, as the kernel
+  resolves them. At a link the target is read (a relative target resolves
+  against the link's directory) and walked the same way, so the directory
+  holding every link in a chain is checked. At most 16 links per path: a
+  17th, or a loop, is a refusal.
+- **One resolver.** `config.ResolvePath` decides which file is read, for both
+  the loader and the check. The loader reports the path it read, and the
+  agent refuses to start if that differs from the path checked.
+- **The database's directory** is checked too when it is not the data
+  directory (by default `/var/db/skep/agent`). It may not exist yet.
+- **ZFS modes that need deny entries are refused.** A mode that gives a
+  class fewer rights than a broader class, for example `0705` (the group has
+  less than others), is represented on ZFS with `deny` entries, which are not
+  a trivial ACL here. Such a path is refused even though its mode has no
+  group or other write bit (seen on langrishe, 2026-11-23). The refusal says
+  the mode needs deny entries and gives the fix: a mode without that gap,
+  such as `0755` or `0700`, not `setfacl -b`. An ACL with deny entries and
+  anything a mode does not produce (a named user, an inheritance flag, a
+  write grant to the group or everyone) keeps the advice to review it and
+  remove it with `setfacl -b`.
+- The error names the owner by UID (`owner UID 0`), not by name.
+- `skep-setup check` does not report these paths yet: it needs the host
+  check, the configuration's path resolution and a plan item, which is more
+  than a few lines. See the [backlog](../backlog.md).
+
+### Validation (2026-11-23, lab VMs, FreeBSD 15.1)
+
+- The check passes on smith (UFS, POSIX output) and langrishe (ZFS root,
+  NFSv4 output) as installed, for the binary, `agent.json`, `/var/db/skep`,
+  `/var/run/skep`, and all their parents.
+- Scratch copies of the binary and `agent.json` under `/root`, with the data
+  directory and socket also pointed there. On smith, `chmod g+w` on the
+  scratch directory: the agent exited 1 naming that directory. On langrishe,
+  an added NFSv4 entry granting `write_data` to UID 65534, with the mode still
+  `0755`: the agent exited 1 naming the ACL. Neither created a data directory
+  or a socket, and the real files and running agents did not change.
+- **Pending:** hearst was powered off, so the prediction above for it is not
+  verified. A refusal for a POSIX.1e extended ACL (UFS mounted with `acls`)
+  and a getfacl failure are unit-tested only.
+
+## Amendment (2026-11-24, Accepted): cluster identity (ADR 0013)
+
+Status: **Accepted** (Andy, 2026-11-24), with
+[ADR 0013](0013-clustering.md). Drafted from Andy's answers 5 and 6 to
+that ADR (Part C). The six replacements below **have been applied to
+the text above**, each marked "Amended 2026-11-24" or citing this
+amendment; the old wording is kept here as the record.
+
+### Why
+
+ADR 0013 adds an unprivileged `skep-cluster` service that holds the node's
+cluster key and never talks to the agent (ADR 0013 A3), and forwards a
+request for a guest on another node from one node's `skep-api` to the
+owning node's `skep-api`, which reaches its agent over the socket as today
+(ADR 0013 B8). No agent gets a network listener. The signed identity of a
+forwarded request is checked by the receiving node's API (answer 5), and
+the node key belongs to `skep-cluster` (answer 6).
+
+### Sentences that changed
+
+1. **Identity and audit across the boundary**, the bullet "Multi-node is
+   the trigger for signed tokens". Replace
+
+   > As soon as an agent accepts requests that originate on another node,
+   > the asserted identity is replaced by a signed, short-lived token that
+   > the agent verifies. That work is part of the clustering milestone and
+   > must be done before a remote caller exists.
+
+   with
+
+   > A request that originates on another node reaches an agent only
+   > through that agent's own `skep-api`. It carries a signed, short-lived
+   > envelope from the originating node's API (ADR 0013 B8), which the
+   > receiving node's API verifies, together with the user and their role,
+   > before the request reaches its agent. The agent records the envelope
+   > and the originating node in its audit entry; it does not verify the
+   > envelope itself, and refuses one larger than 4 KiB. That work is part of the clustering milestone and
+   > must be done before any request is forwarded.
+
+   The bullet's title becomes "Multi-node is the trigger for signed
+   envelopes."
+
+2. **Secrets**, the third bullet. Replace
+
+   > The node's future mutual-TLS key belongs to the agent and is readable
+   > by root only. The API never sees it.
+
+   with
+
+   > The node's cluster key belongs to `skep-cluster`, which runs as its
+   > own account, and is readable by that account only. Neither the API nor
+   > the agent sees it. The key `skep-api` uses for node-to-node forwarding
+   > (ADR 0013 B8) belongs to `skep-api`; the agent never sees it.
+
+3. **Secrets**, the second bullet, which follows from ADR 0013 A7 (users
+   are replicated) rather than from answers 5 and 6. Replace
+
+   > Password hashes live in `api.db`. The agent never sees them.
+
+   with
+
+   > Password hashes live in the replicated cluster store, held by
+   > `skep-cluster` on every member (voter or not), and in `skep-api`'s
+   > read copy in `api.db`. The agent never sees them.
+
+4. **Decisions**, item 4. Replace
+
+   > and multi-node operation is the trigger for moving to signed tokens
+   > that the agent verifies.
+
+   with
+
+   > and multi-node operation is the trigger for moving to signed
+   > envelopes, verified by the receiving node's API and recorded by the
+   > agent (amendment of 2026-11-24, ADR 0013 B8).
+
+5. **Implementation status**, the row "Signed per-request tokens |
+   Clustering milestone, before any remote caller". Replace with "Signed
+   per-request envelopes, verified by the receiving API and recorded in
+   the agent's audit | Milestone 8, step 8e, before any forwarded request".
+
+6. **Clusters.** Replace the first sentence, "Not designed here; the
+   cluster technology is undecided.", with "Designed in ADR 0013 (Raft in
+   an unprivileged `skep-cluster` service)." The rest of the section stays:
+   the internal API stays independent of its transport, and any network
+   path to an agent would still require mutual TLS with peer identity
+   checked. ADR 0013 adds no such path; the agent keeps no network
+   listener.
+
+### What does not change
+
+- "Nothing else talks to the agent socket" (Decision, Processes): the
+  `skep-cluster` **service** never connects to it (ADR 0013 A3). Two
+  `skep-cluster` **commands**, run by root, do, as `skep-setup` already
+  does, as peer UID 0: `init` reads the node ID (ADR 0013 B1), and
+  `join` takes a drain and reads the guest list (ADR 0013 B3, B7).
+  (Wording from ADR 0013 amendment 1, which named `init` here.)
+- The threat model, the typed operations and host confinement in
+  `agent.json` (never replicated).
+- The separation of the databases, with two changes of content. `api.db`
+  keeps the sessions and the access audit, and holds a **read copy** of
+  the users and roles instead of being their source. There is a
+  **third database**, the cluster store, owned by the `skep-cluster`
+  account, which neither `skep-api` nor the agent can open. `agent.db`
+  is unchanged in ownership and role.
+- The statement of what a compromised API can do **on its own node**. It
+  is **extended** for a cluster by ADR 0013 B2: every replicated write
+  `skep-cluster`'s socket offers, every password hash in the read copy,
+  and requests forwarded to other nodes in any user's name.
+- The agent's peer-credential allow-list (`root`, `skep`). ADR 0013 B7
+  adds a root-only operation within it, not a new UID.
+
+### The stored envelope has a size limit
+
+The agent stores the envelope it is given in `audit_log.details` without
+verifying it. So that a compromised API cannot fill the agent's audit
+through this field, the internal API refuses an envelope larger than
+**4 KiB** (its fields are fixed and well below that) before anything is
+recorded or run.
+
+### Consequence elsewhere
+
+`docs/security/overview.md`, "Open items": the item "Signed per-request
+tokens replace the API-asserted identity before any agent accepts requests
+from another node" has been reworded to the envelope rule above.
+
+### What this gives up, stated plainly
+
+The agent trusts its own API's check of a forwarded request, as it already
+trusts that API for local requests. Verifying the envelope in the agent as
+well would need the agent to obtain the cluster's pins, either from
+`skep-cluster` (which A3 keeps away from it) or from its own API (which,
+compromised, controls the agent anyway). So the agent-side check would add
+attribution that the recorded envelope already gives, and no containment.

@@ -48,6 +48,41 @@ info:
     answers `503 setup_required`. Logins are rate limited (`429
     rate_limited` with `Retry-After`); accounts are never locked.
 
+    **Users are the cluster's** (ADR 0013 amendment 4). Every node keeps a
+    read copy of the users that `skep-cluster` replicates, and every user
+    change goes through `skep-cluster`. Without quorum (`skep-cluster`
+    unreachable, no leader, or no answer for 15 s) a user change answers
+    `503 no_quorum` with `details.outcome` `not_written`, `unknown` or
+    `written_not_synced`; only an enabled administrator may log in, and
+    gets a **degraded** session (`session.degraded`) that ends at most one
+    hour after the login; any other user with the right password gets
+    `503 no_quorum`. On a host upgraded from 0.1 whose users have not been
+    imported (`skep-api admin import-users`), a user change answers
+    `503 users_import_pending`.
+
+    **The limit on a node without quorum** (step 8d-1, ADR 0013 amendment
+    6). While this node has no quorum, and for a degraded session (also
+    after quorum is back), only these are served: every `GET` except
+    `/vms/{id}/console/serial`, `POST /auth/login`, `POST /auth/logout`,
+    `POST /vms/{id}/actions`, `POST /containers/{id}/actions` and
+    `POST /tasks/{id}/cancel`. Every other request answers `503 no_quorum`
+    before anything is done, with `details.outcome` `not_written` and
+    `details.reason` `no_quorum` or `degraded_session`, and is audited
+    (`request.no_quorum`). While there is no quorum every answer to an
+    authenticated request carries the header `Skep-Quorum: none`.
+
+    **The guest inventory** (step 8d-1). VM and jail names are unique in
+    the cluster per kind: a create or a clone first reserves its name in
+    the replicated inventory (`409 vm_name_taken` or
+    `409 container_name_taken` naming the node that holds it,
+    `409 too_many_guests` at 10000 guests and reservations, `503
+    no_quorum` when the reservation cannot be committed; in each case the
+    host is not asked). `GET /cluster/guests` lists the inventory. While
+    the host's agent is draining (an upgrade or a join), a new task
+    answers `503 node_draining` with the reason and the expiry; while the
+    node is in maintenance mode, every new task but the guest stops
+    answers `503 node_draining` with the reason `maintenance` and `since`.
+
     **Authorization.** Every user has one role, and a role is a set of
     permission strings. Each endpoint requires one permission (listed in
     its description); anything not granted is denied with
@@ -70,6 +105,28 @@ info:
     answer `503 agent_version_mismatch`; restarting both
     (`skep-setup upgrade`) clears it.
 
+    In a cluster (steps 8e-1 to 8e-2b) a request for one VM or one jail
+    by its ID is forwarded to the node that owns the guest (the VM's
+    serial console as a stream), and the routes about a node (system, tasks, the
+    VM and jail lists and creates, storage, templates, metrics) take a
+    `node` query parameter (a node ID or name) that sends them to that
+    node; `/nodes/{id}/hardware` goes by the ID in its path. Lists are not
+    merged: each is one node's. Login, users, roles, audit and cluster
+    routes are never forwarded, and a `node` parameter on them or on a
+    guest's route is `400 invalid_request`. The answer of a forwarded
+    request carries the
+    `Skep-Node` header, the serving node's ID. A forward that cannot be
+    made answers one of four codes, each with `details.node_id`,
+    `details.node_name` and `details.outcome` (`not_written`: nothing
+    was carried out; `unknown`: the request was sent and no answer came):
+    `503 node_unreachable` (the node cannot be reached, has not registered
+    its API key yet, is joining or being removed, or has just restarted),
+    `503 node_behind` (the node has not yet caught up with the latest
+    change of the user's account; try again shortly), `503
+    node_clock_skew` (the two nodes' clocks are more than 15 s apart) and
+    `503 node_version_mismatch` (the node's build does not serve this
+    request; it ends when every node is upgraded).
+
     Every error response uses the `ErrorResponse` envelope. Every response
     carries an `X-Request-ID` header; a well-formed ID sent by the client is
     echoed back.
@@ -84,6 +141,8 @@ tags:
     description: Login, logout, and the caller's own session and password
   - name: users
     description: Accounts, roles, and the access audit log
+  - name: cluster
+    description: This node's cluster, admissions and removals (ADR 0013)
   - name: system
     description: Health and identity of the local node
   - name: nodes
@@ -126,6 +185,19 @@ paths:
         where each check says whether it is critical. The same document is
         in the system document's `health` field.
 
+        When the agent's socket does not answer, the `agent` check's
+        `error` is a fixed text: the agent is down, still starting, or
+        refusing to start; see `/var/log/daemon.log`, where a refused start
+        is logged. It never
+        carries the agent's own error text or the paths it refused on, and
+        a caller without a session still gets the status alone.
+
+        This is the only health endpoint. `/health` and `/healthz` at the
+        root of the HTTPS port, outside `/api/v1`, with or without a
+        trailing slash, answer `404` with the
+        standard error body naming this path, so that a check pointed at
+        them cannot pass on the web interface's `200`.
+
         Two checks concern the audit archives: `audit_archive` (the
         agent's operation audit log) and `access_audit_archive`
         (skep-api's access audit log). Each is `degraded` when the
@@ -133,6 +205,14 @@ paths:
         when the previous month is still unsealed 7 days into the new
         one. Neither is critical. A check is absent when archiving is
         turned off.
+
+        `nested_interrupts` appears only on a host that runs under another
+        hypervisor with `hw.vmm.vmx.cap.virtual_interrupt_delivery` not 0,
+        where the first VM start can freeze the whole host. It is
+        `degraded`, is not critical, and names the `loader.conf` line.
+        The condition is evaluated once, at agent start: if `vmm` is loaded
+        after the agent started, there is no warning and no check until the
+        agent restarts.
 
         Two concern storage (ADR 0010 decision 15), both from the agent's
         resource sample (`GET /metrics`, at most a minute old):
@@ -229,7 +309,10 @@ paths:
         "503":
           description: |
             No administrator exists yet (`setup_required`). Create one on
-            the host with `skep-api admin create --username NAME`.
+            the host with `skep-api admin create --username NAME`. Or
+            `skep-cluster` has no quorum (`no_quorum`): only an enabled
+            administrator may log in then, with a degraded session, and
+            an empty copy of the users answers `no_quorum` for everyone.
           content:
             application/json:
               schema:
@@ -301,6 +384,7 @@ paths:
       summary: Local node description
       x-skep-permission: system:read
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
       description: |
         Identity of the local node, its operating system, the Skep build, and
@@ -310,6 +394,8 @@ paths:
         "200":
           description: The system document.
           headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
             X-Request-ID:
               $ref: "#/components/headers/RequestID"
           content:
@@ -326,6 +412,10 @@ paths:
           $ref: "#/components/responses/InternalError"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /nodes/{id}/hardware:
     get:
       tags: [nodes]
@@ -333,8 +423,12 @@ paths:
       summary: Hardware and capabilities of a node
       x-skep-permission: node:read
       description: |
-        Result of read-only host discovery. Only the local node exists in
-        0.1.0; use the `node_id` from `/system`. Results are cached briefly
+        Result of read-only host discovery of the node whose ID is in the
+        path: a node ID (the `node_id` of `/system`, or a member's `id` in
+        `/cluster`), never a name, and the route takes no `node` parameter.
+        Another member's ID forwards the request to that node (step 8e-2a).
+        Without a current list of members, any node ID but this node's is
+        `503 node_unreachable`. Results are cached briefly
         (`discovery.cache_ttl`, 10 seconds by default).
 
         A probe that fails does not fail the request: the capability is
@@ -353,6 +447,8 @@ paths:
         "200":
           description: The hardware document.
           headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
             X-Request-ID:
               $ref: "#/components/headers/RequestID"
           content:
@@ -386,6 +482,7 @@ paths:
         Collections are paginated with a cursor. Pass the `next_cursor` of
         one page as `cursor` to get the next; it is absent on the last page.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
         - name: status
           in: query
@@ -409,6 +506,8 @@ paths:
         "200":
           description: One page of tasks.
           headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
             X-Request-ID:
               $ref: "#/components/headers/RequestID"
           content:
@@ -425,6 +524,10 @@ paths:
           $ref: "#/components/responses/MethodNotAllowed"
         "500":
           $ref: "#/components/responses/InternalError"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /tasks/{id}:
     get:
       tags: [tasks]
@@ -439,6 +542,7 @@ paths:
       x-skep-permission: task:read
       parameters:
         - $ref: "#/components/parameters/Background"
+        - $ref: "#/components/parameters/Node"
         - name: id
           in: path
           required: true
@@ -451,6 +555,8 @@ paths:
           headers:
             X-Request-ID:
               $ref: "#/components/headers/RequestID"
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -467,6 +573,8 @@ paths:
           $ref: "#/components/responses/MethodNotAllowed"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /tasks/{id}/cancel:
     parameters:
       - name: id
@@ -474,6 +582,7 @@ paths:
         required: true
         schema:
           type: string
+      - $ref: "#/components/parameters/Node"
     post:
       tags: [tasks]
       operationId: cancelTask
@@ -495,6 +604,9 @@ paths:
       responses:
         "200":
           description: The task after the request.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -506,7 +618,11 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          description: No such task, or no node with the name or ID the `node` parameter gives.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: A running task of this type cannot be cancelled (`not_cancellable`).
           content:
@@ -732,6 +848,7 @@ paths:
         the configuration) and what the agent last observed (`observed`),
         never mixed in one field.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
         - name: state
           in: query
@@ -747,6 +864,9 @@ paths:
       responses:
         "200":
           description: One page of VMs.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -759,6 +879,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "404":
+          $ref: "#/components/responses/NotFound"
     post:
       tags: [vms]
       operationId: createVM
@@ -787,6 +909,7 @@ paths:
         `held_by_name`) and the NIC (`slot`, `mac_address`), as
         `container_mac_in_use` does for a jail.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
@@ -798,6 +921,8 @@ paths:
         "202":
           description: The VM, not yet provisioned, and the task that provisions it.
           headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
             Location:
               schema: { type: string }
           content:
@@ -818,6 +943,8 @@ paths:
           $ref: "#/components/responses/NotImplemented"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /vms/{id}:
     parameters:
       - $ref: "#/components/parameters/VMID"
@@ -832,6 +959,9 @@ paths:
       responses:
         "200":
           description: The VM with its disks, install media, and network interfaces.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -884,6 +1014,9 @@ paths:
       responses:
         "202":
           description: The task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -918,6 +1051,9 @@ paths:
       responses:
         "202":
           description: The task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -985,6 +1121,9 @@ paths:
       responses:
         "202":
           description: The task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1020,6 +1159,9 @@ paths:
       responses:
         "200":
           description: The snapshots.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1064,6 +1206,9 @@ paths:
       responses:
         "202":
           description: The snapshot, not yet taken, and its task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1096,6 +1241,9 @@ paths:
       responses:
         "200":
           description: The snapshot.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1124,6 +1272,9 @@ paths:
       responses:
         "202":
           description: The task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1177,6 +1328,9 @@ paths:
       responses:
         "202":
           description: The task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1234,6 +1388,9 @@ paths:
       responses:
         "202":
           description: The clone, not yet provisioned, and its task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1280,7 +1437,29 @@ paths:
         minute, and when the session has ended, expired, or been revoked
         the WebSocket closes with code 4001. Keystrokes count as use of
         the session (at most once a minute); output from the guest does
-        not, so an unattended console idles out.
+        not, so an unattended console idles out. At the same check, a
+        console the quorum gate would now refuse to open (the node has no
+        quorum, or the session is degraded) closes with code 4002 and a
+        reason the client can show, recorded as `request.no_quorum`.
+
+        In a cluster the console of a VM on another node is forwarded to
+        the VM's owner: the `101` carries `Skep-Node`, and a refusal of
+        the owner (`409`, `403`, its own `503 no_quorum`) or one of the
+        four `node_*` codes answers before the upgrade. `node_unreachable`
+        with `details.reason` `busy`: the owner already serves 8 consoles
+        to this node, or 64 in all. Both nodes check once a minute. The
+        close codes:
+
+        - `4001`: the session ended, expired or was revoked; for a
+          forwarded console also when, in the owner's copy, the user is
+          gone or disabled, has new credentials, or no longer has
+          `vm:console`.
+        - `4002`: the node has no quorum or the session is degraded; for a
+          forwarded console also when the owner has no quorum or cannot
+          read its copy of the users.
+        - `4003` (only a forwarded console): the connection between the
+          two nodes ended, or one node no longer accepts the other's key.
+          Open the console again.
 
         Attachment and detachment are recorded in the access audit log and
         in the agent's operation audit log (`vm.console.attach`,
@@ -1311,10 +1490,14 @@ paths:
         (`storage.pools` in `agent.json`), as observed now. A pool that
         cannot be read is listed with health `UNAVAILABLE` and an `error`.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
       responses:
         "200":
           description: The allow-listed pools.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1325,6 +1508,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /storage/datasets:
     get:
       tags: [storage]
@@ -1348,6 +1535,7 @@ paths:
         have no datasets and are not listed; naming one in `pool` is
         `storage_feature_unsupported`.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
         - name: pool
           in: query
@@ -1362,6 +1550,9 @@ paths:
       responses:
         "200":
           description: One page of the inventory.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1378,6 +1569,8 @@ paths:
           $ref: "#/components/responses/VMUnprocessable"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /storage/template-sources:
     get:
       tags: [storage]
@@ -1392,10 +1585,14 @@ paths:
         a compiled package-script allowlist for the host's major.minor;
         `dist` needs `base.txz` and `MANIFEST` in `storage.dist_dir`.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
       responses:
         "200":
           description: The template sources of this host.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1406,6 +1603,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /storage/templates:
     get:
       tags: [storage]
@@ -1418,6 +1619,7 @@ paths:
         `patch_differs` when the two share major.minor but not the patch
         level (ADR 0010 step 6, item 6).
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
         - name: limit
           in: query
@@ -1428,6 +1630,9 @@ paths:
       responses:
         "200":
           description: One page of templates.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1440,6 +1645,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "404":
+          $ref: "#/components/responses/NotFound"
     post:
       tags: [storage]
       operationId: createTemplate
@@ -1468,6 +1675,7 @@ paths:
         failure, cancel, or timeout removes the build jail and destroys the
         template. Templates are built in ZFS pools only in this release.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
@@ -1479,6 +1687,8 @@ paths:
         "202":
           description: The template, not yet provisioned, and its build task.
           headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
             Location:
               schema: { type: string }
           content:
@@ -1497,6 +1707,8 @@ paths:
           $ref: "#/components/responses/VMUnprocessable"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /storage/templates/{id}:
     parameters:
       - name: id
@@ -1510,10 +1722,14 @@ paths:
       x-skep-permission: storage:read
       description: Requires `storage:read`.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
       responses:
         "200":
           description: The template.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1538,10 +1754,14 @@ paths:
         which destroys the template's dataset and snapshot and its work
         area. A template with linked clones is `snapshot_has_clones`.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/IdempotencyKey"
       responses:
         "202":
           description: The delete task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1567,8 +1787,11 @@ paths:
       description: |
         Requires `container:read`. Jails by name, cursor paginated. The
         state is what `jls` reports at the time of the request; a jail
-        that should run but does not says so in `state_detail`.
+        that should run but does not says so in `state_detail`, and so
+        does a jail that runs although it should be stopped (with the
+        reason its stop failed, when one was recorded).
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
         - name: limit
           in: query
@@ -1579,6 +1802,9 @@ paths:
       responses:
         "200":
           description: One page of jails.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1591,6 +1817,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "404":
+          $ref: "#/components/responses/NotFound"
     post:
       tags: [containers]
       operationId: createContainer
@@ -1642,6 +1870,7 @@ paths:
         addressing describes what Skep wrote; changing it is the jail's own
         business. No IPv6 addressing yet.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
@@ -1653,6 +1882,8 @@ paths:
         "202":
           description: The jail, not yet provisioned, and its task.
           headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
             Location:
               schema: { type: string }
           content:
@@ -1671,6 +1902,8 @@ paths:
           $ref: "#/components/responses/VMUnprocessable"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /containers/{id}:
     parameters:
       - name: id
@@ -1688,6 +1921,9 @@ paths:
       responses:
         "200":
           description: The jail.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1733,6 +1969,9 @@ paths:
       responses:
         "202":
           description: The update task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1772,6 +2011,9 @@ paths:
       responses:
         "202":
           description: The delete task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1858,6 +2100,9 @@ paths:
       responses:
         "202":
           description: The power task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1913,6 +2158,9 @@ paths:
       responses:
         "200":
           description: The log tail.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1947,6 +2195,9 @@ paths:
       responses:
         "200":
           description: The snapshots.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -1987,6 +2238,9 @@ paths:
       responses:
         "202":
           description: The snapshot, not yet taken, and its task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -2022,6 +2276,9 @@ paths:
       responses:
         "200":
           description: The snapshot.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -2049,6 +2306,9 @@ paths:
       responses:
         "202":
           description: The task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -2108,6 +2368,9 @@ paths:
       responses:
         "202":
           description: The task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -2151,15 +2414,17 @@ paths:
         `skep1`, ... as in every jail, so the copied `rc.conf` configures
         them.
 
-        **Static addresses** (amendment k): every NIC of the source with
-        a static address needs new addressing in `nics`, or the clone
-        would hold the source's address (`clone_addressing_required`,
-        422, naming the slots). New addressing or nameservers are written
-        into the clone's `rc.conf` and `resolv.conf`, which Skep does only
-        for a tree that has never run code: a clone inherits its source's
-        `started_once`, and for a source that has started the change is
-        `container_started`. So a jail with a static address can be
-        cloned only while it has never started.
+        **Static addresses** (amendment k): a jail with a static address
+        can be cloned only while it has never started. Once it has, every
+        clone request is `container_started` (409), with or without new
+        addressing. Before that, every NIC of the source with a static
+        address needs new addressing in `nics`, or the clone would hold
+        the source's address (`clone_addressing_required`, 422, naming the
+        slots). New addressing or nameservers are written into the clone's
+        `rc.conf` and `resolv.conf`, which Skep does only for a tree that
+        has never run code: a clone inherits its source's `started_once`,
+        and for a source that has started such a change is
+        `container_started`.
 
         **A clone is the same guest.** Skep does not change what is inside
         the tree: the clone's `/etc/ssh` host keys and `/etc/hostid` are
@@ -2181,6 +2446,9 @@ paths:
       responses:
         "202":
           description: The clone, not yet provisioned, and its task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -2199,6 +2467,265 @@ paths:
           $ref: "#/components/responses/VMUnprocessable"
         "503":
           $ref: "#/components/responses/Unavailable"
+  /cluster:
+    get:
+      tags: [cluster]
+      operationId: getCluster
+      x-skep-permission: system:read
+      summary: This node's view of its cluster
+      description: |
+        Requires `system:read`. What this node's `skep-cluster` knows: the
+        cluster ID, the members (with their key pins and whether they
+        vote), the pending admissions, what removals and key rotations
+        wait for, the members' clocks and the service's health. Nothing in
+        it is secret. Without `skep-cluster` on this node: `503
+        no_quorum`. Open to a degraded session (a login without quorum).
+      responses:
+        "200":
+          description: The view.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Cluster"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/ClusterNoQuorum"
+  /cluster/guests:
+    get:
+      tags: [cluster]
+      operationId: getClusterGuests
+      x-skep-permission: system:read
+      summary: The cluster's guest inventory
+      description: |
+        Requires `system:read`, `vm:read` and `container:read`. Every VM
+        and jail in the replicated inventory (state `present`) with the
+        node that owns it, and every name reserved by a create or clone
+        under way (state `creating`, no ID). Among guests of the same kind
+        and name every one but the one added first is `flagged`. Served
+        without quorum and to a degraded session. Without `skep-cluster`
+        on this node: `503 no_quorum`.
+      responses:
+        "200":
+          description: The inventory.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterGuestList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/ClusterNoQuorum"
+  /cluster/admissions:
+    post:
+      tags: [cluster]
+      operationId: admitHost
+      x-skep-permission: cluster:manage
+      summary: Admit a host to the cluster
+      description: |
+        Requires `cluster:manage`. `request` is the line `skep-cluster
+        join-request` printed on the host (at most 2 KiB). The answer is
+        the admission line to paste into `skep-cluster join` there;
+        compare the pin with the one the host shows on its own console
+        first. This node needs a listen address (`skep-cluster listen
+        -address ADDR` as root): otherwise `409 cluster_refused`. Sent
+        once; never repeated by skep-api. A degraded session (a login
+        without quorum) is refused before anything is sent: `503
+        no_quorum`, `details.outcome` `not_written`, audited as a failure.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClusterAdmitRequest"
+      responses:
+        "200":
+          description: Admitted; the admission is pending until the host joins or it expires.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterAdmission"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/ClusterRefused"
+        "503":
+          $ref: "#/components/responses/ClusterNoQuorum"
+  /cluster/admissions/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: The admitted host's node name.
+        schema:
+          type: string
+    delete:
+      tags: [cluster]
+      operationId: withdrawAdmission
+      x-skep-permission: cluster:manage
+      summary: Withdraw a pending admission
+      description: |
+        Requires `cluster:manage`. No such admission is `404 not_found`.
+        A degraded session (a login without quorum) is refused before
+        anything is sent: `503 no_quorum`, `details.outcome`
+        `not_written`, audited as a failure.
+      responses:
+        "200":
+          description: Withdrawn.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterWithdrawal"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ClusterRefused"
+        "503":
+          $ref: "#/components/responses/ClusterNoQuorum"
+  /cluster/members/{name}/remove:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: The member's node name.
+        schema:
+          type: string
+    post:
+      tags: [cluster]
+      operationId: removeMember
+      x-skep-permission: cluster:manage
+      summary: Remove a member from the cluster
+      description: |
+        Requires `cluster:manage`. `cluster_id` is required and must be
+        the cluster's (compared on this node and again on the leader):
+        otherwise `409 cluster_id_mismatch` and nothing is written (a
+        node that does not know its cluster ID yet answers `503
+        no_quorum`, `not_written`: not ready). When too few of the
+        remaining voters answer now, `409 voters_unanswered`, naming the
+        voters that did not answer, and nothing is written; the API offers
+        no override. A degraded session (a login without quorum) is
+        refused before anything is sent: `503 no_quorum`,
+        `details.outcome` `not_written`, audited as a failure. The answer comes once the first entry of the removal is
+        committed (up to about 90 s); the leader finishes the removal by
+        itself. Removing the leader hands the leadership over first
+        (`handed_over`); afterwards that node's API answers `503
+        no_quorum`. The removed host keeps its guests running and needs
+        `skep-cluster leave --wipe` before it can join again. A member
+        that owns guests or name reservations is refused with `409
+        cluster_refused`, whose message names the root command `skep-cluster
+        remove --forget-guests NAME`: the API cannot make the cluster
+        forget guests.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClusterRemoveRequest"
+      responses:
+        "200":
+          description: The removal is under way.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterRemoval"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ClusterRefused"
+        "503":
+          $ref: "#/components/responses/ClusterNoQuorum"
+  /cluster/members/{name}/maintenance:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: The member's node name.
+        schema:
+          type: string
+    post:
+      tags: [cluster]
+      operationId: setMemberMaintenance
+      x-skep-permission: cluster:manage
+      summary: Put a member into maintenance
+      description: |
+        Requires `cluster:manage`. Takes no request body. The flag is
+        replicated; the member's skep-api applies it to its agent within
+        seconds. Its agent then refuses every new task with `503
+        node_draining` (details `reason` `maintenance` and `since`) except
+        the guest stops; cancellation, reads, running tasks and the agent's
+        own housekeeping go on. Nothing is written while any other member
+        does not answer or runs a build without maintenance mode: `503
+        no_quorum`, `details.outcome` `not_written`, naming it. A member
+        that is joining or being removed is `409 cluster_refused`. A degraded
+        session is refused before anything is sent. A call must not be
+        repeated by itself after `details.outcome` `unknown`: read the
+        cluster first.
+      responses:
+        "200":
+          description: The member is in maintenance (outcome applied or unchanged).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterMaintenance"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ClusterRefused"
+        "503":
+          $ref: "#/components/responses/ClusterNoQuorum"
+    delete:
+      tags: [cluster]
+      operationId: clearMemberMaintenance
+      x-skep-permission: cluster:manage
+      summary: Take a member out of maintenance
+      description: |
+        Requires `cluster:manage`. Takes no request body. The same rules as
+        setting it, the rule about members that do not answer included.
+      responses:
+        "200":
+          description: The member is not in maintenance (outcome applied or unchanged).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterMaintenance"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ClusterRefused"
+        "503":
+          $ref: "#/components/responses/ClusterNoQuorum"
   /metrics:
     get:
       tags: [storage]
@@ -2220,10 +2747,14 @@ paths:
         sample older than a minute is replaced before answering.
         `observed_at` says when the values were read.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
       responses:
         "200":
           description: The latest sample.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -2234,6 +2765,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /storage/media:
     get:
       tags: [storage]
@@ -2245,10 +2780,14 @@ paths:
         the agent's media directory. Names only; the path is not exposed.
         There is no upload.
       parameters:
+        - $ref: "#/components/parameters/Node"
         - $ref: "#/components/parameters/Background"
       responses:
         "200":
           description: The media, ordered by name.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
           content:
             application/json:
               schema:
@@ -2259,8 +2798,32 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/Unavailable"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
 components:
   parameters:
+    Node:
+      name: node
+      in: query
+      required: false
+      description: |
+        The node the request is about, by node ID or name (for a task, its
+        `node_id`). This node's own ID or name, or no parameter, serves the
+        request here; another member's forwards it (`Skep-Node` names it);
+        a name or ID no member has is `404`; a member that cannot be
+        forwarded to is `503 node_unreachable`. Every route about a node
+        takes it but `/nodes/{id}/hardware`, whose path names the node. A
+        create is handed over whole: the named node reserves the name and
+        owns the guest. A route that names a guest takes none (the guest's
+        owner serves it), nor does one that is never forwarded: `400
+        invalid_request`. It is given at most once: given twice, it is
+        `400 invalid_request` on every route, and so is a query string
+        that cannot be parsed (such as `%zz`, or a `;` between
+        parameters), whatever parameter it is in.
+      schema:
+        type: string
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -2311,6 +2874,13 @@ components:
   headers:
     RequestID:
       description: ID that correlates the response with the server logs.
+      schema:
+        type: string
+    SkepNode:
+      description: |
+        The ID of the node that served a forwarded request (steps 8e-1 and
+        8e-2a).
+        Absent when the node the client talks to served it.
       schema:
         type: string
   responses:
@@ -2367,6 +2937,29 @@ components:
             $ref: "#/components/schemas/ErrorResponse"
     InvalidRequest:
       description: The request is malformed (`invalid_request`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ClusterRefused:
+      description: |
+        The cluster refused (`cluster_refused`, the message says why; for a
+        node without a listen address it names `skep-cluster listen
+        -address ADDR`), too few remaining voters answered
+        (`voters_unanswered`), or the cluster ID given is not the
+        cluster's (`cluster_id_mismatch`). Nothing was written.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ClusterNoQuorum:
+      description: |
+        Nothing can be committed now (`no_quorum`). `details.outcome` is
+        `not_written` (no leader, skep-cluster not reachable, joining,
+        removed, a degraded session on a change, …) or `unknown` (sent and no answer, or the outcome was
+        not known within the cluster's limit: check GET /cluster). A
+        request refused by the limit on a node without quorum also has
+        `details.reason`: `no_quorum` or `degraded_session`.
       content:
         application/json:
           schema:
@@ -2442,7 +3035,10 @@ components:
       description: |
         The host agent cannot be reached (`agent_unavailable`), is another
         build than skep-api (`agent_version_mismatch`), or the request was
-        cancelled or timed out (`service_unavailable`).
+        cancelled or timed out (`service_unavailable`). A request forwarded
+        to another node (step 8e-1) may also answer `node_unreachable`,
+        `node_behind`, `node_clock_skew` or `node_version_mismatch`, with
+        `details.node_id`, `details.node_name` and `details.outcome`.
       content:
         application/json:
           schema:
@@ -2921,6 +3517,11 @@ components:
         max_cpu_percent:
           type: integer
           description: 100 per CPU of the host, the bound of `cpu_percent`.
+        max_locked_memory_bytes:
+          type: integer
+          format: int64
+          readOnly: true
+          description: The host's total of `locked_memory` over all running jails (`containers.max_locked_memory_bytes`, by default a quarter of physical memory). It is the limit, not the memory wired now. A reported 0 means none was configured and physical memory could not be read. A non-zero `locked_memory`, and so `options.mlock`, is refused at create, update, and start. A jail without `locked_memory` is unaffected, and a jail already running keeps its rule.
     ContainerIPv4:
       type: object
       additionalProperties: false
@@ -3435,6 +4036,216 @@ components:
         bridges:
           type: array
           items: { type: string }
+    Cluster:
+      type: object
+      required: [cluster_id, node_id, node_name, leader_known, members, pending_admissions, health, build]
+      properties:
+        cluster_id: {type: string}
+        node_id: {type: string}
+        node_name: {type: string}
+        leader_known:
+          type: boolean
+          description: Whether this node knows a leader now.
+        state_machine_stopped_at:
+          type: integer
+          format: int64
+          description: The log index the replicated state machine stopped at (an entry this build cannot apply).
+        members:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClusterMember"
+        pending_admissions:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClusterPending"
+        removals:
+          type: array
+          description: Per member being removed, what its removal waits for.
+          items: {type: string}
+        rotations:
+          type: array
+          description: Per member rotating its key, what the rotation waits for.
+          items: {type: string}
+        unapplied_removal:
+          type: array
+          description: Members that have not applied the last removal yet.
+          items: {type: string}
+        clocks:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClusterClock"
+        health:
+          $ref: "#/components/schemas/Health"
+        joining:
+          type: object
+          required: [phase, cluster_id]
+          properties:
+            phase: {type: string}
+            cluster_id: {type: string}
+            message: {type: string}
+        removed:
+          type: object
+          required: [cluster_id, at, how]
+          properties:
+            cluster_id: {type: string}
+            at: {type: string}
+            how: {type: string}
+        build: {type: string}
+    ClusterMember:
+      type: object
+      required: [id, name, state, address, pin, voter, maintenance]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        state:
+          type: string
+          description: member, joining or removing.
+        address:
+          type: string
+          description: The node-to-node address, or "" for a node without a listener.
+        pin:
+          type: string
+          description: The SHA-256 pin of the member's node key.
+        next_pin:
+          type: string
+          description: Set while the member rotates its key.
+        api_pin:
+          type: string
+          description: |
+            The SHA-256 pin of the member's skep-api node-to-node key, once
+            that skep-api has registered it (step 8e-1); absent before.
+        voter: {type: boolean}
+        maintenance:
+          type: boolean
+          description: The member is in maintenance (step 8f-2).
+        maintenance_since:
+          type: string
+          format: date-time
+          description: When it was put into maintenance; absent while it is not.
+    ClusterPending:
+      type: object
+      required: [node_id, name, address, pin, expires_at]
+      properties:
+        node_id: {type: string}
+        name: {type: string}
+        address: {type: string}
+        pin: {type: string}
+        expires_at: {type: string, format: date-time}
+    ClusterClock:
+      type: object
+      required: [node_id, name, known]
+      properties:
+        node_id: {type: string}
+        name: {type: string}
+        known: {type: boolean}
+        offset_ms: {type: integer, format: int64}
+        uncertainty_ms: {type: integer, format: int64}
+        round_trip_ms: {type: integer, format: int64}
+        note: {type: string}
+    ClusterAdmitRequest:
+      type: object
+      required: [request]
+      additionalProperties: false
+      properties:
+        request:
+          type: string
+          maxLength: 2048
+          description: The line "skep-cluster join-request" printed on the host.
+    ClusterAdmission:
+      type: object
+      required: [admission, cluster_id, node_id, name, address, pin, expires_at, op_id]
+      properties:
+        admission:
+          type: string
+          description: The line to paste into "skep-cluster join" on the host.
+        cluster_id: {type: string}
+        node_id: {type: string}
+        name: {type: string}
+        address: {type: string}
+        pin: {type: string}
+        expires_at: {type: string, format: date-time}
+        op_id: {type: string}
+    ClusterWithdrawal:
+      type: object
+      required: [node_id, name, op_id]
+      properties:
+        node_id: {type: string}
+        name: {type: string}
+        op_id: {type: string}
+    ClusterRemoveRequest:
+      type: object
+      required: [cluster_id]
+      additionalProperties: false
+      properties:
+        cluster_id:
+          type: string
+          description: The cluster's ID, typed back (GET /cluster).
+    ClusterRemoval:
+      type: object
+      required: [node_id, name, cluster_id, op_id, handed_over]
+      properties:
+        node_id: {type: string}
+        name: {type: string}
+        cluster_id: {type: string}
+        op_id: {type: string}
+        handed_over:
+          type: boolean
+          description: The member was the leader and handed the leadership over first.
+    ClusterMaintenance:
+      type: object
+      required: [node_id, name, maintenance, cluster_id, op_id, outcome]
+      properties:
+        node_id: {type: string}
+        name: {type: string}
+        maintenance: {type: boolean}
+        cluster_id: {type: string}
+        op_id: {type: string}
+        outcome:
+          type: string
+          enum: [applied, unchanged, duplicate]
+          description: unchanged means the member already had the value.
+    ClusterGuest:
+      type: object
+      required: [name, kind, owner, state, flagged, time]
+      properties:
+        id:
+          type: string
+          description: The guest's ID; absent for a reservation.
+        name: {type: string}
+        kind:
+          type: string
+          enum: [vm, container]
+        owner:
+          type: object
+          required: [node_id, node_name]
+          properties:
+            node_id: {type: string}
+            node_name: {type: string}
+        state:
+          type: string
+          enum: [creating, present]
+        flagged:
+          type: boolean
+          description: Another guest of the same kind and name was added first.
+        task_id:
+          type: string
+          description: The create or clone task, where it is known.
+        time:
+          type: string
+          format: date-time
+          description: When the entry was written, by the cluster leader's clock.
+    ClusterGuestList:
+      type: object
+      required: [cluster_id, guests_index, items]
+      properties:
+        cluster_id: {type: string}
+        guests_index:
+          type: integer
+          format: int64
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClusterGuest"
     ErrorResponse:
       type: object
       required: [error]
@@ -3465,11 +4276,19 @@ components:
                 - username_taken
                 - last_admin
                 - unknown_role
+                - no_quorum
+                - users_import_pending
+                - too_many_users
+                - cluster_refused
+                - voters_unanswered
+                - cluster_id_mismatch
                 - resource_busy
                 - idempotency_key_conflict
                 - not_cancellable
                 - queue_full
                 - shutting_down
+                - node_draining
+                - too_many_guests
             message:
               type: string
               description: Human-readable description.
@@ -3531,6 +4350,23 @@ components:
               type: string
               example: timeout
             message: { type: string }
+            details:
+              type: object
+              additionalProperties: true
+              description: >-
+                Structured context the agent recorded with the failure, for
+                example `dataset`, `reason` and `command` for
+                `disk_device_missing`. Only the keys reviewed for each error
+                code are included (the list is in the security overview);
+                a key that could hold a secret, a key path, a password, or
+                free text from a command or package is never included.
+                Visible to every caller who can read the task. Absent when
+                there is none.
+              example:
+                dataset: tank/skep/vm/0193.../disk0
+                reason: volmode_none
+                volmode: none
+                command: zfs set volmode=dev tank/skep/vm/0193.../disk0
         created_at:
           type: string
           format: date-time
@@ -3762,6 +4598,11 @@ components:
               type: integer
               format: int64
               description: How long the session survives without use.
+            degraded:
+              type: boolean
+              description: |
+                True for a session created while `skep-cluster` had no
+                quorum: it ends at most one hour after the login.
         permissions:
           type: array
           description: The permission strings of the user's role. An asterisk means every permission.

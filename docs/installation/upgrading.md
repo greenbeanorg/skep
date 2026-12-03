@@ -2,12 +2,16 @@
 
 A host installed from the package (Milestone 10) is upgraded with
 `pkg upgrade skep` and then [`skep-setup upgrade`](skep-setup.md#upgrades),
-which refuses while agent tasks are pending or running, stops `skep_api`
-so no new task arrives, waits up to `-wait` (60 s) for the tasks to
-finish, backs up both databases (`skep-agent db backup`, `skep-api db
-backup`), restarts the services in order and checks them. That path is
-**pending FreeBSD validation**. A host installed by hand, as every host
-is today, is upgraded as below: replace the binaries, prepare the host
+which refuses while agent tasks are pending or running, drains the agent
+so no new task is accepted (with an agent of 0.1 it stops `skep_api`
+instead), waits up to `-wait` (60 s) for the tasks to finish, backs up both
+databases and the cluster store (`skep-agent db backup`, `skep-api db
+backup`, `skep-cluster db backup`), restarts the services in order and
+checks them. The API-stop path ran
+on two lab VMs nested under KVM (`smith` and `langrishe`) on 2026-11-22
+([record](../../tests/integration/setup/results/lab-vm-validation-20261122.md),
+part 7), not on bare metal. A host installed by hand is upgraded as
+below: replace the binaries, prepare the host
 for whatever the new release needs, and restart the services in order.
 This page has one section per upgrade that needs more than the binaries.
 
@@ -43,6 +47,147 @@ is never resumed or re-run, and must be resubmitted. `skep-setup upgrade`
 refuses rather than do that unless given `-force`; by hand, check
 `skepctl tasks list --status pending` and `--status running` (or the
 Tasks page) first, and stop `skep_api` before the agent.
+
+## To step 8f-1 or later: the drain and the cluster-store backup
+
+Nothing to do by hand; one node at a time, as always. In the **first**
+upgrade onto step 8f-1 the running `skep-cluster` is an older build that
+cannot hand out a backup: `skep-setup upgrade` says so and takes the copy
+right after `skep_cluster` has restarted, before `skep_api`. From then on
+all three backups are made before anything is restarted. An upgrade from
+0.1 takes the API-stop path, and a host that had no cluster has no cluster
+store to back up. There is no restore of the cluster store yet (step 8g).
+
+## To step 8f-2 or later: maintenance mode
+
+Nothing to do by hand; one node at a time. No node can be put into
+maintenance until every member runs a build that has it (the leader asks
+each of them). `agent.db` gets migration `0006`.
+
+**Before going back to an earlier package, clear maintenance on every
+node**: a build before step 8f-2 cannot read a snapshot (format 8) or a
+member entry that carries it. Once maintenance was ever set in a cluster
+that is not enough: the `member.maintenance` entries are in the log, where
+an earlier build's state machine stops at the first one it replays, and its
+`skep-cluster audit verify` and its service refuse the audit lines with the
+field `maintenance`. Such a node goes back only with its backups, or with
+`skep-cluster leave --wipe` and a new join. An earlier `skep-agent` also
+refuses the newer `agent.db` schema, as after any migration.
+
+## To step 8d-1 or later: the guest inventory
+
+From step 8d-1 the cluster keeps a replicated inventory of every VM and
+jail (ADR 0013 amendment 6). **Upgrade every node of a cluster while no
+node of the cluster has a guest**, one node at a time as for 8c-1, and
+create nothing until all are upgraded: a `skep-cluster` of an earlier
+build stops at the first guest entry (it must never meet one), and the
+new `skep-api` writes guest entries by itself — within a minute of its
+start it adds every VM and jail its agent has. A cluster that has guests
+today has to delete them (or wait for a later step) before its nodes are
+upgraded.
+
+A **single host** upgraded from 0.1, or from an earlier step, with VMs or
+jails is not affected: it is its own cluster, and after `skep-setup
+upgrade` its guests appear in `skepctl cluster guests` within about a
+minute, added by `reconciliation`.
+
+Until step 8d-2, a host that has guests cannot join a cluster, and a
+member that owns guests cannot be removed (the removal is refused: `409
+cluster_refused`).
+
+## To step 8d-2 or later: a join with guests, `remove --forget-guests`
+
+A build before step 8d-2 stops at the entry of a join with guests and at
+the entry of a removal that forgets guests (ADR 0013 amendment 7). Upgrade
+**every node of a cluster** before the first join of a host that has
+guests and before the first `skep-cluster remove --forget-guests`. A
+joining host with guests whose cluster has only earlier builds is refused
+("unreached") and gets its one-node cluster back. Do not downgrade a host
+in the middle of a join with guests: an earlier build cannot read its
+`join.json`.
+
+## To step 8c-1 or later (main, the unreleased cluster preview): the users move into the cluster
+
+From step 8c-1 the users are `skep-cluster`'s (ADR 0013 amendment 4).
+Migration `api/0006` keeps a host's own users and marks them
+**pending**: logins work as before, and every user change answers
+`503 users_import_pending` until the import. `skep-api` reads the
+users from `skep-cluster`'s socket (`cluster_socket` in `api.json`,
+default `/var/run/skep-cluster/cluster.sock`), so `skep_cluster` must be
+running.
+
+**From step 8c-2, `skep-setup upgrade` does this on a single host**
+(ADR 0013 amendment 5, D10–D13): after the package upgrade, run
+
+```sh
+pkg upgrade skep
+skep-setup upgrade
+```
+
+Before it stops anything it refuses (exit 3, nothing changed) on another
+build of `skep-cluster`, a missing `skep-cluster` account,
+`skep_cluster_enable` set to anything but `YES`, a non-default
+`skep_cluster_*` directory, or a running `skep_cluster` that is joining,
+rotating its key or removed (the message names the command that ends
+that state). Then, in order: it stops `skep_api` and waits for tasks (from
+step 8f-1 it drains an agent that can be drained instead), backs up both
+databases (and, from step 8f-1, the cluster store), restarts `skep_agent`, runs `skep-cluster init` on a host that has
+no cluster yet (a one-node cluster, no network port), adds
+`skep_cluster_enable="YES"` where the line is missing (with a journal of
+command `upgrade`), restarts `skep_cluster` and waits for its leader,
+starts `skep_api`, and, **on a node that is alone in its cluster**, runs
+`skep-api admin import-users` (never with `--yes`) and checks that the
+import state is `done`. A failure from the init on is exit 4: `skep_api`
+is started again, the message says what to check, and running `skep-setup
+upgrade` again is safe. Meanwhile, without `skep_cluster`, an enabled
+administrator can still log in with a degraded session of at most an
+hour; everyone else gets `503 no_quorum`.
+
+**In a cluster of several nodes** `skep-setup upgrade` does not import:
+it prints the steps and exits 0. Do it by hand:
+
+1. Upgrade **every** node of a cluster first, one at a time
+   (`skep-setup upgrade` on each), and wait for all voters and `health ok`
+   after each. A `skep-cluster` of an earlier build stops at the first
+   user entry and must not meet one.
+2. On one node only: `skep-api admin import-users`. It sends this host's
+   users to the cluster in one entry (at most 192 KiB; 2000 users at
+   most) and records its operation ID first, so running it again after a
+   crash finishes the import. The sessions stay.
+3. On every other node: `skep-api admin import-users`. The cluster has
+   users already: the command lists this node's users and says the
+   cluster's replace them; run it again with `--yes` to accept. That
+   node's sessions end, and only the cluster's accounts exist on it.
+
+A host whose import is still pending cannot join a cluster:
+`skep-cluster join` refuses it until `skep-api admin import-users` has
+run there, and refuses an `api.db` older than the installed `skep-api`
+(`unmigrated`: run `skep-setup upgrade` first).
+
+**Going back to 0.1** after such an upgrade (run on blazanov,
+2026-11-26):
+
+1. Stop the three services **first**: `service skep_api stop`, `service
+   skep_cluster stop`, `service skep_agent stop`. The 0.1 package has no
+   `skep_cluster` script: installed first, it leaves `skep-cluster`
+   running from a deleted file, and `service skep_cluster stop` then
+   answers "does not exist" (a reboot ends it).
+2. Install the 0.1 package again (`pkg install -f ./skep-0.1.0.pkg`).
+3. Restore both copies from `/var/db/skep/backup/<old build>-<time>/`:
+   delete `agent.db-wal`, `agent.db-shm`, `api.db-wal` and `api.db-shm`
+   next to the live databases, then `install -o root -g wheel -m 0600
+   .../agent.db /var/db/skep/agent/agent.db` and `install -o skep -g skep
+   -m 0600 .../api.db /var/db/skep/api/api.db` (an older binary refuses the
+   newer schema, so the copies are the only way back).
+4. `service skep_agent start`, `service skep_api start`. The 0.1 users log
+   in with their 0.1 passwords.
+
+The `skep_cluster_enable` line is left over and does nothing: rc prints
+nothing about it at boot, and `service skep_cluster status` answers that
+the script does not exist (`skep-setup rollback` of the upgrade's journal
+removes the line where unchanged). The cluster's data stays in
+`/var/db/skep/cluster`, and `cluster.json` in `/usr/local/etc/skep`,
+until `skep-setup remove -purge-data`.
 
 ## From b61e578 (Milestone 7b) to Milestone 7c (main at 578b7d8 or later)
 
@@ -128,7 +273,8 @@ agent checks the ports of every running jail and VM once:
 | Modules loaded, but the install fails | The port is **removed from its bridge** (`port_filter_detached`): the guest is cut off rather than left unfiltered, until it is restarted. Not seen in validation. |
 | Modules **not** loaded | Nothing is installed and nothing is detached. Health check `port_filters` reports every port unfiltered, the agent's health is `degraded`, and guests keep running unfiltered. Load the modules: the next check, within 10 seconds, installs the filters. New starts with a NIC are refused until then. |
 
-Validated on `hearst` on 2026-11-21 (m7c-validation item 5): b61e578
+Validated on `hearst`, a lab VM nested under KVM, on 2026-11-21
+(m7c-validation item 5): b61e578
 rebuilt from its commit, a jail started under it with a bare port, then
 the M7c build deployed: the start-up check installed the filter
 (`missing`, then `restored`, before the socket was served), the program

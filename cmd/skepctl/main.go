@@ -37,6 +37,7 @@ func main() {
 		stateDir:     stateDir,
 		readPassword: termpass.Read,
 		confirm:      confirmOnTerminal,
+		readLine:     lineOnTerminal,
 		now:          time.Now,
 	})
 	switch {
@@ -44,9 +45,15 @@ func main() {
 	case errors.Is(err, flag.ErrHelp):
 		os.Exit(2)
 	default:
-		fmt.Fprintln(os.Stderr, "skepctl:", err)
+		printError(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// printError prints the error of a command. Its text can be the server's,
+// or another node's that the server passed on, so every line is cleaned.
+func printError(w io.Writer, err error) {
+	fmt.Fprintln(w, "skepctl:", cleanLines(err.Error()))
 }
 
 // env is what the program takes from its surroundings. Tests replace it.
@@ -59,7 +66,10 @@ type env struct {
 	readPassword func(ctx context.Context, prompt string) (string, error)
 	// confirm asks a yes/no question on the terminal.
 	confirm func(ctx context.Context, prompt string) (bool, error)
-	now     func() time.Time
+	// readLine asks for one line on the terminal (the cluster ID typed
+	// back before a removal).
+	readLine func(ctx context.Context, prompt string) (string, error)
+	now      func() time.Time
 }
 
 const usage = `usage: skepctl <command> [flags]
@@ -73,10 +83,10 @@ Session:
             end the session on the server and forget its token
 
 Read-only:
-  system    [--json]                         the node's system document
-  hardware  [--node ID] [--json]             hardware discovery (default: this node)
-  tasks list [--status S] [--limit N] [--cursor C] [--json]
-  tasks show ID [--json]                     one task with its events
+  system    [--node NODE] [--json]           the node's system document
+  hardware  [--node NODE] [--json]           hardware discovery (default: this node)
+  tasks list [--node NODE] [--status S] [--limit N] [--cursor C] [--json]
+  tasks show ID [--node NODE] [--json]       one task with its events
   audit list [--limit N] [--cursor C] [--json]
                                              the access audit log, newest first
   version                                    print skepctl's version
@@ -89,7 +99,16 @@ Virtual machines:
   vm snapshot list | create | rollback | delete
                                              see "skepctl vm snapshot"
 
+Cluster:
+  cluster show [--json]                      this node's view of its cluster
+  cluster admit REQUEST                      admit a host by its join request line
+  cluster withdraw NAME                      withdraw a pending admission
+  cluster remove NAME [--cluster-id ID]      remove a member (asks for the cluster ID)
+                                             see "skepctl cluster"
+
 Every command takes --server; without it, the server of the last login is used.
+NODE is another node of the cluster, by node ID or name, which the server asks
+for you. The vm commands take --node too: see "skepctl vm".
 skepctl keeps its state in $SKEPCTL_CONFIG_DIR or ~/.config/skepctl.`
 
 // run is the whole program; main only maps its error to an exit code.
@@ -113,6 +132,8 @@ func run(ctx context.Context, args []string, e env) error {
 		return cmdAudit(ctx, args[1:], e)
 	case "vm":
 		return cmdVM(ctx, args[1:], e)
+	case "cluster":
+		return cmdCluster(ctx, args[1:], e)
 	case "version", "-version", "--version":
 		fmt.Fprintln(e.stdout, "skepctl", version.Get())
 		return nil

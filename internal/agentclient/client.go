@@ -40,6 +40,10 @@ var ErrUnavailable = &models.Error{
 	Message: "the host agent is not reachable; node operations are unavailable",
 }
 
+// ErrNotSent is wrapped beside ErrUnavailable when the socket could not be
+// dialled: nothing was sent, so the agent did nothing (step 8d-1, D27).
+var ErrNotSent = errors.New("agentclient: nothing was sent to the agent")
+
 // Options configures a Client.
 type Options struct {
 	// SocketPath is the agent's Unix socket.
@@ -130,6 +134,10 @@ func New(opts Options) (*Client, error) {
 // Close releases idle connections.
 func (c *Client) Close() { c.http.CloseIdleConnections() }
 
+// AgentNotAnsweringReason is the agent check's error when the agent's
+// socket does not answer.
+const AgentNotAnsweringReason = "the host agent's socket is not answering: the agent is down, still starting, or refusing to start; see /var/log/daemon.log"
+
 // Health returns the agent's health document. When the agent cannot be
 // reached the result is an unavailable document saying so; it never fails.
 func (c *Client) Health(ctx context.Context) models.Health {
@@ -142,6 +150,12 @@ func (c *Client) Health(ctx context.Context) models.Health {
 		if errors.As(err, &me) && me.Code == models.CodeAgentVersionMismatch {
 			// No version strings here: health is public.
 			h.Record("agent", true, "skep-agent and skep-api are different builds; restart both (skep-setup upgrade)")
+			return h
+		}
+		// Fixed texts: the cause may hold host paths or the agent's own
+		// error, which do not belong in the health document.
+		if errors.Is(err, ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) {
+			h.Record("agent", true, AgentNotAnsweringReason)
 			return h
 		}
 		h.Record("agent", true, "the host agent is not reachable")
@@ -187,6 +201,30 @@ func (c *Client) Task(ctx context.Context, id string) (models.TaskDetail, error)
 	var detail models.TaskDetail
 	err := c.do(ctx, http.MethodGet, "/tasks/"+url.PathEscape(id), nil, nil, &detail)
 	return detail, err
+}
+
+// TaskByKey returns the task the agent created with an idempotency key
+// (step 8d-1, D7); models.ErrNotFound without one. It is not in the public
+// API: reconciliation reads the task of a reservation with it.
+func (c *Client) TaskByKey(ctx context.Context, key string) (models.Task, error) {
+	var task models.Task
+	err := c.do(ctx, http.MethodGet, "/tasks/by-key/"+url.PathEscape(key), nil, nil, &task)
+	return task, err
+}
+
+// Maintenance reads the agent's maintenance mode (step 8f-2, D16).
+func (c *Client) Maintenance(ctx context.Context) (agentproto.Maintenance, error) {
+	var m agentproto.Maintenance
+	err := c.do(ctx, http.MethodGet, "/maintenance", nil, nil, &m)
+	return m, err
+}
+
+// SetMaintenance sets or clears the agent's maintenance mode, as the API
+// account.
+func (c *Client) SetMaintenance(ctx context.Context, on bool) (agentproto.Maintenance, error) {
+	var m agentproto.Maintenance
+	err := c.do(ctx, http.MethodPut, "/maintenance", nil, agentproto.MaintenanceRequest{Enabled: &on}, &m)
+	return m, err
 }
 
 // CancelTask asks the agent to cancel a task for the caller in ctx and
@@ -238,6 +276,9 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) && !isDialError(err) {
 			return ctxErr
+		}
+		if isDialError(err) {
+			return fmt.Errorf("%w: %w (%v)", ErrUnavailable, ErrNotSent, err)
 		}
 		return fmt.Errorf("%w (%v)", ErrUnavailable, err)
 	}

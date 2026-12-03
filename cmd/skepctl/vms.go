@@ -16,9 +16,9 @@ import (
 )
 
 const vmUsage = `usage:
-  skepctl vm list [--json]
+  skepctl vm list [--node NODE] [--json]
   skepctl vm show VM [--json]
-  skepctl vm create -f FILE [--wait] [--json]      FILE is a JSON VM definition, - for stdin
+  skepctl vm create -f FILE [--node NODE] [--wait] [--json]      FILE is a JSON VM definition, - for stdin
   skepctl vm start VM [--wait] [--json]
   skepctl vm stop VM [--timeout SECONDS] [--wait] [--json]
   skepctl vm force-stop VM [--wait] [--json]
@@ -27,8 +27,15 @@ const vmUsage = `usage:
   skepctl vm clone VM NAME [--snapshot SNAPSHOT] [--wait] [--json]
   skepctl vm snapshot list|create|rollback|delete ...   see "skepctl vm snapshot"
 
-VM is a VM's ID or its name. --wait follows the task until it ends and fails
-when the task fails. Every command takes --server.`
+VM is a VM's ID or its name. NODE is another node of the cluster, by ID or
+name: "vm list" lists its VMs, "vm create" creates the VM on it, and every
+other command takes --node NODE too, to say on which node VM's name is looked
+up (default: the node skep-api runs on). The operation itself goes by the VM's
+ID, which the server routes to the node that has the VM. --wait follows the
+task until it ends and fails when the task fails. Every command takes --server.`
+
+// lookupUsage is the usage of --node on a command that names a VM.
+const lookupUsage = "the node on which the VM's name is looked up, by ID or name (default: the node skep-api runs on)"
 
 // uuidRE is the shape of a resource ID.
 var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -52,6 +59,7 @@ func cmdVM(ctx context.Context, args []string, e env) error {
 		return cmdClone(ctx, rest, e)
 	case "list":
 		f := newReadFlags("skepctl vm list", e)
+		node := f.nodeFlag("list the VMs of this node, by ID or name (default: the node skep-api runs on)")
 		if _, err := f.parse(rest, 0); err != nil {
 			return err
 		}
@@ -60,13 +68,14 @@ func cmdVM(ctx context.Context, args []string, e env) error {
 			return err
 		}
 		defer s.client.Close()
-		list, err := allVMs(ctx, s.client)
+		list, err := allVMs(ctx, s.client.Node(*node))
 		if err != nil {
 			return s.explain(err)
 		}
 		return output(e, *f.json, list, func(w io.Writer) error { return printVMs(w, list) })
 	case "show":
 		f := newReadFlags("skepctl vm show", e)
+		node := f.nodeFlag(lookupUsage)
 		pos, err := f.parse(rest, 1)
 		if err != nil {
 			return err
@@ -76,13 +85,14 @@ func cmdVM(ctx context.Context, args []string, e env) error {
 			return err
 		}
 		defer s.client.Close()
-		vm, err := resolveVM(ctx, s.client, pos[0])
+		vm, err := resolveVM(ctx, s.client, *node, pos[0])
 		if err != nil {
 			return s.explain(err)
 		}
 		return output(e, *f.json, vm, func(w io.Writer) error { return printVM(w, vm) })
 	case "create":
 		f := newReadFlags("skepctl vm create", e)
+		node := f.nodeFlag("the node to create the VM on, by ID or name (default: the node skep-api runs on)")
 		file := f.set.String("f", "", "the VM definition: a JSON file, or - for standard input")
 		wait := f.set.Bool("wait", false, "wait until the VM is provisioned")
 		if _, err := f.parse(rest, 0); err != nil {
@@ -100,13 +110,13 @@ func cmdVM(ctx context.Context, args []string, e env) error {
 			return err
 		}
 		defer s.client.Close()
-		created, err := s.client.CreateVM(ctx, req)
+		created, err := s.client.Node(*node).CreateVM(ctx, req)
 		if err != nil {
 			return s.explain(err)
 		}
 		task := created.Task
 		if *wait {
-			if task, err = waitTask(ctx, s, task.ID); err != nil {
+			if task, err = waitTask(ctx, s, task); err != nil {
 				return err
 			}
 		}
@@ -123,6 +133,7 @@ func cmdVM(ctx context.Context, args []string, e env) error {
 		return taskFailure(task)
 	case "start", "stop", "force-stop", "restart", "delete":
 		f := newReadFlags("skepctl vm "+sub, e)
+		node := f.nodeFlag(lookupUsage)
 		wait := f.set.Bool("wait", false, "wait until the task ends")
 		var timeout *int
 		if sub == "stop" || sub == "restart" {
@@ -137,7 +148,7 @@ func cmdVM(ctx context.Context, args []string, e env) error {
 			return err
 		}
 		defer s.client.Close()
-		vm, err := resolveVM(ctx, s.client, pos[0])
+		vm, err := resolveVM(ctx, s.client, *node, pos[0])
 		if err != nil {
 			return s.explain(err)
 		}
@@ -155,7 +166,7 @@ func cmdVM(ctx context.Context, args []string, e env) error {
 			return s.explain(err)
 		}
 		if *wait {
-			if task, err = waitTask(ctx, s, task.ID); err != nil {
+			if task, err = waitTask(ctx, s, task); err != nil {
 				return err
 			}
 		}
@@ -193,8 +204,8 @@ func readDefinition(e env, file string) (models.VMCreate, error) {
 	return req, nil
 }
 
-// allVMs reads every page of the VM list.
-func allVMs(ctx context.Context, c *client.Client) (models.VMList, error) {
+// allVMs reads every page of a node's VM list.
+func allVMs(ctx context.Context, c client.Node) (models.VMList, error) {
 	var all models.VMList
 	cursor := ""
 	for {
@@ -210,12 +221,13 @@ func allVMs(ctx context.Context, c *client.Client) (models.VMList, error) {
 	}
 }
 
-// resolveVM finds a VM by ID or by name.
-func resolveVM(ctx context.Context, c *client.Client, ref string) (models.VM, error) {
+// resolveVM finds a VM by ID, or by its name on a node ("": the node the
+// client talks to).
+func resolveVM(ctx context.Context, c *client.Client, node, ref string) (models.VM, error) {
 	if uuidRE.MatchString(ref) {
 		return c.VM(ctx, ref)
 	}
-	list, err := allVMs(ctx, c)
+	list, err := allVMs(ctx, c.Node(node))
 	if err != nil {
 		return models.VM{}, err
 	}
@@ -227,10 +239,11 @@ func resolveVM(ctx context.Context, c *client.Client, ref string) (models.VM, er
 	return models.VM{}, fmt.Errorf("no VM is named %q", ref)
 }
 
-// waitTask polls a task until it ends.
-func waitTask(ctx context.Context, s *session, id string) (models.Task, error) {
+// waitTask polls a task until it ends, on the node that runs it (its
+// node_id, D42 of step 8e-1).
+func waitTask(ctx context.Context, s *session, t models.Task) (models.Task, error) {
 	for {
-		d, err := s.client.Task(ctx, id)
+		d, err := s.client.TaskOn(ctx, t.ID, t.NodeID)
 		if err != nil {
 			return models.Task{}, s.explain(err)
 		}
@@ -251,7 +264,11 @@ func taskFailure(t models.Task) error {
 		return nil
 	}
 	if t.Error != nil {
-		return fmt.Errorf("task %s %s: %s: %s", t.ID, t.Status, t.Error.Code, clean(t.Error.Message))
+		msg := fmt.Sprintf("task %s %s: %s: %s", t.ID, t.Status, t.Error.Code, clean(t.Error.Message))
+		for _, kv := range detailLines(t.Error.Details) {
+			msg += "\n  " + kv[0] + ": " + kv[1]
+		}
+		return errors.New(msg)
 	}
 	return fmt.Errorf("task %s %s", t.ID, t.Status)
 }

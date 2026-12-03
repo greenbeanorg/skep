@@ -1,12 +1,15 @@
 package setup
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,6 +33,32 @@ type upgradeHost struct {
 	noPIDFile map[string]bool
 	// on runs a hook after a command containing the key was recorded.
 	on map[string]func()
+	// The cluster: whether it is initialised, the build its status
+	// reports (the installed one once skep_cluster has started), and
+	// its view; the import state skep-api prints.
+	clusterInit  bool
+	clusterBuild string
+	view         ClusterView
+	// onStatus runs before each "skep-cluster status -json" answer.
+	onStatus    func()
+	importState string
+	// importTo is the state "admin import-users" leaves; initErr fails
+	// "skep-cluster init".
+	importTo string
+	initErr  error
+	// backupErr answers "skep-cluster db backup" in turn; nil is success,
+	// as is a list that has run out.
+	backupErr []error
+}
+
+// exitErr is a runner error of a command that exited with a code.
+type exitErr struct{ code int }
+
+func (e exitErr) Error() string { return fmt.Sprintf("exit status %d", e.code) }
+func (e exitErr) ExitCode() int { return e.code }
+
+func exitWith(code int, said string) error {
+	return fmt.Errorf("skep-cluster db backup: %w: skep-cluster: %s", exitErr{code: code}, said)
 }
 
 func (h *upgradeHost) Run(ctx context.Context, c Cmd) (string, error) {
@@ -56,13 +85,62 @@ func (h *upgradeHost) Run(ctx context.Context, c Cmd) (string, error) {
 		}
 	}
 	switch {
+	case strings.HasSuffix(c.Name, clusterBin):
+		switch strings.Join(c.Args, " ") {
+		case "version":
+			return h.builds[clusterBin] + "\n", nil
+		case "init -check":
+			return map[bool]string{true: "initialised\n", false: "not-initialised\n"}[h.clusterInit], nil
+		case "init":
+			if h.initErr != nil {
+				return "", h.initErr
+			}
+			h.clusterInit = true
+			return "This host is now a one-node cluster.\n", nil
+		case "status -json":
+			if _, err := os.Stat(hostPath(h.root, clusterPID)); err != nil {
+				return "", errors.New("skep-cluster is not reachable on its socket")
+			}
+			if h.onStatus != nil {
+				h.onStatus()
+			}
+			v := h.view
+			v.Build = h.clusterBuild
+			b, _ := json.Marshal(struct {
+				Status ClusterView       `json:"status"`
+				Health map[string]string `json:"health"`
+			}{v, map[string]string{"status": v.Health}})
+			return string(b), nil
+		}
+		if len(c.Args) > 1 && c.Args[0] == "db" {
+			var err error
+			if len(h.backupErr) > 0 {
+				err, h.backupErr = h.backupErr[0], h.backupErr[1:]
+			}
+			if err != nil {
+				return "", err
+			}
+			return "skep-cluster db backup: done\n", nil
+		}
+		return "", fmt.Errorf("fake skep-cluster: %v", c.Args)
+	case strings.HasSuffix(c.Name, apiBin) && len(c.Args) > 1 && c.Args[0] == "admin":
+		switch c.Args[1] {
+		case "list":
+			return h.importState + "\n", nil
+		case "import-users":
+			h.importState = h.importTo
+			return "This host's 2 users are now the cluster's (operation x).\n", nil
+		}
+		return "", fmt.Errorf("fake skep-api: %v", c.Args)
+	case c.Name == cmdSysrc:
+		return "", (&fakeRunner{}).sysrc(c.Args)
 	case len(c.Args) == 1 && c.Args[0] == "-version":
 		return h.builds[strings.TrimPrefix(c.Name, h.root)] + "\n", nil
 	case len(c.Args) > 1 && c.Args[0] == "db":
 		return filepath.Base(c.Name) + " db backup: done\n", nil
 	case c.Name == cmdService:
 		svc, verb := c.Args[0], c.Args[1]
-		pid := map[string]string{"skep_agent": agentPID, "skep_api": apiPID}[svc]
+		pid := map[string]string{"skep_agent": agentPID, "skep_api": apiPID, "skep_cluster": clusterPID}[svc]
 		switch verb {
 		case "status":
 			if _, err := os.Stat(hostPath(h.root, pid)); err != nil {
@@ -72,6 +150,9 @@ func (h *upgradeHost) Run(ctx context.Context, c Cmd) (string, error) {
 			os.Remove(hostPath(h.root, pid))
 		case "start":
 			h.nextPID++
+			if svc == "skep_cluster" {
+				h.clusterBuild = strings.Fields(h.builds[clusterBin])[1] + "+" + strings.Trim(strings.Fields(h.builds[clusterBin])[2], "(,")
+			}
 			if !h.noPIDFile[svc] {
 				os.MkdirAll(filepath.Dir(hostPath(h.root, pid)), 0o755)
 				os.WriteFile(hostPath(h.root, pid), []byte(fmt.Sprintf("%d\n", 1000+h.nextPID)), 0o644)
@@ -83,26 +164,51 @@ func (h *upgradeHost) Run(ctx context.Context, c Cmd) (string, error) {
 		if b, _ := os.ReadFile(hostPath(h.root, apiPID)); strings.TrimSpace(string(b)) == pid {
 			svc = "skep_api"
 		}
+		if b, _ := os.ReadFile(hostPath(h.root, clusterPID)); strings.TrimSpace(string(b)) == pid {
+			svc = "skep_cluster"
+		}
 		return fmt.Sprintf("USER CMD PID FD MOUNT INUM MODE SZ|DV R/W\nroot %s %s text / %s -r-xr-xr-x 1234 r\nroot %s %s wd / 2 drwxr-xr-x 512 r\n",
 			svc, pid, h.textInode[svc], svc, pid), nil
 	}
 	return "", nil
 }
 
+// noDrain is an agent built before the drain operation: the API-stop path.
+type noDrain struct{}
+
+func (noDrain) Drain(context.Context) (DrainStatus, error) {
+	return DrainStatus{}, &AgentError{Status: 404, Code: "not_found", Message: "no such endpoint: /internal/v1/drain"}
+}
+func (noDrain) Maintenance(context.Context) (MaintenanceStatus, error) {
+	return MaintenanceStatus{}, &AgentError{Status: 404, Code: "not_found", Message: "no such endpoint: /internal/v1/maintenance"}
+}
+func (n noDrain) SetDrain(ctx context.Context) (DrainStatus, error) { return n.Drain(ctx) }
+func (n noDrain) ClearDrain(ctx context.Context) error {
+	_, err := n.Drain(ctx)
+	return err
+}
+
 type fakeAgent struct {
+	noDrain
 	build, health       string
 	buildErr, healthErr error
 }
 
-func (a fakeAgent) Build(context.Context) (string, error)  { return a.build, a.buildErr }
-func (a fakeAgent) Health(context.Context) (string, error) { return a.health, a.healthErr }
+func (a fakeAgent) Build(context.Context) (string, error) { return a.build, a.buildErr }
+func (a fakeAgent) Health(context.Context) (AgentHealth, error) {
+	return AgentHealth{Status: a.health}, a.healthErr
+}
 
 // seqAgent answers Build from a sequence: an error until the sequence
 // says otherwise, the old build before the restart, the new one after.
 type seqAgent struct {
+	noDrain
 	builds []string // "" means no answer
 	n      *int
 	health string
+	// problems are the checks that report a problem (F1 of the 8f-2
+	// fix round).
+	problems []HealthProblem
 }
 
 func (a seqAgent) Build(context.Context) (string, error) {
@@ -116,7 +222,9 @@ func (a seqAgent) Build(context.Context) (string, error) {
 	}
 	return a.builds[i], nil
 }
-func (a seqAgent) Health(context.Context) (string, error) { return a.health, nil }
+func (a seqAgent) Health(context.Context) (AgentHealth, error) {
+	return AgentHealth{Status: a.health, Problems: a.problems}, nil
+}
 
 var newBuild = version.Info{Version: "0.1.1", Commit: "abc1234"}
 
@@ -129,23 +237,38 @@ func newUpgrade(t *testing.T) (*Upgrader, *upgradeHost) {
 		builds: map[string]string{
 			agentBin: "skep-agent 0.1.1 (commit abc1234, built 2026-11-22T16:00:00Z, go1.27.4 freebsd/amd64)",
 			apiBin:   "skep-api 0.1.1 (commit abc1234, built 2026-11-22T16:00:00Z, go1.27.4 freebsd/amd64)",
+			// "skep-cluster version" has its own shape (facts F3).
+			clusterBin: "skep-cluster 0.1.1 (abc1234, built 2026-11-22T16:00:00Z)",
 		},
-		textInode: map[string]string{"skep_agent": "11", "skep_api": "22"},
+		textInode: map[string]string{"skep_agent": "11", "skep_api": "22", "skep_cluster": "33"},
 		fail:      map[string]error{}, noPIDFile: map[string]bool{}, on: map[string]func(){},
+		// An upgraded 8c-1 host: initialised, enabled, running alone,
+		// its users imported.
+		clusterInit: true, clusterBuild: "0.1.0+dd7a8b6", view: aloneView(""), importState: "done", importTo: "done",
 	}
-	// Both services run, and the agent has its database.
-	for _, pid := range []string{agentPID, apiPID} {
+	// The three services run, and the agent has its database.
+	for _, pid := range []string{agentPID, apiPID, clusterPID} {
 		os.MkdirAll(filepath.Dir(hostPath(root, pid)), 0o755)
 		os.WriteFile(hostPath(root, pid), []byte("900\n"), 0o644)
 	}
+	for f, content := range map[string]string{
+		"etc/passwd":  "root:*:0:0::/root:/bin/sh\nskep:*:409:409::/nonexistent:/usr/sbin/nologin\nskep-cluster:*:410:410::/nonexistent:/usr/sbin/nologin\n",
+		"etc/group":   "wheel:*:0:root\nskep:*:409:\nskep-cluster:*:410:\n",
+		"etc/rc.conf": "skep_agent_enable=\"YES\"\nskep_cluster_enable=\"YES\"\nskep_api_enable=\"YES\"\n",
+	} {
+		os.MkdirAll(filepath.Dir(filepath.Join(root, f)), 0o755)
+		os.WriteFile(filepath.Join(root, f), []byte(content), 0o644)
+	}
 	setTasks(root)
 	n := 0
-	u := &Upgrader{Root: root, Runner: h, Prober: fakeProber{facts()},
+	running := facts()
+	running.Running = map[string]bool{"skep_agent": true, "skep_cluster": true, "skep_api": true}
+	u := &Upgrader{Root: root, Runner: h, Prober: fakeProber{running},
 		Agent: seqAgent{builds: []string{"0.1.0+dd7a8b6", "0.1.1+abc1234"}, n: &n, health: "ok"},
 		Now:   func() time.Time { return time.Date(2026, 11, 22, 17, 0, 0, 0, time.UTC) }, Self: newBuild,
 		Sleep: func(time.Duration) {}, PIDWait: 3 * time.Second,
 		Inode: func(p string) (uint64, error) {
-			return map[string]uint64{hostPath(root, agentBin): 11, hostPath(root, apiBin): 22}[p], nil
+			return map[string]uint64{hostPath(root, agentBin): 11, hostPath(root, apiBin): 22, hostPath(root, clusterBin): 33}[p], nil
 		}}
 	return u, h
 }
@@ -161,12 +284,18 @@ func TestUpgradeInOrder(t *testing.T) {
 	}
 	dir := "/var/db/skep/backup/0.1.0+dd7a8b6-20261122T170000Z"
 	want := []string{
-		agentBin + " -version", apiBin + " -version",
+		agentBin + " -version", apiBin + " -version", clusterBin + " version",
+		clusterBin + " init -check", clusterBin + " status -json",
 		"service skep_api status", "service skep_api stop",
 		agentBin + " db backup -dir " + dir + " -keep 3", apiBin + " db backup -dir " + dir + " -keep 3",
+		clusterBin + " db backup -dir " + dir + " -keep 3",
 		"service skep_agent status", "service skep_agent stop",
 		"service skep_agent start", "fstat -p 1001", agentBin + " -version",
-		"service skep_api start", "fstat -p 1002", apiBin + " -version",
+		// D11 step 6: skep_cluster before skep_api, verified, then a leader.
+		"service skep_cluster status", "service skep_cluster stop", "service skep_cluster start",
+		"fstat -p 1002", clusterBin + " version", clusterBin + " status -json",
+		"service skep_api start", "fstat -p 1003", apiBin + " -version",
+		apiBin + " admin list --import-state -data-dir /var/db/skep (as 409:409)",
 	}
 	if strings.Join(h.calls, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("commands:\n%s\nwant:\n%s", strings.Join(h.calls, "\n"), strings.Join(want, "\n"))
@@ -331,7 +460,7 @@ func TestUpgradeProceedsWhenTasksFinishWithinTheWait(t *testing.T) {
 	if sleeps != 3 {
 		t.Errorf("slept %d times, want 3", sleeps)
 	}
-	if got := strings.Join(serviceCalls(h), ", "); got != "service skep_api status, service skep_api stop, service skep_agent status, service skep_agent stop, service skep_agent start, service skep_api start" {
+	if got := strings.Join(serviceCalls(h), ", "); got != "service skep_api status, service skep_api stop, service skep_agent status, service skep_agent stop, service skep_agent start, service skep_cluster status, service skep_cluster stop, service skep_cluster start, service skep_api start" {
 		t.Fatalf("services: %s", got)
 	}
 }
@@ -347,7 +476,7 @@ func TestUpgradeForceInterruptsPendingAndRunning(t *testing.T) {
 	if !strings.Contains(out.String(), "--force: 1 task(s) pending and 1 running are interrupted by the agent restart and must be resubmitted") {
 		t.Fatalf("output:\n%s", out.String())
 	}
-	if got := strings.Join(serviceCalls(h), ", "); got != "service skep_api status, service skep_api stop, service skep_agent status, service skep_agent stop, service skep_agent start, service skep_api start" {
+	if got := strings.Join(serviceCalls(h), ", "); got != "service skep_api status, service skep_api stop, service skep_agent status, service skep_agent stop, service skep_agent start, service skep_cluster status, service skep_cluster stop, service skep_cluster start, service skep_api start" {
 		t.Fatalf("services: %s", got)
 	}
 }
@@ -413,7 +542,7 @@ func TestUpgradeVerifiesTheRunningFile(t *testing.T) {
 	h.textInode["skep_agent"] = "99" // still the old, replaced file
 	err := u.Upgrade(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "runs inode 99, not the installed") ||
-		!strings.Contains(err.Error(), "skep_agent did not come back as the new build") {
+		!strings.Contains(err.Error(), "skep_agent was stopped and did not come back as the new build") {
 		t.Fatalf("err %v", err)
 	}
 	// Every failure after the API stop starts it again, once.
@@ -437,6 +566,163 @@ func TestUpgradeUnhealthyAfterRestart(t *testing.T) {
 	if err := u.Upgrade(context.Background()); err == nil || !strings.Contains(err.Error(), "health is degraded") {
 		t.Fatalf("err %v", err)
 	}
+}
+
+// A degraded health right after the first apply is usually the modules
+// that load only at the next boot: the error names them and both fixes.
+func TestUpgradeUnhealthyNamesModulesNotLoaded(t *testing.T) {
+	u, _ := newUpgrade(t)
+	n := 0
+	u.Agent = seqAgent{builds: []string{"0.1.0+dd7a8b6", "0.1.1+abc1234"}, n: &n, health: "degraded"}
+	appendFile(t, hostPath(u.Root, "/boot/loader.conf"), "vmm_load=\"YES\"\n")
+	appendFile(t, hostPath(u.Root, "/etc/rc.conf"), "kld_list=\"if_epair netgraph\"\n")
+	f := facts()
+	f.Modules = loaded("if_epair")
+	u.Prober = fakeProber{f}
+	err := u.Upgrade(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "health is degraded") ||
+		!strings.Contains(err.Error(), "Check: configured but not loaded: vmm netgraph (A reboot is the complete fix. kldload loads modules only: loader tunables added since boot need the reboot. To load the rest now: kldload -n vmm netgraph); skep-setup check") {
+		t.Fatalf("err %v", err)
+	}
+	var inc *UpgradeIncomplete
+	if !errors.As(err, &inc) {
+		t.Fatalf("not incomplete: %T %v", err, err)
+	}
+}
+
+// The cases in which the services were restarted but could not be
+// verified are UpgradeIncomplete (skep-setup exits 4), say what to check,
+// and say that running upgrade again is safe.
+func TestUpgradeIncomplete(t *testing.T) {
+	check := func(t *testing.T, err error, want ...string) {
+		t.Helper()
+		var inc *UpgradeIncomplete
+		if !errors.As(err, &inc) {
+			t.Fatalf("not incomplete: %T %v", err, err)
+		}
+		msg := err.Error()
+		want = append(want, "incomplete: ", "Check: ", "Running skep-setup upgrade again is safe")
+		for _, w := range want {
+			if !strings.Contains(msg, w) {
+				t.Fatalf("missing %q in: %s", w, msg)
+			}
+		}
+		var ref *UpgradeRefusal
+		if errors.As(err, &ref) {
+			t.Fatal("also a refusal")
+		}
+	}
+	t.Run("socket does not answer", func(t *testing.T) {
+		u, _ := newUpgrade(t)
+		n := 0
+		u.Agent = seqAgent{builds: []string{"0.1.0+dd7a8b6", ""}, n: &n, health: "ok"}
+		check(t, u.Upgrade(context.Background()), "did not answer on its socket within 3m20s", "jail_stop_completing")
+	})
+	t.Run("health not ok", func(t *testing.T) {
+		u, _ := newUpgrade(t)
+		n := 0
+		u.Agent = seqAgent{builds: []string{"0.1.0+dd7a8b6", "0.1.1+abc1234"}, n: &n, health: "degraded"}
+		check(t, u.Upgrade(context.Background()), "health is degraded", "skep-setup check")
+	})
+	t.Run("health unknown", func(t *testing.T) {
+		u, _ := newUpgrade(t)
+		n := 0
+		u.Agent = healthErrAgent{seqAgent{builds: []string{"0.1.0+dd7a8b6", "0.1.1+abc1234"}, n: &n}}
+		check(t, u.Upgrade(context.Background()), "health is unknown")
+	})
+	t.Run("API does not start after the agent restart", func(t *testing.T) {
+		u, h := newUpgrade(t)
+		h.fail["service skep_api start"] = errors.New("exit status 1")
+		check(t, u.Upgrade(context.Background()), "skep_agent and skep_cluster run 0.1.1+abc1234, but skep_api did not come up",
+			"service skep_api start; upgrade need not run again")
+	})
+}
+
+// The agent stopped and not coming back as the new build, because its
+// start or its check failed, is incomplete (skep-setup exits 4): upgrade
+// changed the host and could not verify the result. It still starts
+// skep_api again, and its advice does not promise that running upgrade
+// again fixes it. The agent failing to stop is incomplete too: the stop
+// may have taken effect.
+func TestUpgradeAgentNotBackIsIncomplete(t *testing.T) {
+	incomplete := func(t *testing.T, err error, want ...string) {
+		t.Helper()
+		var inc *UpgradeIncomplete
+		if !errors.As(err, &inc) {
+			t.Fatalf("not incomplete: %T %v", err, err)
+		}
+		msg := err.Error()
+		want = append(want, "incomplete: skep_agent was stopped and did not come back as the new build: ",
+			"skep_api was started again; backups in /", "Check: the agent's log (/var/log/daemon.log)",
+			"helps only once the cause is fixed")
+		for _, w := range want {
+			if !strings.Contains(msg, w) {
+				t.Fatalf("missing %q in: %s", w, msg)
+			}
+		}
+		if strings.Contains(msg, "Running skep-setup upgrade again is safe") {
+			t.Fatalf("promises a safe rerun: %s", msg)
+		}
+		var ref *UpgradeRefusal
+		if errors.As(err, &ref) {
+			t.Fatal("also a refusal")
+		}
+	}
+	t.Run("start fails", func(t *testing.T) {
+		u, h := newUpgrade(t)
+		h.fail["service skep_agent start"] = errors.New("exit status 1")
+		incomplete(t, u.Upgrade(context.Background()), "start skep_agent: exit status 1")
+		apiRestarted(t, h)
+	})
+	t.Run("check fails", func(t *testing.T) {
+		u, h := newUpgrade(t)
+		h.textInode["skep_agent"] = "99" // still the old, replaced file
+		incomplete(t, u.Upgrade(context.Background()), "runs inode 99, not the installed")
+		apiRestarted(t, h)
+	})
+	t.Run("API cannot be started again either", func(t *testing.T) {
+		u, h := newUpgrade(t)
+		h.fail["service skep_agent start"] = errors.New("exit status 1")
+		h.fail["service skep_api start"] = errors.New("exit status 1")
+		err := u.Upgrade(context.Background())
+		var inc *UpgradeIncomplete
+		if !errors.As(err, &inc) || !strings.Contains(err.Error(), "skep_api could not be started again") ||
+			!strings.Contains(err.Error(), "service skep_api start") {
+			t.Fatalf("err %T %v", err, err)
+		}
+	})
+	t.Run("stop fails: may have changed, incomplete", func(t *testing.T) {
+		u, h := newUpgrade(t)
+		h.fail["service skep_agent stop"] = errors.New("exit status 1")
+		err := u.Upgrade(context.Background())
+		var inc *UpgradeIncomplete
+		if !errors.As(err, &inc) || !strings.HasPrefix(err.Error(), "incomplete: ") ||
+			!strings.Contains(err.Error(), "stop skep_agent: ") || !strings.Contains(err.Error(), "may have taken effect") ||
+			!strings.Contains(err.Error(), "backups in ") {
+			t.Fatalf("err %T %v", err, err)
+		}
+		var ref *UpgradeRefusal
+		if errors.As(err, &ref) {
+			t.Fatal("also a refusal")
+		}
+		apiRestarted(t, h)
+	})
+	t.Run("stop fails and the API does not come back", func(t *testing.T) {
+		u, h := newUpgrade(t)
+		h.fail["service skep_agent stop"] = errors.New("exit status 1")
+		h.fail["service skep_api start"] = errors.New("exit status 1")
+		err := u.Upgrade(context.Background())
+		var inc *UpgradeIncomplete
+		if !errors.As(err, &inc) || !strings.Contains(err.Error(), "skep_api could not be started again") {
+			t.Fatalf("err %T %v", err, err)
+		}
+	})
+}
+
+type healthErrAgent struct{ seqAgent }
+
+func (healthErrAgent) Health(context.Context) (AgentHealth, error) {
+	return AgentHealth{}, errors.New("connection reset")
 }
 
 func TestUpgradeUnknownOldBuild(t *testing.T) {
@@ -476,8 +762,8 @@ func TestSocketAgent(t *testing.T) {
 	if b, err := a.Build(context.Background()); err != nil || b != "0.1.0+dd7a8b6" {
 		t.Fatalf("build %q %v", b, err)
 	}
-	if s, err := a.Health(context.Background()); err != nil || s != "ok" {
-		t.Fatalf("health %q %v", s, err)
+	if s, err := a.Health(context.Background()); err != nil || s.Status != "ok" || len(s.Problems) != 0 {
+		t.Fatalf("health %+v %v", s, err)
 	}
 	if _, err := (SocketAgent{Path: filepath.Join(dir, "none.sock")}).Build(context.Background()); err == nil {
 		t.Fatal("no socket, no error")
@@ -497,7 +783,7 @@ func TestUpgradeStoppedServicesAreNotStopped(t *testing.T) {
 	if err := u.Upgrade(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(serviceCalls(h), ", "); got != "service skep_api status, service skep_agent status, service skep_agent start, service skep_api start" {
+	if got := strings.Join(serviceCalls(h), ", "); got != "service skep_api status, service skep_agent status, service skep_agent start, service skep_cluster status, service skep_cluster stop, service skep_cluster start, service skep_api start" {
 		t.Fatalf("services: %s", got)
 	}
 	if !strings.Contains(out.String(), "skep_api is not running") || !strings.Contains(out.String(), "skep_agent is not running") {
@@ -520,7 +806,7 @@ func TestUpgradeCtrlCAfterTheAgentStopIsIgnored(t *testing.T) {
 			t.Fatalf("a command was cancelled: %v", h.calls)
 		}
 	}
-	if got := strings.Join(serviceCalls(h), ", "); !strings.HasSuffix(got, "service skep_agent stop, service skep_agent start, service skep_api start") {
+	if got := strings.Join(serviceCalls(h), ", "); !strings.HasSuffix(got, "service skep_agent stop, service skep_agent start, service skep_cluster status, service skep_cluster stop, service skep_cluster start, service skep_api start") {
 		t.Fatalf("services: %s", got)
 	}
 }
@@ -542,6 +828,56 @@ func TestUpgradeCtrlCBeforeTheAgentStopRestoresTheAPI(t *testing.T) {
 		}
 	}
 	apiRestarted(t, h)
+}
+
+// A failed skep_api stop is exit 4. The API that still runs is not started
+// again, and the agent is not touched.
+func TestUpgradeAPIStopFailedStillRunning(t *testing.T) {
+	u, h := newUpgrade(t)
+	h.fail["service skep_api stop"] = errors.New("exit status 1")
+	err := u.Upgrade(context.Background())
+	var inc *UpgradeIncomplete
+	if !errors.As(err, &inc) {
+		t.Fatalf("err %v", err)
+	}
+	for _, w := range []string{"the stop of skep_api failed and may have taken effect", "skep_api was running when checked, but a supervisor still holding the failed stop can stop it afterwards",
+		"skep_agent was not restarted", "helps only once the cause is fixed"} {
+		if !strings.Contains(err.Error(), w) {
+			t.Errorf("missing %q: %v", w, err)
+		}
+	}
+	if got := strings.Join(serviceCalls(h), ", "); got != "service skep_api status, service skep_api stop, service skep_api status, service skep_api status" {
+		t.Fatalf("services: %s", got)
+	}
+}
+
+// A failed stop that did take effect gets the one existing start.
+func TestUpgradeAPIStopFailedButStopped(t *testing.T) {
+	u, h := newUpgrade(t)
+	h.fail["service skep_api stop"] = errors.New("exit status 1")
+	h.on["service skep_api stop"] = func() { os.Remove(hostPath(h.root, apiPID)) }
+	err := u.Upgrade(context.Background())
+	var inc *UpgradeIncomplete
+	if !errors.As(err, &inc) || !strings.Contains(err.Error(), "skep_api was running when checked, but a supervisor still holding the failed stop can stop it afterwards") || !strings.Contains(err.Error(), "skep_api was started again") {
+		t.Fatalf("err %v", err)
+	}
+	if n := strings.Count(strings.Join(serviceCalls(h), ","), "service skep_api start"); n != 1 {
+		t.Fatalf("%d starts: %v", n, serviceCalls(h))
+	}
+}
+
+// A killed stop says "may have taken effect" once.
+func TestUpgradeKilledStopSaysItOnce(t *testing.T) {
+	killedErr := exec.Command("/bin/sh", "-c", "kill -9 $$").Run()
+	for _, svc := range []string{"skep_api", "skep_agent"} {
+		u, h := newUpgrade(t)
+		h.fail["service "+svc+" stop"] = killedErr
+		err := u.Upgrade(context.Background())
+		var inc *UpgradeIncomplete
+		if !errors.As(err, &inc) || strings.Count(err.Error(), "may have taken effect") != 1 {
+			t.Errorf("%s: %v", svc, err)
+		}
+	}
 }
 
 // A1: the advice after a failed agent start does not promise that running
@@ -616,6 +952,56 @@ func TestUpgradeWaitsForTheAgentSocket(t *testing.T) {
 			t.Fatalf("err %v", err)
 		}
 	})
+	t.Run("slow agent: one notice after 30 s, answer within the default wait", func(t *testing.T) {
+		u, _ := newUpgrade(t)
+		var out bytes.Buffer
+		u.Out = &out
+		// The old build, then no answer for 160 polls (160 s of 1 s
+		// sleeps, an agent completing an interrupted jail stop), then the
+		// new build.
+		builds := []string{"0.1.0+dd7a8b6"}
+		for i := 0; i < 160; i++ {
+			builds = append(builds, "")
+		}
+		builds = append(builds, "0.1.1+abc1234")
+		n := 0
+		u.Agent = seqAgent{builds: builds, n: &n, health: "ok"}
+		if err := u.Upgrade(context.Background()); err != nil {
+			t.Fatalf("err %v; output:\n%s", err, out.String())
+		}
+		if c := strings.Count(out.String(), "it may be completing interrupted jail stops"); c != 1 {
+			t.Fatalf("notice printed %d times; output:\n%s", c, out.String())
+		}
+		if !strings.Contains(out.String(), "waiting up to 3m20s") || !strings.Contains(out.String(), "agent socket: answers as 0.1.1+abc1234") {
+			t.Fatalf("output:\n%s", out.String())
+		}
+	})
+	t.Run("no answer within the default wait", func(t *testing.T) {
+		u, _ := newUpgrade(t)
+		var out bytes.Buffer
+		u.Out = &out
+		n := 0
+		u.Agent = seqAgent{builds: []string{"0.1.0+dd7a8b6", ""}, n: &n, health: "ok"}
+		err := u.Upgrade(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "did not answer on its socket within 3m20s") {
+			t.Fatalf("err %v", err)
+		}
+		if c := strings.Count(out.String(), "it may be completing interrupted jail stops"); c != 1 {
+			t.Fatalf("notice printed %d times; output:\n%s", c, out.String())
+		}
+	})
+	t.Run("short wait: no notice", func(t *testing.T) {
+		u, _ := newUpgrade(t)
+		var out bytes.Buffer
+		u.Out = &out
+		n := 0
+		u.Agent = seqAgent{builds: []string{"0.1.0+dd7a8b6", ""}, n: &n, health: "ok"}
+		u.SocketWait = 30 * time.Second
+		_ = u.Upgrade(context.Background())
+		if strings.Contains(out.String(), "it may be completing interrupted jail stops") {
+			t.Fatalf("notice with a 30 s wait; output:\n%s", out.String())
+		}
+	})
 }
 
 // A6: the database is the one the agent's configuration names.
@@ -649,7 +1035,7 @@ func TestUpgradeRefusesAnAnsweringAgentWithoutItsDatabase(t *testing.T) {
 	// An agent that does not answer and has no database never started.
 	u, h = newUpgrade(t)
 	os.RemoveAll(hostPath(h.root, "/var/db/skep/agent"))
-	u.Agent = startedAgent{h}
+	u.Agent = startedAgent{h: h}
 	if err := u.Upgrade(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -657,7 +1043,10 @@ func TestUpgradeRefusesAnAnsweringAgentWithoutItsDatabase(t *testing.T) {
 
 // startedAgent answers, as the new build, only once skep_agent has been
 // started.
-type startedAgent struct{ h *upgradeHost }
+type startedAgent struct {
+	noDrain
+	h *upgradeHost
+}
 
 func (a startedAgent) up() bool { return slices.Contains(a.h.calls, "service skep_agent start") }
 
@@ -668,11 +1057,11 @@ func (a startedAgent) Build(context.Context) (string, error) {
 	return "0.1.1+abc1234", nil
 }
 
-func (a startedAgent) Health(context.Context) (string, error) {
+func (a startedAgent) Health(context.Context) (AgentHealth, error) {
 	if !a.up() {
-		return "", errors.New("connection refused")
+		return AgentHealth{}, errors.New("connection refused")
 	}
-	return "ok", nil
+	return AgentHealth{Status: "ok"}, nil
 }
 
 // A6: a database without a tasks table is an error, not "no tasks".
@@ -700,7 +1089,7 @@ func TestUpgradeRefusesANonDefaultDataDir(t *testing.T) {
 		os.WriteFile(hostPath(h.root, "/etc/rc.conf"), []byte(line+"\n"), 0o644)
 		err := u.Upgrade(context.Background())
 		var r *UpgradeRefusal
-		if !errors.As(err, &r) || !strings.Contains(err.Error(), "docs/installation/upgrading.md") ||
+		if !errors.As(err, &r) || !strings.Contains(err.Error(), "https://github.com/greenbeanorg/skep/blob/main/docs/installation/upgrading.md") ||
 			!strings.Contains(err.Error(), "nothing was changed") || len(serviceCalls(h)) != 0 {
 			t.Fatalf("%s: err %v, services %v", line, err, serviceCalls(h))
 		}

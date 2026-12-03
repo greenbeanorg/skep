@@ -540,3 +540,37 @@ func TestConsoleLogIsCleanedWhenServed(t *testing.T) {
 		t.Fatalf("short log = %+v, %v", log, err)
 	}
 }
+
+// The system document reports the host's locked-memory total in effect:
+// the setting when there is one, otherwise a quarter of physical memory.
+func TestCapabilitiesReportLockedMemoryTotal(t *testing.T) {
+	ctx := context.Background()
+	caps, err := newFixture(t).svc.Capabilities(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caps.MaxLockedMemoryBytes != 4<<30 {
+		t.Fatalf("default total = %d, want a quarter of 16 GiB", caps.MaxLockedMemoryBytes)
+	}
+	caps, err = newFixture(t, func(o *Options) { o.MaxLockedMemory = 1 << 30 }).svc.Capabilities(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caps.MaxLockedMemoryBytes != 1<<30 {
+		t.Fatalf("configured total = %d", caps.MaxLockedMemoryBytes)
+	}
+}
+
+// F7 of the 8d-1 review: the API's name check (models.ValidGuestName) is
+// this package's rule.
+func TestNameRuleIsTheModels(t *testing.T) {
+	names := []string{"", "a b", "web1", "Web.1_x-y", strings.Repeat("a", 62), strings.Repeat("a", 63), strings.Repeat("a", 64), "é", "aé"}
+	for b := 0; b < 256; b++ {
+		names = append(names, string([]byte{byte(b)}), "a"+string([]byte{byte(b)}))
+	}
+	for _, name := range names {
+		if nameRE.MatchString(name) != models.ValidGuestName(name) {
+			t.Errorf("%q: containers %v, models %v", name, nameRE.MatchString(name), models.ValidGuestName(name))
+		}
+	}
+}

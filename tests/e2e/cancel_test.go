@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/apidb"
 	"github.com/greenbeanorg/skep/internal/audit"
 	"github.com/greenbeanorg/skep/internal/auth"
+	"github.com/greenbeanorg/skep/internal/cluster/clustertest"
 	"github.com/greenbeanorg/skep/internal/console"
 	"github.com/greenbeanorg/skep/internal/database"
 	"github.com/greenbeanorg/skep/internal/hostops"
@@ -45,6 +47,7 @@ func (discoverer) Discover(context.Context) (models.Hardware, error) {
 }
 
 type stack struct {
+	agent   *agentclient.Client
 	agentDB *sql.DB
 	apiDB   *sql.DB
 	engine  *tasks.Engine
@@ -55,6 +58,8 @@ type stack struct {
 	// confinement.
 	fake *hostfake.Fake
 	conf hostops.Confinement
+	// noQuorum makes the API's quorum false (F5 of the 8d-1 review).
+	noQuorum atomic.Bool
 }
 
 // agentServerTimeout is the agent server's per-request limit in these
@@ -176,10 +181,12 @@ func newStack(t *testing.T) *stack {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := apidb.NewUserStore(s.apiDB)
-	users := auth.NewUsers(store, hasher, access, quiet())
+	// The users live in a real one-node skep-cluster (step 8c-1).
+	ustack := clustertest.Start(t).Users(t, s.apiDB)
+	store := ustack.Store
+	users := auth.NewUsers(store, ustack.Writer, hasher, access, quiet())
 	authn, err := auth.NewAuthenticator(auth.AuthenticatorOptions{
-		Users: store, Sessions: apidb.NewSessionStore(s.apiDB), Hasher: hasher, Audit: access,
+		Users: store, Writer: ustack.Writer, Sessions: apidb.NewSessionStore(s.apiDB), Hasher: hasher, Audit: access,
 		Throttle: auth.DefaultThrottleConfig(),
 		Session:  auth.SessionConfig{IdleTimeout: auth.DefaultIdleTimeout, AbsoluteTimeout: auth.DefaultAbsoluteTimeout},
 		Logger:   quiet(),
@@ -192,8 +199,9 @@ func newStack(t *testing.T) *stack {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
+	s.agent = client
 	s.handler = api.NewHandler(api.Options{Backend: client, Auth: authn, Users: users, Audit: access, AuditLog: access, Logger: quiet(),
-		ConsoleSessionCheck: 200 * time.Millisecond})
+		ConsoleSessionCheck: 200 * time.Millisecond, Quorum: func() bool { return !s.noQuorum.Load() }})
 
 	for _, role := range []string{auth.RoleAdmin, auth.RoleOperator, auth.RoleViewer} {
 		u, err := users.Create(ctx, auth.Actor{Name: "local:0"}, auth.NewUser{Username: "e2e-" + role, Password: password, RoleID: role})

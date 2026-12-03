@@ -7,7 +7,9 @@
   records three build decisions Andy confirmed;
   [the fix-round amendment](#amendment-2026-11-22-fix-round-the-pre-deinstall-guard-and-the-review-fixes)
   records the pre-deinstall guard for 0.1 and the review fixes Andy
-  approved.
+  approved. [The release-asset amendment (2026-11-24)](#amendment-2026-11-24-no-release-asset-for-01),
+  accepted by Andy, defers Decision 8's signed downloads: 0.1 has no
+  release asset.
 - Date: 2026-11-22
 - Depends on: [ADR 0003](0003-read-only-discovery.md) (enabling a
   capability is an administrative act), [ADR 0004](0004-privilege-boundary.md)
@@ -658,6 +660,70 @@ differ, this amendment wins.
 Covered by tests in `internal/setup`, `cmd/skep-setup`,
 `internal/dbbackup` and `scripts/pkgstage`; all of it is pending FreeBSD
 validation on the lab VMs.
+
+## Amendment (2026-11-24): no release asset for 0.1
+
+Accepted by Andy on 2026-11-24. It changes when Decision 8 applies, not
+what it says; where they differ for 0.1, this amendment wins.
+
+- **0.1 has no release asset.** No `skep-<version>.pkg`, `SHA256SUMS` or
+  `SHA256SUMS.sig` is published on GitHub Releases for 0.1, and there is
+  no `pkg` repository.
+- **Users build the package themselves**, as the README describes:
+  `make stage` on a development machine, then `pkg create` on a FreeBSD
+  15 amd64 host, and `pkg install ./skep-0.1.0.pkg`
+  ([packaging.md](../installation/packaging.md)).
+- **Signed packages on GitHub Releases, and the signed repository, are
+  deferred until signing is built.** Decision 8 stays as written and is
+  the plan for the first release that publishes a package; its "signing
+  is a manual release step for 0.1" applies to that release instead.
+  The keys in [What Andy must provide](#what-andy-must-provide), item 4,
+  are needed then.
+- The work is a row in the [backlog](../backlog.md).
+
+## Amendment (2026-11-25, Accepted): skep_cluster (ADR 0013 step 8c-2)
+
+Written with step 8c-2 of ADR 0013 (its amendment 5 lists the decisions
+D1–D29). **Status: Accepted 2026-11-26 with PR #116.**
+
+- **Upgrade may add one rc.conf line, with a journal.** Decision 5's
+  upgrade changed no host file; from 8c-2 it adds
+  `skep_cluster_enable="YES"` when the line is unset, through the
+  Applier's own rules (re-read before the change, read back after), with
+  a journal of command `upgrade` that rollback and `remove -revert-host`
+  treat like an apply's. Set to anything else, upgrade refuses before
+  anything is stopped.
+- **New actions.** `cluster-init` (`skep-cluster init`, apply and upgrade;
+  never undone by rollback); the services `skep_cluster` (start, stop);
+  `pw-delete` and `remove-path` now also cover the `skep-cluster` account
+  and `cluster.json`.
+- **Upgrade's order** gains, after the agent, the init (where none), the
+  line (where unset), the restart of `skep_cluster` with its own checks,
+  and, after `skep_api`, the import of a host that is alone in its
+  cluster (ADR 0013 amendment 5, D11 and D13).
+- **remove and the cluster.** remove refuses while the node is not alone
+  in its cluster, as the running `skep_cluster` reports it, and names the
+  commands that make it so; it stops and disables `skep_cluster` with the
+  other two services, and `-purge-data` deletes the cluster's node key,
+  store and audit with the rest of `/var/db/skep`, `cluster.json`, and the
+  `skep-cluster` account.
+
+## Amendment (2026-12-01, Accepted): the upgrade drains the agent (ADR 0013 step 8f-1)
+
+Accepted 2026-12-01 (Andy, PR #123) with ADR 0013 amendment 11, which has the decisions; it changes
+Decision 5 and the order in the 2026-11-25 amendment.
+
+- `skep-setup upgrade` **drains the running agent** (no new task; reads and
+  running tasks go on) instead of stopping `skep_api`, waits for the
+  unfinished tasks, and makes the backups with `skep_api` running.
+  `skep_api` is stopped and started at the end. With an agent that has no
+  drain operation (0.1) it stops `skep_api` first, as before.
+- **Three backups** in one directory: `agent.db`, `api.db` and
+  `cluster-store.json` (`skep-cluster db backup`). In the first upgrade
+  onto this step the third is taken right after `skep_cluster` restarts.
+- A refusal before the agent's stop clears the drain and leaves the old
+  agent and the old API running together: no `503 agent_version_mismatch`
+  window. A killed `skep-setup` leaves a drain that expires within 60 s.
 
 ## What Andy must provide
 

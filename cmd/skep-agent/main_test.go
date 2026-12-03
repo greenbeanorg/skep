@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -249,6 +250,15 @@ func TestRunServesInternalAPI(t *testing.T) {
 	if _, err := client.Tasks(ctx, models.TaskListOptions{Limit: 100000}); !errors.As(err, &invalid) || invalid.Code != models.CodeInvalidRequest {
 		t.Errorf("invalid limit: %v", err)
 	}
+	// Maintenance mode (step 8f-2): set through the client, it is there
+	// after the restart below.
+	if m, err := client.Maintenance(ctx); err != nil || m.Enabled {
+		t.Errorf("maintenance at first: %+v %v", m, err)
+	}
+	set, err := client.SetMaintenance(ctx, true)
+	if err != nil || !set.Enabled || set.Since == nil || set.ChangedBy != "test" {
+		t.Errorf("set maintenance: %+v %v", set, err)
+	}
 	stop()
 	if _, err := os.Stat(socket); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the socket was not removed at shutdown: %v", err)
@@ -270,5 +280,48 @@ func TestRunServesInternalAPI(t *testing.T) {
 		if task.ID == first[typ].ID || task.Status != models.TaskSucceeded {
 			t.Errorf("second %s task = %+v", typ, task)
 		}
+	}
+	// Both were accepted in maintenance (V2: the saved mode is read before
+	// the engine starts); the health check says since when and by whom.
+	if m, err := client.Maintenance(ctx); err != nil || !m.Enabled || m.Since == nil || !m.Since.Equal(*set.Since) || m.ChangedBy != "test" {
+		t.Errorf("maintenance after the restart: %+v %v", m, err)
+	}
+	want := "in maintenance mode since " + set.Since.UTC().Format(time.RFC3339) +
+		" (by test): only stops, cancellation, reads and the agent's own housekeeping run"
+	if c := client.Health(ctx).Checks[models.CheckMaintenance]; c.Error != want || c.Critical {
+		t.Errorf("health check: %+v", c)
+	}
+	if _, err := client.SetMaintenance(ctx, false); err != nil {
+		t.Error(err)
+	}
+	if c := client.Health(ctx).Checks[models.CheckMaintenance]; c.Status != models.HealthOK {
+		t.Errorf("health check after the clear: %+v", c)
+	}
+}
+
+type observerFunc func(context.Context) error
+
+func (f observerFunc) ObserveAll(ctx context.Context) error { return f(ctx) }
+
+// TestObserveContainersShutdown: a shutdown during the observation is a
+// normal stop, with no warning; any other failure is logged and the start
+// goes on (ADR 0010 amendment aa, rule 10).
+func TestObserveContainersShutdown(t *testing.T) {
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if !observeContainers(ctx, observerFunc(func(context.Context) error { cancel(); return context.Canceled }), log) {
+		t.Fatal("a cancelled observation did not report a shutdown")
+	}
+	if logs.Len() != 0 {
+		t.Fatalf("a shutdown logged: %s", logs.String())
+	}
+	if observeContainers(context.Background(), observerFunc(func(context.Context) error { return errors.New("boom") }), log) {
+		t.Fatal("an ordinary failure reported a shutdown")
+	}
+	if !strings.Contains(logs.String(), "could not observe the jails") {
+		t.Fatalf("log: %s", logs.String())
 	}
 }

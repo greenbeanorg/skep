@@ -352,6 +352,10 @@ type SessionInfo struct {
 	ExpiresAt time.Time `json:"expires_at"`
 	// IdleTimeoutSeconds is how long the session survives without use.
 	IdleTimeoutSeconds int64 `json:"idle_timeout_seconds"`
+	// Degraded is true for a session created while skep-cluster had no
+	// quorum (ADR 0013 amendment 4): it ends at most one hour after the
+	// login.
+	Degraded bool `json:"degraded"`
 }
 
 // SessionResponse is the body of a successful login and of
@@ -485,12 +489,37 @@ const (
 	CodeNotCancellable      = "not_cancellable"
 	CodeQueueFull           = "queue_full"
 	CodeShuttingDown        = "shutting_down"
+	// CodeNodeDraining: the agent is draining (step 8d-1, D9); no new
+	// task is accepted until the drain is cleared or expires.
+	CodeNodeDraining = "node_draining"
+	// CodeDrainActive: a drain with another reason is active.
+	CodeDrainActive = "drain_active"
 	// CodeAgentUnavailable means skep-api could not reach the host agent.
 	CodeAgentUnavailable = "agent_unavailable"
 	// CodeAgentVersionMismatch means the agent is another build than
 	// skep-api: only one of them was restarted after an upgrade.
 	CodeAgentVersionMismatch = "agent_version_mismatch"
+
+	// Forwarding between nodes (step 8e-1, D37; ADR 0013 B8). Each
+	// carries details node_id, node_name and outcome (not_written or
+	// unknown).
+	//
+	// CodeNodeUnreachable: the node that owns the resource, or that the
+	// request names, cannot be reached or does not accept this node now.
+	CodeNodeUnreachable = "node_unreachable"
+	// CodeNodeBehind: the node that owns the resource has not yet caught
+	// up with the user's latest change; try again shortly.
+	CodeNodeBehind = "node_behind"
+	// CodeNodeClockSkew: the two nodes' clocks are more than 15 s apart.
+	CodeNodeClockSkew = "node_clock_skew"
+	// CodeNodeVersionMismatch: the other node's build does not serve
+	// this request's forwarding version or route (during an upgrade).
+	CodeNodeVersionMismatch = "node_version_mismatch"
 )
+
+// NodeHeader is the response header that names the node that served a
+// forwarded request (step 8e-1, D34).
+const NodeHeader = "Skep-Node"
 
 // Invalid returns an invalid_request Error with the given message.
 func Invalid(message string) *Error {
@@ -535,6 +564,12 @@ type TaskError struct {
 	// Code is stable and machine-readable, for example "timeout".
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Details is the structured context the agent recorded with the
+	// failure (for disk_device_missing: dataset, reason, command), limited
+	// to the keys reviewed for each code (internal/tasks, ErrorDetailKeys):
+	// a key that could hold a secret, a key path, a password, or free text
+	// from a command is never included. Absent when there is none.
+	Details map[string]any `json:"details,omitempty"`
 }
 
 // Task is one asynchronous operation performed by the agent.

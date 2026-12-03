@@ -84,7 +84,7 @@ GET    /api/v1/metrics
 - No plaintext secrets.
 
 ### Clustering and HA
-- Cluster technology is **not decided**. Native Go Raft and Corosync are both under evaluation. Don't build a production cluster until that evaluation is done; keep `internal/cluster/` behind an interface.
+- Cluster technology is decided in [ADR 0013](docs/decisions/0013-clustering.md): Raft compiled into Skep, in an unprivileged `skep-cluster` service. Keep `internal/cluster/` behind an interface.
 - The initial HA target is three nodes.
 - Never treat an unreachable node as dead. Fencing, quorum, ownership, and split-brain prevention are mandatory. Never auto-restart a VM elsewhere without fencing and ownership validation.
 
@@ -148,7 +148,7 @@ Adjust the layout when implementation shows a better boundary, and record substa
 - Don't substitute Linux functionality for FreeBSD functionality without saying so.
 - Whenever `make test` or `go test` runs, tee the full output to `~/skep-test-logs/<UTC timestamp>-<target>.log` (outside the repo; for example `~/skep-test-logs/20261121T104900Z-make-test.log`), so an intermittent failure keeps its package and test name. Report the log path with the result.
 - Every background or stress process (CPU burners, repeated test binaries, load loops, anything started with `&` or `run_in_background`) must be time-bounded: wrap it in `timeout`, for example `timeout 600 ./stress.sh ...`. Kill it at the end of the step that started it; don't leave it for a later step or session. In `sh` scripts, record each background PID with `$!` at the moment you start it. Never use `$(jobs -p)`: dash runs it in a subshell, which returns nothing, so a later `kill` silently does nothing.
-- Before writing any stop report, run `pgrep -u aba -af 'scratchpad|\.test'` and list anything still running in the report. Expected: nothing.
+- Before writing any stop report, run `pgrep -u aba -af 'scratchpad|\.test|skep-local-ci|until '` and list anything still running in the report. Expected: nothing.
 
 **Docs:** update the README, architecture docs, API docs, install and dev instructions, security docs, and ADRs whenever behavior or architecture changes.
 
@@ -189,7 +189,7 @@ Adjust the layout when implementation shows a better boundary, and record substa
 5. **First frontend:** original dashboard with Dashboard, Cluster, Nodes, VMs, Containers, Storage, Networking, HA, Backups, Monitoring, Users and Permissions, and Settings sections.
 6. **First working VM:** schema, bhyve adapter, disks, lifecycle, status, console. Only enable features verified on the target release.
 7. **Storage and containers:** ZFS management, jails, snapshots, clones, resource monitoring.
-8. **Clustering:** finish the Raft vs Corosync evaluation first.
+8. **Clustering:** as designed in ADR 0013 (Raft compiled into Skep, in the unprivileged `skep-cluster` service), built in steps 8a–8g (ADR 0013 B12), one step per run.
 9. **HA and backup:** safe fencing, recovery, DR.
 10. **Installer:** ZFS-root and UFS-root profiles.
 11. **Production readiness:** security review, upgrades, hardware qualification, performance, release engineering.

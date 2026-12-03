@@ -41,15 +41,17 @@ type entry struct {
 }
 
 // layout is the package's content (ADR 0012 Decision 1). It never
-// contains agent.json or api.json, so an upgrade cannot overwrite the
-// administrator's configuration.
+// contains agent.json, api.json or cluster.json, so an upgrade cannot
+// overwrite the host's configuration.
 var layout = []entry{
 	{src: "skep-agent", bin: true, dst: "sbin/skep-agent", owner: "root", group: "wheel", mode: 0o555},
 	{src: "skep-api", bin: true, dst: "sbin/skep-api", owner: "root", group: "wheel", mode: 0o555},
+	{src: "skep-cluster", bin: true, dst: "sbin/skep-cluster", owner: "root", group: "wheel", mode: 0o555},
 	{src: "skep-setup", bin: true, dst: "sbin/skep-setup", owner: "root", group: "wheel", mode: 0o555},
 	{src: "skepctl", bin: true, dst: "bin/skepctl", owner: "root", group: "wheel", mode: 0o555},
 	{src: "packaging/rc.d/skep_agent", dst: "etc/rc.d/skep_agent", owner: "root", group: "wheel", mode: 0o555},
 	{src: "packaging/rc.d/skep_api", dst: "etc/rc.d/skep_api", owner: "root", group: "wheel", mode: 0o555},
+	{src: "packaging/rc.d/skep_cluster", dst: "etc/rc.d/skep_cluster", owner: "root", group: "wheel", mode: 0o555},
 	{src: "packaging/etc/agent.json.sample", dst: "etc/skep/agent.json.sample", owner: "root", group: "wheel", mode: 0o644},
 	{src: "packaging/etc/api.json.sample", dst: "etc/skep/api.json.sample", owner: "root", group: "wheel", mode: 0o644},
 	{src: "LICENSE", dst: "share/licenses/skep/LICENSE", owner: "root", group: "wheel", mode: 0o444},
@@ -223,7 +225,27 @@ type manifest struct {
 	LicenseLogic string            `json:"licenselogic"`
 	Licenses     []string          `json:"licenses"`
 	Categories   []string          `json:"categories"`
+	Deps         map[string]dep    `json:"deps"`
 	Scripts      map[string]string `json:"scripts"`
+}
+
+// dep is one entry of the manifest's deps. For a local package file, pkg
+// 2.9.2 installs a missing one from the configured repositories with
+// "pkg install ./file.pkg", while "pkg add ./file.pkg" refuses ("Missing
+// dependency") and changes nothing (langrishe, 2026-11-23;
+// docs/installation/packaging.md).
+type dep struct {
+	Origin  string `json:"origin"`
+	Version string `json:"version"`
+}
+
+// Dependencies of the package. edk2-bhyve is the bhyve UEFI firmware the
+// agent opens to start a VM (ADR 0009); without it no VM can be created.
+// The version is the one in the FreeBSD 15 package repository when the
+// dependency was added; pkg matches a dependency by name and origin, so a
+// newer firmware satisfies it.
+var deps = map[string]dep{
+	"edk2-bhyve": {Origin: "sysutils/edk2", Version: "g202508_3"},
 }
 
 // Manifest returns +MANIFEST for the version, with the scripts embedded.
@@ -246,6 +268,7 @@ func Manifest(repo, version string) ([]byte, error) {
 		LicenseLogic: "single",
 		Licenses:     []string{pkgLicense},
 		Categories:   []string{"sysutils"},
+		Deps:         deps,
 		Scripts:      map[string]string{},
 	}
 	for name, path := range scripts {

@@ -86,6 +86,25 @@ type Options struct {
 	// believed. Empty, the default, means the header is ignored and the
 	// source address is always the TCP peer.
 	TrustedProxies []netip.Prefix
+	// Cluster is skep-cluster's socket for GET /cluster and the member
+	// operations (step 8c-2). Nil: every one of them answers 503
+	// no_quorum.
+	Cluster ClusterBackend
+	// Quorum reports whether this node has quorum: the user copy's, the
+	// login's (D33). Nil means there is no cluster to ask and every route
+	// is served (tests of handlers that need none).
+	Quorum func() bool
+	// Guests is the guest inventory for the create and clone paths, the
+	// reconciliation watch, and GET /cluster/guests (step 8d-1). Nil
+	// leaves the inventory out: creates go to the agent alone, and
+	// GET /cluster/guests answers 503 no_quorum.
+	Guests GuestInventory
+	// Forward is forwarding between nodes (step 8e-1): the peers, the
+	// guest-owner lookup and the client. Nil serves every route here.
+	Forward Forwarding
+	// Streams is what the node listener's console needs (step 8e-2b); nil
+	// serves no console to another node.
+	Streams StreamHost
 	// UI serves every path outside /api: the web interface
 	// (internal/webui). It sets its own security headers. Nil, the
 	// default, answers those paths with the JSON 404. An unknown path
@@ -110,6 +129,16 @@ type handler struct {
 	log          *slog.Logger
 	tls          func() models.TLSInfo
 	proxies      []netip.Prefix
+	cluster      ClusterBackend
+	quorum       func() bool
+	guests       GuestInventory
+	// fwd forwards requests to other nodes; nil on the node listener's
+	// handler, which never forwards (D19).
+	fwd Forwarding
+	// streams is the receiver's side of forwarded consoles.
+	streams StreamHost
+	// self is this node's ID as its agent reports it (8e-1 fix F1).
+	self *selfNode
 }
 
 // AuditReader reads pages of the access audit log.
@@ -139,7 +168,59 @@ type route struct {
 	// 14).
 	also    []string
 	handler http.HandlerFunc
+	// quorum declares whether the route is served while this node has no
+	// quorum or the session is degraded (step 8d-1, D32). A route that
+	// declares nothing is refused for everyone.
+	quorum quorumRule
+	// scope says where the route is served (step 8e-1, D29): here only,
+	// on a guest's owner, or on the node the request names by the node
+	// parameter or by its path. A route that declares none is refused for
+	// everyone.
+	scope routeScope
+	// fwd says whether this build forwards the route: every guest and
+	// node route (steps 8e-2a, D1, and 8e-2b, D1). Only
+	// forwardable routes are registered on the node listener (D19).
+	fwd bool
 }
+
+// routeScope is a route's D29 scope.
+type routeScope int
+
+const (
+	// scopeUndeclared is the zero value: the route is refused.
+	scopeUndeclared routeScope = iota
+	// scopeLocal routes are served here and never forwarded: health,
+	// login, logout, session, password, users, roles, audit, cluster.
+	scopeLocal
+	// scopeGuest routes name a guest by the path's ID: routed by the
+	// guest's owner.
+	scopeGuest
+	// scopeNode routes are about this node: served here unless the
+	// request names another node (the node parameter).
+	scopeNode
+	// scopeNodePath routes are about the node whose ID is in the path
+	// (step 8e-2a, D4); they take no node parameter.
+	scopeNodePath
+)
+
+// quorumRule is a route's declaration for a node without quorum.
+type quorumRule int
+
+const (
+	// quorumUndeclared is the zero value: the route is refused.
+	quorumUndeclared quorumRule = iota
+	// servedWithoutQuorum routes are served without quorum and to a
+	// degraded session: every GET but the serial console, the login and
+	// logout, power actions and task cancellation.
+	servedWithoutQuorum
+	// needsQuorum routes answer 503 no_quorum without quorum and to a
+	// degraded session, before their handler runs.
+	needsQuorum
+)
+
+// QuorumHeader is set on every answer to an authenticated request while
+// the node has no quorum.
+const QuorumHeader = "Skep-Quorum"
 
 // permissions is everything a route requires.
 func (rt route) permissions() []string { return append([]string{rt.requires}, rt.also...) }
@@ -147,38 +228,95 @@ func (rt route) permissions() []string { return append([]string{rt.requires}, rt
 // routes is the whole public API.
 func (h *handler) routes() []route {
 	return append([]route{
-		{http.MethodGet, "/health", requirePublic, nil, h.health},
-		{http.MethodPost, "/auth/login", requirePublic, nil, h.login},
-		{http.MethodPost, "/auth/logout", requireSession, nil, h.logout},
-		{http.MethodGet, "/auth/session", requireSession, nil, h.session},
-		{http.MethodPut, "/auth/password", requireSession, nil, h.changePassword},
+		{http.MethodGet, "/health", requirePublic, nil, h.health, servedWithoutQuorum, scopeLocal, false},
+		{http.MethodPost, "/auth/login", requirePublic, nil, h.login, servedWithoutQuorum, scopeLocal, false},
+		{http.MethodPost, "/auth/logout", requireSession, nil, h.logout, servedWithoutQuorum, scopeLocal, false},
+		{http.MethodGet, "/auth/session", requireSession, nil, h.session, servedWithoutQuorum, scopeLocal, false},
+		{http.MethodPut, "/auth/password", requireSession, nil, h.changePassword, needsQuorum, scopeLocal, false},
 
-		{http.MethodGet, "/system", auth.PermSystemRead, nil, h.system},
-		{http.MethodGet, "/nodes/{id}/hardware", auth.PermNodeRead, nil, h.nodeHardware},
-		{http.MethodGet, "/tasks", auth.PermTaskRead, nil, h.tasks},
-		{http.MethodGet, "/tasks/{id}", auth.PermTaskRead, nil, h.task},
-		{http.MethodPost, "/tasks/{id}/cancel", auth.PermTaskCancel, nil, h.cancelTask},
+		{http.MethodGet, "/system", auth.PermSystemRead, nil, h.system, servedWithoutQuorum, scopeNode, true},
+		{http.MethodGet, "/nodes/{id}/hardware", auth.PermNodeRead, nil, h.nodeHardware, servedWithoutQuorum, scopeNodePath, true},
+		{http.MethodGet, "/tasks", auth.PermTaskRead, nil, h.tasks, servedWithoutQuorum, scopeNode, true},
+		{http.MethodGet, "/tasks/{id}", auth.PermTaskRead, nil, h.task, servedWithoutQuorum, scopeNode, true},
+		{http.MethodPost, "/tasks/{id}/cancel", auth.PermTaskCancel, nil, h.cancelTask, servedWithoutQuorum, scopeNode, true},
 
-		{http.MethodGet, "/users", auth.PermUserRead, nil, h.listUsers},
-		{http.MethodPost, "/users", auth.PermUserManage, nil, h.createUser},
-		{http.MethodGet, "/users/{id}", auth.PermUserRead, nil, h.getUser},
-		{http.MethodPut, "/users/{id}", auth.PermUserManage, nil, h.updateUser},
-		{http.MethodDelete, "/users/{id}", auth.PermUserManage, nil, h.deleteUser},
-		{http.MethodGet, "/roles", auth.PermRoleRead, nil, h.listRoles},
-		{http.MethodGet, "/audit", auth.PermAuditRead, nil, h.listAudit},
-	}, append(append(h.vmRoutes(), h.templateRoutes()...), h.containerRoutes()...)...)
+		{http.MethodGet, "/users", auth.PermUserRead, nil, h.listUsers, servedWithoutQuorum, scopeLocal, false},
+		{http.MethodPost, "/users", auth.PermUserManage, nil, h.createUser, needsQuorum, scopeLocal, false},
+		{http.MethodGet, "/users/{id}", auth.PermUserRead, nil, h.getUser, servedWithoutQuorum, scopeLocal, false},
+		{http.MethodPut, "/users/{id}", auth.PermUserManage, nil, h.updateUser, needsQuorum, scopeLocal, false},
+		{http.MethodDelete, "/users/{id}", auth.PermUserManage, nil, h.deleteUser, needsQuorum, scopeLocal, false},
+		{http.MethodGet, "/roles", auth.PermRoleRead, nil, h.listRoles, servedWithoutQuorum, scopeLocal, false},
+		{http.MethodGet, "/audit", auth.PermAuditRead, nil, h.listAudit, servedWithoutQuorum, scopeLocal, false},
+	}, append(append(append(h.vmRoutes(), h.templateRoutes()...), h.containerRoutes()...), h.clusterRoutes()...)...)
 }
 
 // NewHandler returns the API as an http.Handler, wrapped in the request ID,
 // access log, panic recovery, and security header middleware.
 func NewHandler(opts Options) http.Handler {
+	h := newHandler(opts)
+	h.fwd = opts.Forward
+	log := h.log
+	if log == nil {
+		log = slog.Default()
+	}
+
+	// Routes are grouped by path, and the method is checked by the
+	// group, instead of using method patterns in the mux: that keeps 405
+	// responses in the standard error envelope.
+	byPath := map[string][]route{}
+	var paths []string
+	for _, rt := range h.routes() {
+		if _, seen := byPath[rt.path]; !seen {
+			paths = append(paths, rt.path)
+		}
+		byPath[rt.path] = append(byPath[rt.path], rt)
+	}
+	mux := http.NewServeMux()
+	for _, path := range paths {
+		mux.Handle(Prefix+path, h.dispatch(byPath[path]))
+	}
+	// Anything else under /api, any version, is an unknown endpoint. The
+	// interface, when there is one, gets the rest. "/api" itself is
+	// registered too, or the mux would redirect it to "/api/".
+	mux.HandleFunc("/api", httpkit.NotFound)
+	mux.HandleFunc("/api/", httpkit.NotFound)
+	// The usual health-check paths are not the interface: its 200 would
+	// read as a passing check whatever the state of the service.
+	// With a trailing slash too ("{$}": that path only, not the subtree).
+	mux.HandleFunc("/health", healthMoved)
+	mux.HandleFunc("/healthz", healthMoved)
+	mux.HandleFunc("/health/{$}", healthMoved)
+	mux.HandleFunc("/healthz/{$}", healthMoved)
+	if opts.UI != nil {
+		mux.Handle("/", opts.UI)
+	} else {
+		mux.HandleFunc("/", httpkit.NotFound)
+	}
+
+	var root http.Handler = mux
+	root = httpkit.WithRecovery(log, root)
+	root = httpkit.WithAccessLog(log, root)
+	root = h.withHSTS(root)
+	root = httpkit.WithSecurityHeaders(root)
+	root = httpkit.WithRequestID(root)
+	return root
+}
+
+// newHandler builds the handler both listeners share: the backends, the
+// identity, the audit. Neither listener's mux is built here.
+func newHandler(opts Options) *handler {
 	log := opts.Logger
 	if log == nil {
 		log = slog.Default()
 	}
 	h := &handler{
 		backend: opts.Backend, auth: opts.Auth, users: opts.Users, audit: opts.Audit, history: opts.AuditLog,
-		checks: opts.Checks, log: log, tls: opts.TLS, proxies: opts.TrustedProxies,
+		checks: opts.Checks, log: log, tls: opts.TLS, proxies: opts.TrustedProxies, self: &selfNode{},
+	}
+	h.quorum, h.guests, h.streams = opts.Quorum, opts.Guests, opts.Streams
+	h.cluster = opts.Cluster
+	if h.cluster == nil {
+		h.cluster = noCluster{}
 	}
 	h.consoleCheck = opts.ConsoleSessionCheck
 	if h.consoleCheck <= 0 {
@@ -208,40 +346,14 @@ func NewHandler(opts Options) http.Handler {
 	default:
 		h.containers = noContainers{}
 	}
+	return h
+}
 
-	// Routes are grouped by path, and the method is checked by the
-	// group, instead of using method patterns in the mux: that keeps 405
-	// responses in the standard error envelope.
-	byPath := map[string][]route{}
-	var paths []string
-	for _, rt := range h.routes() {
-		if _, seen := byPath[rt.path]; !seen {
-			paths = append(paths, rt.path)
-		}
-		byPath[rt.path] = append(byPath[rt.path], rt)
-	}
-	mux := http.NewServeMux()
-	for _, path := range paths {
-		mux.Handle(Prefix+path, h.dispatch(byPath[path]))
-	}
-	// Anything else under /api, any version, is an unknown endpoint. The
-	// interface, when there is one, gets the rest. "/api" itself is
-	// registered too, or the mux would redirect it to "/api/".
-	mux.HandleFunc("/api", httpkit.NotFound)
-	mux.HandleFunc("/api/", httpkit.NotFound)
-	if opts.UI != nil {
-		mux.Handle("/", opts.UI)
-	} else {
-		mux.HandleFunc("/", httpkit.NotFound)
-	}
-
-	var root http.Handler = mux
-	root = httpkit.WithRecovery(log, root)
-	root = httpkit.WithAccessLog(log, root)
-	root = h.withHSTS(root)
-	root = httpkit.WithSecurityHeaders(root)
-	root = httpkit.WithRequestID(root)
-	return root
+// healthMoved answers the usual health-check paths with a 404 that names
+// the real endpoint.
+func healthMoved(w http.ResponseWriter, r *http.Request) {
+	httpkit.WriteError(w, r, http.StatusNotFound, httpkit.CodeNotFound,
+		"no such endpoint: "+r.URL.Path+"; the health endpoint is "+Prefix+"/health")
 }
 
 // dispatch serves the routes of one path: it picks the route by method,
@@ -320,6 +432,11 @@ func (h *handler) serve(rt route, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r = r.WithContext(ctx)
+	// While there is no quorum every answer to an authenticated request
+	// says so (D32), refusals included.
+	if _, ok := identityFrom(ctx); ok && h.quorum != nil && !h.quorum() {
+		w.Header().Set(QuorumHeader, "none")
+	}
 
 	switch rt.requires {
 	case requirePublic:
@@ -346,7 +463,69 @@ func (h *handler) serve(rt route, w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if !h.quorumGate(w, r, rt) {
+		return
+	}
+	// Forwarding (step 8e-1, D29–D31), after authentication, the origin
+	// check, the permissions and the quorum gate, all of which ran here
+	// as for a local request.
+	if h.routeElsewhere(rt, w, r) {
+		return
+	}
 	rt.handler(w, r)
+}
+
+// ActionNoQuorum is the access audit action of a request refused by the
+// quorum gate.
+const ActionNoQuorum = "request.no_quorum"
+
+// quorumGate is the limit on a node without quorum (step 8d-1, D32; ADR
+// 0013 B9): while the node has no quorum, or for a degraded session (also
+// after quorum is back), only the routes declared served are; every other
+// answers 503 no_quorum before its handler runs, audited under its user.
+// While there is no quorum every answer to an authenticated request
+// carries Skep-Quorum: none. It reports whether the request may go on.
+func (h *handler) quorumGate(w http.ResponseWriter, r *http.Request, rt route) bool {
+	id, authenticated := identityFrom(r.Context())
+	reason := h.quorumRefusal(rt.quorum, id, authenticated)
+	if reason == "" {
+		return true
+	}
+	msg := "this node has no quorum: only reading, logging in and out, power actions and task cancellation are served; nothing was written"
+	switch reason {
+	case "degraded_session":
+		msg = "this session was opened without quorum (degraded): it may only read, log out, run power actions and cancel tasks; log in again; nothing was written"
+	case "undeclared":
+		msg = "this route does not say whether it is served without quorum; it is refused"
+	}
+	if authenticated {
+		h.writeAudit(r, audit.AccessEntry{ActorID: id.User.ID, ActorName: id.User.Username, Action: ActionNoQuorum, Outcome: audit.Failure,
+			Details: map[string]any{"method": rt.method, "route": Prefix + rt.path, "reason": reason, "outcome": auth.OutcomeNotWritten}})
+	}
+	e := auth.NoQuorum(auth.OutcomeNotWritten, msg)
+	e.Details["reason"] = reason
+	httpkit.WriteErrorDetails(w, r, http.StatusServiceUnavailable, e.Code, e.Message, e.Details)
+	return false
+}
+
+// quorumRefusal is the gate's rule: why a route with rule q is refused
+// now for the identity (authenticated or not), or "" when it is served.
+// The serial console's periodic check uses it too (F5 of the 8d-1
+// review).
+func (h *handler) quorumRefusal(q quorumRule, id auth.Identity, authenticated bool) string {
+	switch {
+	case q == quorumUndeclared:
+		// Deny by default, whatever the quorum: a test fails on such a
+		// route.
+		return "undeclared"
+	case q == servedWithoutQuorum:
+		return ""
+	case h.quorum != nil && !h.quorum():
+		return "no_quorum"
+	case authenticated && id.Session.Degraded:
+		return "degraded_session"
+	}
+	return ""
 }
 
 // requireAlso checks a permission that depends on the body of a request,

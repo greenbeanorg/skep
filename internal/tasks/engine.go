@@ -37,7 +37,11 @@ type Options struct {
 	Workers int
 	// QueueSize is the number of pending tasks that may wait for a worker.
 	QueueSize int
-	Logger    *slog.Logger
+	// Maintenance is the saved maintenance mode, read from
+	// MaintenanceStore before New (maintenance.go).
+	Maintenance      Maintenance
+	MaintenanceStore MaintenanceStore
+	Logger           *slog.Logger
 	// Now defaults to time.Now. Tests replace it.
 	Now func() time.Time
 }
@@ -76,6 +80,23 @@ type Engine struct {
 	state   engineState
 	defs    map[string]Definition
 	running map[string]*runState
+	// unfinished holds the tasks this engine accepted and has not yet
+	// brought to a terminal state (F6 of the 8d-1 review): added in
+	// Submit with the insert, removed where the terminal state is
+	// recorded. A set, so that removing twice is harmless.
+	unfinished map[string]struct{}
+	// drain is the active drain, if any (drain.go).
+	drain *Drain
+	// maintenance is the maintenance mode, as maintenanceStore has it.
+	maintenance      Maintenance
+	maintenanceStore MaintenanceStore
+	// setMaintenanceMu serialises SetMaintenance, so that mu need not be
+	// held during the store's write. Lock order: setMaintenanceMu, then
+	// mu; never the other way round.
+	setMaintenanceMu sync.Mutex
+	// dequeued, when set (tests only, before Start), runs in a worker
+	// between taking a task off the queue and running it.
+	dequeued func(id string)
 }
 
 // New returns an Engine. Register task types, then call Start.
@@ -111,6 +132,10 @@ func New(opts Options) (*Engine, error) {
 		baseCancel: cancel,
 		defs:       map[string]Definition{},
 		running:    map[string]*runState{},
+		unfinished: map[string]struct{}{},
+
+		maintenance:      opts.Maintenance,
+		maintenanceStore: opts.MaintenanceStore,
 	}, nil
 }
 
@@ -156,6 +181,8 @@ func (e *Engine) Start(ctx context.Context) error {
 		e.log.Warn("task interrupted by agent restart",
 			"task_id", t.ID, "type", t.Type, "resource_type", t.ResourceType, "resource_id", t.ResourceID)
 	}
+	// Every task in the store is terminal now: none is unfinished.
+	e.unfinished = map[string]struct{}{}
 
 	for range e.workers {
 		e.wg.Add(1)
@@ -238,6 +265,8 @@ func (e *Engine) Submit(ctx context.Context, req Request) (task Task, created bo
 		Payload:        payload,
 		Cancellable:    def.Cancellable,
 		CreatedAt:      e.now().UTC(),
+		// The origin and envelope of a forwarded request (D40).
+		RequestedDetails: forwardDetails(nil, req.OriginNode, req.Envelope),
 	}
 
 	// mu is held across the insert so that the queue capacity check, the
@@ -248,6 +277,38 @@ func (e *Engine) Submit(ctx context.Context, req Request) (task Task, created bo
 
 	if e.state != stateStarted {
 		rerr := &models.Error{Code: models.CodeShuttingDown, Message: "the agent is not accepting tasks"}
+		e.refuse(ctx, req, audit.Failure, rerr)
+		return Task{}, false, rerr
+	}
+	// A drain (D4) refuses new tasks; like a full queue, it still answers
+	// an idempotent replay, which creates nothing.
+	if d, draining := e.activeDrainLocked(ctx); draining {
+		if req.IdempotencyKey != "" {
+			existing, found, err := e.store.GetByKey(ctx, req.IdempotencyKey)
+			if err != nil {
+				return Task{}, false, err
+			}
+			if found && existing.RequestHash == t.RequestHash {
+				return existing, false, nil
+			}
+		}
+		rerr := drainRefusal(d)
+		e.refuse(ctx, req, audit.Failure, rerr)
+		return Task{}, false, rerr
+	}
+	// Maintenance refuses every task but the allowed ones; like the drain,
+	// which is wider and wins, it still answers a replay.
+	if e.maintenance.Enabled && !allowedInMaintenance(req) {
+		if req.IdempotencyKey != "" {
+			existing, found, err := e.store.GetByKey(ctx, req.IdempotencyKey)
+			if err != nil {
+				return Task{}, false, err
+			}
+			if found && existing.RequestHash == t.RequestHash {
+				return existing, false, nil
+			}
+		}
+		rerr := maintenanceRefusal(e.maintenance)
 		e.refuse(ctx, req, audit.Failure, rerr)
 		return Task{}, false, rerr
 	}
@@ -279,6 +340,7 @@ func (e *Engine) Submit(ctx context.Context, req Request) (task Task, created bo
 	if !created {
 		return stored, false, nil
 	}
+	e.unfinished[stored.ID] = struct{}{}
 	e.queue <- stored.ID // never blocks: capacity was checked under mu
 	e.log.Info("task accepted", "task_id", stored.ID, "type", stored.Type,
 		"actor_id", stored.Actor.ID, "resource_type", stored.ResourceType, "resource_id", stored.ResourceID)
@@ -354,7 +416,7 @@ func (e *Engine) refuse(ctx context.Context, req Request, outcome audit.Outcome,
 		Outcome:   outcome,
 		SourceIP:  req.SourceIP,
 		RequestID: req.RequestID,
-		Details:   map[string]any{"error_code": cause.Code, "error": cause.Message},
+		Details:   forwardDetails(map[string]any{"error_code": cause.Code, "error": cause.Message}, req.OriginNode, req.Envelope),
 	}
 	if nameRE.MatchString(req.ResourceType) && nameRE.MatchString(req.ResourceID) {
 		entry.ResourceType, entry.ResourceID = req.ResourceType, req.ResourceID
@@ -400,7 +462,7 @@ func (e *Engine) Cancel(ctx context.Context, id string, req CancelRequest) (Task
 			Outcome:      audit.Success,
 			SourceIP:     req.SourceIP,
 			RequestID:    req.RequestID,
-			Details:      map[string]any{"task_type": t.Type, "task_status": string(t.Status)},
+			Details:      forwardDetails(map[string]any{"task_type": t.Type, "task_status": string(t.Status)}, req.OriginNode, req.Envelope),
 		}
 
 		switch {
@@ -420,6 +482,7 @@ func (e *Engine) Cancel(ctx context.Context, id string, req CancelRequest) (Task
 				return Task{}, err
 			}
 			if ok {
+				e.finished(id)
 				e.log.Info("task cancelled before it started", "task_id", id, "cancelled_by", req.Actor.ID)
 				return cancelled, nil
 			}
@@ -483,8 +546,19 @@ func (e *Engine) List(ctx context.Context, opts models.TaskListOptions) ([]Task,
 func (e *Engine) worker() {
 	defer e.wg.Done()
 	for id := range e.queue {
+		if e.dequeued != nil {
+			e.dequeued(id)
+		}
 		e.runOne(id)
 	}
+}
+
+// finished removes a task from the unfinished ones: its terminal state is
+// recorded, or nothing in this process will record one.
+func (e *Engine) finished(id string) {
+	e.mu.Lock()
+	delete(e.unfinished, id)
+	e.mu.Unlock()
 }
 
 // storeCtx returns a context for recording an outcome. It is independent
@@ -493,8 +567,12 @@ func storeCtx() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), storeTimeout)
 }
 
-// runOne runs one queued task to a terminal state.
+// runOne runs one queued task to a terminal state. However it returns,
+// the task is no longer unfinished: its terminal state is recorded (here,
+// or by Cancel while it was pending), or a store error left it for the
+// next Start to interrupt.
 func (e *Engine) runOne(id string) {
+	defer e.finished(id) // runs last, after every transition below
 	sctx, scancel := storeCtx()
 	defer scancel()
 

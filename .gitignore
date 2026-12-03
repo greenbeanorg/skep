@@ -4,6 +4,7 @@
 # "go build ./cmd/<name>" without -o writes the binary here
 /skep-agent
 /skep-api
+/skep-cluster
 /skepctl
 /skep-installer
 /skep-setup
@@ -40,3 +41,7 @@ node_modules/
 .vscode/
 *.swp
 .DS_Store
+
+# Python bytecode from test drivers
+__pycache__/
+*.pyc
