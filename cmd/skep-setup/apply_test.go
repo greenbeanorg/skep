@@ -199,6 +199,24 @@ func TestRollbackNamesTheRunBeforeAsking(t *testing.T) {
 		!strings.Contains(res.stderr, "no journal 20200101T000000Z") {
 		t.Fatalf("unknown id: %+v", res)
 	}
+	// Without an ID the question says the newest run was taken, which
+	// after an upgrade from 0.1 is the upgrade's journal; with one, not.
+	for _, c := range []struct {
+		args   []string
+		newest bool
+	}{{[]string{"rollback", "-root", root}, true}, {[]string{"rollback", "-root", root, js[0].ID}, false}} {
+		var asked string
+		e := applyEnv(&appendSysrc{}, false)
+		e.confirm = func(q string) bool { asked = q; return false }
+		if res := runWith(t, e, c.args...); res.code != exitPending {
+			t.Fatalf("%v: %+v", c.args, res)
+		}
+		said := strings.Contains(asked, "the newest run not rolled back") && strings.Contains(asked, "upgrade's one-line journal") &&
+			strings.Contains(asked, "give its ID")
+		if said != c.newest || !strings.Contains(asked, "Roll back run "+js[0].ID) || !strings.Contains(asked, "Files changed since are left alone.") {
+			t.Errorf("%v: asked %q", c.args, asked)
+		}
+	}
 }
 
 // B: with the real runner, a -root other than / refuses what would act on
