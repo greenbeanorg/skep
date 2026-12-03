@@ -34,10 +34,8 @@ function withHint(err: ApiError): ApiError {
   return hint ? Object.assign(err, { message: `${err.message} ${hint}` }) : err;
 }
 
-/** The task of the last write from this page, followed until it ends. */
-function TaskLine({ task }: { task: Task }) {
-  const live = useQuery(`task:${task.id}`, (o) => api.task(task.id, o), { refreshMs: 1_000 });
-  const t = live.data ?? task;
+/** The task of the last write from this page (followed by the page). */
+function TaskLine({ task: t }: { task: Task }) {
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm" role="status">
       <span className="font-mono text-[0.8125rem]">{t.type}</span>
@@ -61,6 +59,13 @@ export function VMDetailPage() {
   const [busy, setBusy] = useState(false);
   const [showConsole, setShowConsole] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // The last write's task, followed until it ends. The VM can already
+  // read stopped while its stop task is still running (the task ends
+  // after its last observation), and the agent refuses another write on
+  // the VM with resource_busy until then: media changes wait for it.
+  const live = useQuery(task ? `task:${task.id}` : null, (o) => api.task(task?.id ?? "", o), { refreshMs: 1_000 });
+  const lastTask = live.data ?? task;
+  const taskActive = lastTask?.status === "pending" || lastTask?.status === "running";
 
   const run = async (fn: () => Promise<Task>) => {
     if (busy) return;
@@ -142,7 +147,7 @@ export function VMDetailPage() {
       </div>
       {task ? (
         <div className="mb-4">
-          <TaskLine key={task.id} task={task} />
+          <TaskLine key={task.id} task={lastTask ?? task} />
         </div>
       ) : null}
       {error ? (
@@ -194,7 +199,7 @@ export function VMDetailPage() {
             </Facts>
           </CardContent>
         </Card>
-        <MediaCard vm={v} busy={busy} canEdit={can(PERMISSIONS.vmWrite) && !active && v.provisioned} onChange={run} />
+        <MediaCard vm={v} busy={busy || taskActive} canEdit={can(PERMISSIONS.vmWrite) && !active && v.provisioned} onChange={run} />
         <Card>
           <CardHeader>
             <CardTitle>Disks</CardTitle>

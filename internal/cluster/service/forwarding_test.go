@@ -21,6 +21,46 @@ func apiPinOf(n *tnode, id string) string {
 	return m.APIPin
 }
 
+// peersAfterApplied reads reader's peers once it has applied owner's API
+// pin. Without the wait, a read taken before reader applied the leader's
+// own member.api_key entry gave a membership index that the entry then
+// changed, and the long poll on that index answered at once (the failure
+// "did not wait: <nil> 1.45 ms").
+func peersAfterApplied(h *harness, reader, owner *tnode, pin string) (peerapi.PeersAnswer, error) {
+	h.t.Helper()
+	h.eventually(reader.name+" applied "+owner.name+"'s API pin", 20*time.Second, func() bool { return apiPinOf(reader, owner.id) == pin })
+	return reader.svc.PeersRead(context.Background(), 0, 0)
+}
+
+// The regression check of peersAfterApplied: a registration that lands
+// after the read is asked for is waited for, so the long poll on the
+// read's index waits.
+func TestPeersAfterAppliedWaitsForThePin(t *testing.T) {
+	h := newHarness(t)
+	nodes := h.cluster("smith", "langrishe")
+	leader := h.leader()
+	other := nodes[0]
+	if other == leader {
+		other = nodes[1]
+	}
+	registered := make(chan error, 1)
+	time.AfterFunc(300*time.Millisecond, func() {
+		_, err := leader.svc.APIKey(context.Background(), peerapi.APIKeyRequest{Pin: testAPIPin("2"), OpID: "00000001-0000-4000-8000-000000000000"})
+		registered <- err
+	})
+	a, err := peersAfterApplied(h, other, leader, testAPIPin("2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-registered; err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := other.svc.PeersRead(context.Background(), a.MembershipIndex, time.Second); err != nil || time.Since(start) < 900*time.Millisecond {
+		t.Fatalf("did not wait: %v %s", err, time.Since(start))
+	}
+}
+
 func opError(t *testing.T, err error, code string) *localapi.OpError {
 	t.Helper()
 	var oe *localapi.OpError
@@ -127,7 +167,7 @@ func TestAPIKeyGuardAndPeers(t *testing.T) {
 	}
 
 	// peers-read: every member entry with its API pin, as a server.
-	a, err := third.svc.PeersRead(ctx, 0, 0)
+	a, err := peersAfterApplied(h, third, leader, testAPIPin("2"))
 	if err != nil || !a.Current || a.NodeID != third.id || a.ListenAddress != third.cfg.ListenAddress || len(a.Peers) != 3 {
 		t.Fatalf("peers %+v %v", a, err)
 	}
