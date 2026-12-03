@@ -718,7 +718,6 @@ you repeat it. A client that sends an `Idempotency-Key` can repeat safely.
 
 ## What you cannot do yet
 
-- Work with jails in `skepctl` (the API can).
 - Release a name reservation of a live member by hand, rename a guest, or
   remove a member that owns guests through the API (`--forget-guests` is
   root's command on a member).
