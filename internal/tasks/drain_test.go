@@ -20,6 +20,9 @@ type drainFixture struct {
 	*fixture
 	mu  sync.Mutex
 	now time.Time
+	// hold, when set before a submission, keeps that test.ok task
+	// running until it is closed.
+	hold chan struct{}
 }
 
 func (d *drainFixture) clock() time.Time {
@@ -44,7 +47,15 @@ func newDrainFixture(t *testing.T) *drainFixture {
 		t.Fatal(err)
 	}
 	if err := e.Register(tasks.Definition{Type: "test.ok", Timeout: time.Minute,
-		Run: func(context.Context, tasks.Task, tasks.Reporter) (any, error) { return nil, nil }}); err != nil {
+		Run: func(context.Context, tasks.Task, tasks.Reporter) (any, error) {
+			d.mu.Lock()
+			hold := d.hold
+			d.mu.Unlock()
+			if hold != nil {
+				<-hold
+			}
+			return nil, nil
+		}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Start(context.Background()); err != nil {
@@ -91,8 +102,35 @@ func TestDrainRefusesNewTasksAndAnswersReplays(t *testing.T) {
 		t.Fatalf("refused submissions audited: %d", n)
 	}
 	// Cancel is not affected.
-	if _, err := d.engine.Cancel(ctx, first.ID, tasks.CancelRequest{Actor: andy}); err != nil {
+	if err := cancelAfterItRan(d, first.ID); err != nil {
 		t.Fatalf("cancel during a drain: %v", err)
+	}
+}
+
+// cancelAfterItRan cancels a test.ok task once it has finished. test.ok
+// cannot be cancelled while it runs, and the worker may be running it at
+// any moment after its submission: a cancel without the wait was refused
+// with not_cancellable when it met that moment (the CI failure "a running
+// test.ok task cannot be cancelled").
+func cancelAfterItRan(d *drainFixture, id string) error {
+	d.wait(id, models.TaskSucceeded)
+	_, err := d.engine.Cancel(context.Background(), id, tasks.CancelRequest{Actor: andy})
+	return err
+}
+
+// The regression check of cancelAfterItRan: a task still running when the
+// cancel is asked for is cancelled (as a finished task) after it ends.
+func TestCancelAfterItRanWaitsForTheRunningTask(t *testing.T) {
+	d := newDrainFixture(t)
+	hold := make(chan struct{})
+	d.mu.Lock()
+	d.hold = hold
+	d.mu.Unlock()
+	task := d.submit(tasks.Request{Type: "test.ok", IdempotencyKey: "k-1"})
+	d.wait(task.ID, models.TaskRunning)
+	time.AfterFunc(200*time.Millisecond, func() { close(hold) })
+	if err := cancelAfterItRan(d, task.ID); err != nil {
+		t.Fatalf("cancel of a task that was running: %v", err)
 	}
 }
 
