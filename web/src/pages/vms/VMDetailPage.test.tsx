@@ -62,7 +62,7 @@ describe("VMDetailPage media", () => {
       "GET /api/v1/tasks/t1": () => ({ status: 200, body: task(taskStatus) }),
     });
     renderAt(<VMDetailPage />, `/vms/${ID}`, "/vms/:id");
-    await userEvent.click(await screen.findByRole("button", { name: "Stop", exact: true }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Stop$/ }));
     const detach = await screen.findByRole("button", { name: "Detach" });
     expect(detach).toBeDisabled();
     taskStatus = "succeeded";
