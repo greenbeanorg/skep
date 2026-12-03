@@ -372,7 +372,7 @@ stored as Argon2id hashes (64 MiB, 3 passes, 1 lane by default).
 the host or from any machine that can reach it:
 
 ```sh
-skepctl login --server 192.0.2.10 --username andy   # shows the key and asks before trusting it
+skepctl login --server 192.0.2.10 --username admin  # shows the key and asks before trusting it
 skepctl system
 skepctl hardware
 skepctl tasks list --status running

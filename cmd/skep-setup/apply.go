@@ -126,7 +126,14 @@ func runRollback(_ context.Context, args []string, e env) error {
 		return &exitError{code: exitRefused, msg: err.Error()}
 	}
 	fmt.Fprintln(e.stdout, "rollback", target.Describe())
-	if !*yes && !e.confirm("Roll back run "+target.ID+"? Files changed since are left alone.") {
+	question := "Roll back run " + target.ID + "? Files changed since are left alone."
+	if id == "" {
+		// The newest run is taken; after an upgrade from 0.1 that is the
+		// upgrade's own one-line journal, not the install's apply.
+		question = "Roll back run " + target.ID + ", the newest run not rolled back? After an upgrade from 0.1 that is the " +
+			"upgrade's one-line journal; to undo an earlier run, give its ID. Files changed since are left alone."
+	}
+	if !*yes && !e.confirm(question) {
 		return &exitError{code: exitPending, msg: "not confirmed: nothing was changed"}
 	}
 	r, err := setup.Rollback(*root, target.ID, e.now())
