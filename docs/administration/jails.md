@@ -15,7 +15,8 @@ web interface's Containers section is built in step 10 (see
 [The web interface](web-ui.md)) and was validated against a real agent
 on `hearst` on 2026-11-21 (section 26 of the
 [step 10 progress log](../../tests/integration/jails/results/step10-progress.md));
-`skepctl container` is still to come.
+`skepctl jail` drives the same API from the command line (see
+[skepctl](skepctl.md)).
 
 ## The API
 

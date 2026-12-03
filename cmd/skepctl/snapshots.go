@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 
@@ -25,16 +24,44 @@ or name, on which VM's name is looked up (default: the node skep-api runs on).`
 // cloneNote is said wherever a clone is made (ADR 0010 decision 3).
 const cloneNote = "Note: a clone is the same guest. It keeps the source's hostname, SSH host keys, and machine ID; change them inside the clone."
 
+// guest is a VM or a jail as the snapshot commands name it.
+type guest struct{ ID, Name string }
+
+// snapshotKind is what the snapshot commands call for one kind of guest.
+type snapshotKind struct {
+	cmd, noun, usage, lookup string
+	resolve                  func(ctx context.Context, c *client.Client, node, ref string) (guest, error)
+	list                     func(*client.Client, context.Context, string) (models.SnapshotList, error)
+	create                   func(*client.Client, context.Context, string, models.SnapshotCreate) (models.SnapshotCreated, error)
+	rollback                 func(*client.Client, context.Context, string, string, models.SnapshotRollback) (models.Task, error)
+	remove                   func(*client.Client, context.Context, string, string) (models.Task, error)
+}
+
+var vmSnapshots = snapshotKind{
+	cmd: "vm", noun: "VM", usage: snapshotUsage, lookup: lookupUsage,
+	resolve: func(ctx context.Context, c *client.Client, node, ref string) (guest, error) {
+		vm, err := resolveVM(ctx, c, node, ref)
+		return guest{vm.ID, vm.Name}, err
+	},
+	list: (*client.Client).Snapshots, create: (*client.Client).CreateSnapshot,
+	rollback: (*client.Client).RollbackSnapshot, remove: (*client.Client).DeleteSnapshot,
+}
+
 func cmdSnapshot(ctx context.Context, args []string, e env) error {
+	return cmdGuestSnapshot(ctx, args, e, vmSnapshots)
+}
+
+// cmdGuestSnapshot is "skepctl vm snapshot" and "skepctl jail snapshot".
+func cmdGuestSnapshot(ctx context.Context, args []string, e env, k snapshotKind) error {
 	if len(args) == 0 {
-		fmt.Fprintln(e.stderr, snapshotUsage)
-		return errors.New("missing vm snapshot command")
+		fmt.Fprintln(e.stderr, k.usage)
+		return fmt.Errorf("missing %s snapshot command", k.cmd)
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
 	case "list":
-		f := newReadFlags("skepctl vm snapshot list", e)
-		node := f.nodeFlag(lookupUsage)
+		f := newReadFlags("skepctl "+k.cmd+" snapshot list", e)
+		node := f.nodeFlag(k.lookup)
 		pos, err := f.parse(rest, 1)
 		if err != nil {
 			return err
@@ -44,18 +71,18 @@ func cmdSnapshot(ctx context.Context, args []string, e env) error {
 			return err
 		}
 		defer s.client.Close()
-		vm, err := resolveVM(ctx, s.client, *node, pos[0])
+		g, err := k.resolve(ctx, s.client, *node, pos[0])
 		if err != nil {
 			return s.explain(err)
 		}
-		list, err := s.client.Snapshots(ctx, vm.ID)
+		list, err := k.list(s.client, ctx, g.ID)
 		if err != nil {
 			return s.explain(err)
 		}
 		return output(e, *f.json, list, func(w io.Writer) error { return printSnapshots(w, list) })
 	case "create":
-		f := newReadFlags("skepctl vm snapshot create", e)
-		node := f.nodeFlag(lookupUsage)
+		f := newReadFlags("skepctl "+k.cmd+" snapshot create", e)
+		node := f.nodeFlag(k.lookup)
 		desc := f.set.String("description", "", "a description of the snapshot")
 		wait := f.set.Bool("wait", false, "wait until the snapshot is taken")
 		pos, err := f.parse(rest, 2)
@@ -67,11 +94,11 @@ func cmdSnapshot(ctx context.Context, args []string, e env) error {
 			return err
 		}
 		defer s.client.Close()
-		vm, err := resolveVM(ctx, s.client, *node, pos[0])
+		g, err := k.resolve(ctx, s.client, *node, pos[0])
 		if err != nil {
 			return s.explain(err)
 		}
-		created, err := s.client.CreateSnapshot(ctx, vm.ID, models.SnapshotCreate{Name: pos[1], Description: *desc})
+		created, err := k.create(s.client, ctx, g.ID, models.SnapshotCreate{Name: pos[1], Description: *desc})
 		if err != nil {
 			return s.explain(err)
 		}
@@ -87,15 +114,15 @@ func cmdSnapshot(ctx context.Context, args []string, e env) error {
 		}{created.Snapshot, task}
 		if err := output(e, *f.json, result, func(w io.Writer) error {
 			fmt.Fprintf(w, "snapshot %s (%s) of %s, %s; task %s is %s\n", clean(created.Snapshot.Name), created.Snapshot.ID,
-				clean(vm.Name), consistencyText(created.Snapshot.Consistency), task.ID, task.Status)
+				clean(g.Name), consistencyText(created.Snapshot.Consistency), task.ID, task.Status)
 			return nil
 		}); err != nil {
 			return err
 		}
 		return taskFailure(task)
 	case "rollback", "delete":
-		f := newReadFlags("skepctl vm snapshot "+sub, e)
-		node := f.nodeFlag(lookupUsage)
+		f := newReadFlags("skepctl "+k.cmd+" snapshot "+sub, e)
+		node := f.nodeFlag(k.lookup)
 		wait := f.set.Bool("wait", false, "wait until the task ends")
 		var destroyNewer *bool
 		if sub == "rollback" {
@@ -110,19 +137,19 @@ func cmdSnapshot(ctx context.Context, args []string, e env) error {
 			return err
 		}
 		defer s.client.Close()
-		vm, err := resolveVM(ctx, s.client, *node, pos[0])
+		g, err := k.resolve(ctx, s.client, *node, pos[0])
 		if err != nil {
 			return s.explain(err)
 		}
-		snap, err := resolveSnapshot(ctx, s.client, vm, pos[1])
+		snap, err := k.resolveSnapshot(ctx, s.client, g, pos[1])
 		if err != nil {
 			return s.explain(err)
 		}
 		var task models.Task
 		if sub == "rollback" {
-			task, err = s.client.RollbackSnapshot(ctx, vm.ID, snap.ID, models.SnapshotRollback{DestroyNewer: *destroyNewer})
+			task, err = k.rollback(s.client, ctx, g.ID, snap.ID, models.SnapshotRollback{DestroyNewer: *destroyNewer})
 		} else {
-			task, err = s.client.DeleteSnapshot(ctx, vm.ID, snap.ID)
+			task, err = k.remove(s.client, ctx, g.ID, snap.ID)
 		}
 		if err != nil {
 			return s.explain(err)
@@ -133,15 +160,15 @@ func cmdSnapshot(ctx context.Context, args []string, e env) error {
 			}
 		}
 		if err := output(e, *f.json, task, func(w io.Writer) error {
-			fmt.Fprintf(w, "%s %s of %s: task %s is %s\n", task.Type, clean(snap.Name), clean(vm.Name), task.ID, task.Status)
+			fmt.Fprintf(w, "%s %s of %s: task %s is %s\n", task.Type, clean(snap.Name), clean(g.Name), task.ID, task.Status)
 			return nil
 		}); err != nil {
 			return err
 		}
 		return taskFailure(task)
 	default:
-		fmt.Fprintln(e.stderr, snapshotUsage)
-		return fmt.Errorf("unknown vm snapshot command %q", sub)
+		fmt.Fprintln(e.stderr, k.usage)
+		return fmt.Errorf("unknown %s snapshot command %q", k.cmd, sub)
 	}
 }
 
@@ -167,7 +194,7 @@ func cmdClone(ctx context.Context, args []string, e env) error {
 	}
 	req := models.VMClone{Name: pos[1], Description: *desc}
 	if *snapRef != "" {
-		snap, err := resolveSnapshot(ctx, s.client, vm, *snapRef)
+		snap, err := vmSnapshots.resolveSnapshot(ctx, s.client, guest{vm.ID, vm.Name}, *snapRef)
 		if err != nil {
 			return s.explain(err)
 		}
@@ -201,9 +228,9 @@ func cmdClone(ctx context.Context, args []string, e env) error {
 	return taskFailure(task)
 }
 
-// resolveSnapshot finds a VM's snapshot by ID or by name.
-func resolveSnapshot(ctx context.Context, c *client.Client, vm models.VM, ref string) (models.Snapshot, error) {
-	list, err := c.Snapshots(ctx, vm.ID)
+// resolveSnapshot finds a guest's snapshot by ID or by name.
+func (k snapshotKind) resolveSnapshot(ctx context.Context, c *client.Client, g guest, ref string) (models.Snapshot, error) {
+	list, err := k.list(c, ctx, g.ID)
 	if err != nil {
 		return models.Snapshot{}, err
 	}
@@ -212,7 +239,7 @@ func resolveSnapshot(ctx context.Context, c *client.Client, vm models.VM, ref st
 			return sn, nil
 		}
 	}
-	return models.Snapshot{}, fmt.Errorf("VM %s has no snapshot %q", clean(vm.Name), clean(ref))
+	return models.Snapshot{}, fmt.Errorf("%s %s has no snapshot %q", k.noun, clean(g.Name), clean(ref))
 }
 
 func consistencyText(c string) string {
