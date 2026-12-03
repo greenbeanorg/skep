@@ -116,15 +116,8 @@ func TestListenAddressOpensListenerAndUpdatesRecords(t *testing.T) {
 	cfg := clusterconf.Config{NodeID: nodeA, NodeName: "smith", ListenAddress: "127.0.0.1"}
 	s := withStore(New(Options{Config: cfg, Key: key, Interval: 20 * time.Millisecond}), n)
 	run(t, s)
-	eventually(t, "listener open and records updated", func() bool {
-		st := s.Status(context.Background())
-		return st.Listening && len(st.Members) == 1 && st.Members[0].Address == "127.0.0.1:8444" &&
-			s.Health(context.Background()).Status == models.HealthOK
-	})
-	rc, _ := s.RaftConfiguration(context.Background())
-	if !store.Alone(rc.Servers, nodeA) || rc.Servers[0].Address != "127.0.0.1:8444" {
-		t.Fatalf("raft configuration %+v", rc)
-	}
+	// SetOwnAddress changes the two address records one after the other.
+	eventually(t, "listener open and both address records updated", func() bool { return addressRecordsUpdated(s) })
 	s.mu.Lock()
 	bound := s.listener.Addr().String()
 	s.mu.Unlock()
@@ -148,6 +141,55 @@ func TestListenAddressOpensListenerAndUpdatesRecords(t *testing.T) {
 	other, _ := nodekey.Create(t.TempDir(), nodeA, time.Now())
 	if err := dial(other.Certificate()); err == nil || errors.Is(err, io.EOF) || !strings.Contains(err.Error(), "tls:") {
 		t.Fatalf("unknown key: %v", err)
+	}
+}
+
+// memberAddressUpdated is the old wait: listener, member entry and health.
+func memberAddressUpdated(s *Service) bool {
+	st := s.Status(context.Background())
+	return st.Listening && len(st.Members) == 1 && st.Members[0].Address == "127.0.0.1:8444" &&
+		s.Health(context.Background()).Status == models.HealthOK
+}
+
+// addressRecordsUpdated adds the Raft configuration, the second record.
+func addressRecordsUpdated(s *Service) bool {
+	rc, err := s.RaftConfiguration(context.Background())
+	return memberAddressUpdated(s) && err == nil && store.Alone(rc.Servers, nodeA) && rc.Servers[0].Address == "127.0.0.1:8444"
+}
+
+// pausedStore applies the member entry, then pauses before SetOwnAddress.
+type pausedStore struct {
+	*store.Node
+	between, resume chan struct{}
+}
+
+func (p *pausedStore) SetOwnAddress(addr, opID string) (bool, error) {
+	if m, ok := p.Machine().Member(nodeA); ok && m.Address != addr {
+		e, _ := clusterstate.NewEntry(clusterstate.TypeMemberAddress, opID+"-m", clusterstate.ActorSystem, nodeA, clusterstate.MemberAddress{NodeID: nodeA, Address: addr})
+		p.Apply(e) // the store's first step; a failure shows in the waits below
+		close(p.between)
+		<-p.resume
+	}
+	return p.Node.SetOwnAddress(addr, opID)
+}
+
+// The wait above does not end between the two address records.
+func TestAddressWaitCoversBothRecords(t *testing.T) {
+	probe, err := net.Listen("tcp4", "127.0.0.1:8444")
+	if err != nil {
+		t.Skipf("127.0.0.1:8444 is in use on this machine: %v", err)
+	}
+	probe.Close()
+	n, key := oneNode(t, "")
+	p := &pausedStore{Node: n, between: make(chan struct{}), resume: make(chan struct{})}
+	s := New(Options{Config: clusterconf.Config{NodeID: nodeA, NodeName: "smith", ListenAddress: "127.0.0.1"}, Key: key, Interval: 20 * time.Millisecond})
+	s.SetStore(p, nil)
+	run(t, s)
+	<-p.between
+	defer close(p.resume)
+	eventually(t, "listener, member entry and health", func() bool { return memberAddressUpdated(s) })
+	if addressRecordsUpdated(s) {
+		t.Fatal("the wait ends with only the member entry changed")
 	}
 }
 
