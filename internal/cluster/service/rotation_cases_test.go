@@ -200,17 +200,42 @@ func TestRotationRemoveRotatingNode(t *testing.T) {
 // D1: the leader stopped right after the add entry: nobody has seen it
 // apply the add, so the rotation waits for it (a member that is down);
 // once it is back, the new leader finishes the rotation.
-func TestRotationLeaderStoppedAfterAdd(t *testing.T) {
+// The others' status rounds are held until it is down; the Late variant
+// stops it a second (several rounds) after the add, which they would see.
+func TestRotationLeaderStoppedAfterAdd(t *testing.T)     { leaderStoppedAfterAdd(t, 0) }
+func TestRotationLeaderStoppedAfterAddLate(t *testing.T) { leaderStoppedAfterAdd(t, time.Second) }
+
+func leaderStoppedAfterAdd(t *testing.T, delay time.Duration) {
 	h := newHarness(t)
 	defer h.stopAll()
 	h.cluster("smith", "langrishe", "star")
 	leader := h.leader()
 	x := follower(h)
-	res, err := x.svc.Rotate(context.Background(), "root")
-	if err != nil {
-		t.Fatal(err)
+	others := []*tnode{x, follower(h, x)}
+	for _, n := range others {
+		h.eventually(n.name+"'s status round is idle", 10*time.Second, func() bool {
+			n.svc.mu.Lock()
+			defer n.svc.mu.Unlock()
+			idle := !n.svc.statusBusy
+			n.svc.statusBusy = true
+			return idle
+		})
 	}
+	res, err := x.svc.Rotate(context.Background(), "root")
+	if err != nil || res.AddIndex == 0 {
+		t.Fatalf("rotate: %v %+v", err, res)
+	}
+	time.Sleep(delay)
 	h.stop(leader)
+	for _, n := range others {
+		n.svc.mu.Lock()
+		hi := n.svc.highest[leader.id]
+		n.svc.statusBusy = false
+		n.svc.mu.Unlock()
+		if hi >= res.AddIndex {
+			t.Fatalf("%s saw the leader apply the add (%d >= %d) before it stopped", n.name, hi, res.AddIndex)
+		}
+	}
 	h.eventually("a new leader", 30*time.Second, func() bool { return h.leader() != nil })
 	time.Sleep(2 * time.Second)
 	if c := healthCheck(h.leader(), "key_rotation"); !strings.Contains(c, x.name) {
