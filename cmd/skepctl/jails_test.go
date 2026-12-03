@@ -196,7 +196,7 @@ func TestJailCommands(t *testing.T) {
 	// The console log: the jail wrote it, so it is cleaned in text; a cut
 	// beginning is said on stderr; --json is the API's answer.
 	s.jails.mu.Lock()
-	s.jails.log = models.ContainerConsoleLog{Text: "Starting sshd.\n\x1b[2Jowned‮\nlast line", Truncated: true}
+	s.jails.log = models.ContainerConsoleLog{Text: "Starting sshd.\n\x1b[2Jowned\u202e\nlast line", Truncated: true}
 	s.jails.mu.Unlock()
 	out, errOut, err = skepctl(stateDir, nil, "", "jail", "console-log", "jail1")
 	if err != nil || out != "Starting sshd.\n [2Jowned\nlast line\n" || !strings.Contains(errOut, "beginning was cut") {
