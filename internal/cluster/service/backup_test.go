@@ -180,7 +180,11 @@ func TestBackupRefusals(t *testing.T) {
 	// A failed audit write blocks nothing.
 	alog.Close()
 	h.start(n)
-	h.eventually("smith leads", 20*time.Second, func() bool { return n.st.IsLeader() })
+	// Leading is not enough: the backup reads the machine, which applies
+	// the cluster's first entry only after the election.
+	h.eventually("smith leads and has applied its first entry", 20*time.Second, func() bool {
+		return n.st.IsLeader() && n.svc.machine.View().ClusterID != ""
+	})
 	s := New(Options{Config: n.cfg, Key: n.key, DataDir: n.dir, Machine: n.svc.machine, Audit: alog})
 	if d, err := s.Backup(ctx); err != nil || d.ClusterID == "" {
 		t.Errorf("a failed audit write refused the backup: %v", err)
