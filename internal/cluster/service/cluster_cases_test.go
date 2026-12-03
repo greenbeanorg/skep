@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -269,17 +270,50 @@ func TestNewLeaderFinishesAJoin(t *testing.T) {
 			// The remaining steps were done by the new leader: the step 4
 			// entry's origin is not the stopped leader (except when it was
 			// stopped after step 4).
-			var line string
-			for _, l := range strings.Split(d.logs.String(), "\n") {
-				if strings.Contains(l, "cluster membership: member") && strings.Contains(l, "node_id="+d.id) {
-					line = l
-				}
-			}
-			if step < 4 && (line == "" || strings.Contains(line, "origin="+old.id)) {
+			line := stepFourLine(h, d)
+			if step < 4 && strings.Contains(line, "origin="+old.id) {
 				t.Fatalf("step 4 was not done by a new leader: %q", line)
 			}
 			_ = newLeader
 		})
+	}
+}
+
+// stepFourLine waits for, and returns, the joiner's log line of the step 4
+// entry (event "member"). The store writes that line after its state
+// machine has applied the entry, so the joiner can already be a member,
+// and h.joined done, before the line is there (the cause of the CI failure
+// "step 4 was not done by a new leader" quoting the "member joining" line).
+func stepFourLine(h *harness, d *tnode) string {
+	h.t.Helper()
+	var line string
+	h.eventually(d.name+"'s log line of the step 4 entry", 30*time.Second, func() bool {
+		for _, l := range strings.Split(d.logs.String(), "\n") {
+			if strings.Contains(l, `msg="cluster membership: member" `) && strings.Contains(l, "node_id="+d.id+" ") {
+				line = l
+			}
+		}
+		return line != ""
+	})
+	return line
+}
+
+// The regression check of stepFourLine: the step 4 line written after the
+// check starts is still found.
+func TestStepFourLineWaitsForTheLine(t *testing.T) {
+	h := newHarness(t)
+	d := &tnode{name: "d", id: newID(t), logs: &logBuffer{}}
+	fmt.Fprintf(d.logs, "level=INFO msg=\"cluster membership: member joining\" event=\"member joining\" node_id=%s name=d origin=o index=17\n", d.id)
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		time.Sleep(300 * time.Millisecond)
+		fmt.Fprintf(d.logs, "level=INFO msg=\"cluster membership: member\" event=member node_id=%s name=d origin=new index=20\n", d.id)
+	}()
+	line := stepFourLine(h, d)
+	<-written
+	if !strings.Contains(line, "origin=new") {
+		t.Fatalf("not the step 4 line: %q", line)
 	}
 }
 
