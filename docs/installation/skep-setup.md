@@ -325,7 +325,11 @@ writes no journal: with `-start`, a service that is running already
 
 `skep-setup rollback [ID]` (default: the newest run) first prints the
 run it would undo (its ID, command, start time, and how many changes it
-made), then asks. It puts a file back only if it is still byte-identical
+made), then asks. Without an ID it takes the newest run not rolled back,
+and says so in its question: after an upgrade from 0.1 that is the
+upgrade's own one-line journal (the `skep_cluster_enable` line), not the
+install's `apply`. To undo an earlier run, give its ID (the directory
+name under `/var/db/skep/setup/`). It puts a file back only if it is still byte-identical
 to what the run left (a new file renamed into place, with the current
 owner and mode, synced); a file changed since is reported and left alone.
 Files and directories setup created are removed. It does not stop or

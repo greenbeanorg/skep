@@ -67,10 +67,7 @@ func TestClockOlderBuild(t *testing.T) {
 	leader := h.leader()
 	// The other node answers an operation it does not know exactly as a
 	// build before 8b-2b answers "clock": forbidden.
-	leader.svc.mu.Lock()
-	leader.svc.clockOp = "clock-of-a-later-build"
-	leader.svc.clocks = map[string]clockSample{}
-	leader.svc.mu.Unlock()
+	setClockOp(t, leader.svc, "clock-of-a-later-build")
 	h.eventually("the other node's clock reads not known (older build)", 20*time.Second, func() bool {
 		cs := leader.svc.Status(context.Background()).Clocks
 		return len(cs) == 1 && !cs[0].Known && strings.Contains(cs[0].Note, "older build")
@@ -89,6 +86,63 @@ func TestClockOlderBuild(t *testing.T) {
 	}
 	if c := leader.svc.Health(context.Background()).Checks["clock"]; c.Error != "" {
 		t.Fatalf("not known is no warning: %s", c.Error)
+	}
+}
+
+// setClockOp changes the operation of the clock request and forgets the
+// samples taken so far, once no status round is in flight. A round that
+// read the old operation and noted its good sample after the reset would
+// keep it: later rounds' "older build" answers keep the last good sample
+// (noteClocks), so the clock would never read "not known" (the cause of
+// TestClockOlderBuild's CI timeouts).
+func setClockOp(t *testing.T, s *Service, op string) {
+	t.Helper()
+	s.mu.Lock()
+	s.clockOp = op
+	s.mu.Unlock()
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		s.mu.Lock()
+		if !s.statusBusy {
+			// A round that starts from now on reads the new operation.
+			s.clocks = map[string]clockSample{}
+			s.mu.Unlock()
+			return
+		}
+		s.mu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("a status round was still in flight after 30 s")
+		}
+	}
+}
+
+// The regression check of setClockOp: a round in flight that took a good
+// sample with the old operation notes it only after the change; the
+// change must wait for it, so the clock reads "not known" after all.
+func TestSetClockOpWaitsForTheRoundInFlight(t *testing.T) {
+	s := New(Options{Logger: discardLog()})
+	s.cfg.NodeID = "00000000-0000-4000-8000-000000000001"
+	other := clusterstate.Member{ID: "00000000-0000-4000-8000-000000000002", Name: "other"}
+	s.mu.Lock()
+	s.statusBusy = true // the round in flight
+	s.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		setClockOp(t, s, "clock-of-a-later-build")
+	}()
+	select {
+	case <-done:
+		t.Fatal("the samples were reset while a status round was in flight")
+	case <-time.After(200 * time.Millisecond):
+	}
+	// The round in flight ends: its good sample is noted.
+	s.mu.Lock()
+	s.noteClocks(map[string]clockSample{other.ID: {ok: true, offset: time.Second}})
+	s.statusBusy = false
+	s.mu.Unlock()
+	<-done
+	if st := s.clockStatus([]clusterstate.Member{other}); len(st) != 1 || st[0].Known {
+		t.Fatalf("the late sample survived the change: %+v", st)
 	}
 }
 

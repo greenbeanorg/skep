@@ -286,8 +286,12 @@ A guest that reboots more than 10 times in a minute is stopped and marked
 
 The serial console is COM1 of the guest. FreeBSD's loader, installer,
 and installed system use it when the firmware has no graphical console.
-The UEFI firmware itself prints nothing there, so the first output after
-a start is the loader's. The
+On a guest that boots, the UEFI firmware printed nothing there, so the
+first output after a start is the loader's. When no boot device works,
+this firmware build does print its boot-failure lines on the serial
+console (`BdsDxe: No bootable option or device was found.`, seen on
+`smith` with an empty disk and no media, see the
+[0.1 smoke test](../../tests/integration/vm/results/smoke-0.1-c8ce17b-20261124-smith.md)). The
 agent keeps the last 64 KiB of output from the moment the VM starts, so a
 client that attaches later sees what came before. Up to four clients can
 attach at once; their input all goes to the guest.
