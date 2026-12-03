@@ -47,6 +47,21 @@ skepctl vm snapshot create VM NAME [--description TEXT] [--wait] [--json]
 skepctl vm snapshot rollback VM SNAPSHOT [--destroy-newer] [--wait] [--json]
 skepctl vm snapshot delete VM SNAPSHOT [--wait] [--json]
 
+skepctl jail list [--node NODE] [--json]
+skepctl jail show JAIL [--json]
+skepctl jail create -f FILE [--node NODE] [--wait] [--json]
+skepctl jail start JAIL [--wait] [--json]
+skepctl jail stop JAIL [--timeout SECONDS] [--wait] [--json]
+skepctl jail restart JAIL [--timeout SECONDS] [--wait] [--json]
+skepctl jail delete JAIL [--wait] [--json]
+skepctl jail clone JAIL NAME [--snapshot SNAPSHOT] [--wait] [--json]
+skepctl jail console-log JAIL [--json]
+
+skepctl jail snapshot list JAIL [--json]
+skepctl jail snapshot create JAIL NAME [--description TEXT] [--wait] [--json]
+skepctl jail snapshot rollback JAIL SNAPSHOT [--destroy-newer] [--wait] [--json]
+skepctl jail snapshot delete JAIL SNAPSHOT [--wait] [--json]
+
 skepctl cluster show [--json]
 skepctl cluster guests [--json]
 skepctl cluster admit REQUEST [--json]
@@ -65,9 +80,10 @@ skepctl cluster remove NAME [--cluster-id ID] [--json]
   is not changed.
 - `NODE` is another node of the cluster, by its node ID or the member name
   `skepctl cluster show` lists; the server asks that node. `vm list` lists
-  its VMs and `vm create` creates the VM on it. Every other `vm` command
-  (and `vm snapshot`) takes `--node NODE` too: the node on which the VM's
-  **name** is looked up. The operation itself goes by the VM's ID, which
+  its VMs and `vm create` creates the VM on it (`jail list` and
+  `jail create` the same for jails). Every other `vm` and `jail` command
+  (and `vm snapshot`, `jail snapshot`) takes `--node NODE` too: the node on
+  which the guest's **name** is looked up. The operation itself goes by the VM's ID, which
   the server routes to the node that has the VM, so with an ID `--node` is
   not needed. Without `--node` everything is about the node you talk to.
 - What a user may read is decided by the server: a `viewer` gets `403` from
@@ -86,6 +102,21 @@ skepctl cluster remove NAME [--cluster-id ID] [--json]
   the reminder that a clone is the same guest, with the source's
   hostname, SSH host keys, and machine ID. With `--json`, the reminder
   goes to standard error. Snapshots and clones need a ZFS pool.
+- `jail` mirrors `vm`, command for command where the API has the
+  operation, with `--node`, `--wait` and `--json` as above. `JAIL` is a
+  jail's ID or its name. `jail create -f FILE` takes the body of
+  `POST /api/v1/containers` (see [Jails](jails.md)); an unknown field is
+  an error. There is no force stop: `--timeout` on `stop` and `restart` is
+  the seconds between SIGTERM and SIGKILL (at most 300; without it the
+  host's `containers.stop_timeout_seconds`). `jail delete` destroys the
+  jail's dataset and its snapshots. `jail clone` has no `--description`
+  (the API's clone request has none); it prints the reminder that a jail
+  clone keeps the source's SSH host keys and `/etc/hostid`.
+  `jail console-log` prints the end of the console log of the jail's last
+  start (at most 64 KiB, cleaned by the server and again by `skepctl`);
+  when the beginning was cut, it says so on standard error. A jail
+  rollback, like a VM rollback, needs the jail stopped and destroys every
+  newer snapshot only with `--destroy-newer`.
 - `cluster` (step 8c-2): `show` needs `system:read`; `admit`, `withdraw`,
   `remove` and `maintenance` need `cluster:manage` (the `admin` role). `admit` prints
   the host's name, node ID, address and pin, asks you to compare the pin

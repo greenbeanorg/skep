@@ -99,6 +99,15 @@ Virtual machines:
   vm snapshot list | create | rollback | delete
                                              see "skepctl vm snapshot"
 
+Jails:
+  jail list | show JAIL | create -f FILE | start JAIL | stop JAIL [--timeout S]
+     | restart JAIL | delete JAIL                [--wait] [--json]
+                                             JAIL is an ID or a name; see "skepctl jail"
+  jail clone JAIL NAME [--snapshot SNAPSHOT] a linked clone
+  jail console-log JAIL                      the end of its console log
+  jail snapshot list | create | rollback | delete
+                                             see "skepctl jail snapshot"
+
 Cluster:
   cluster show [--json]                      this node's view of its cluster
   cluster admit REQUEST                      admit a host by its join request line
@@ -108,7 +117,7 @@ Cluster:
 
 Every command takes --server; without it, the server of the last login is used.
 NODE is another node of the cluster, by node ID or name, which the server asks
-for you. The vm commands take --node too: see "skepctl vm".
+for you. The vm and jail commands take --node too: see "skepctl vm".
 skepctl keeps its state in $SKEPCTL_CONFIG_DIR or ~/.config/skepctl.`
 
 // run is the whole program; main only maps its error to an exit code.
@@ -132,6 +141,8 @@ func run(ctx context.Context, args []string, e env) error {
 		return cmdAudit(ctx, args[1:], e)
 	case "vm":
 		return cmdVM(ctx, args[1:], e)
+	case "jail":
+		return cmdJail(ctx, args[1:], e)
 	case "cluster":
 		return cmdCluster(ctx, args[1:], e)
 	case "version", "-version", "--version":

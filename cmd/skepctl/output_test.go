@@ -54,6 +54,8 @@ func TestOutputKeepsPlainText(t *testing.T) {
 		Clocks:  []models.ClusterClock{{Name: "star", Known: true, OffsetMillis: -4781, UncertaintyMillis: 3}, {Name: "x", Note: "no answer"}},
 		Joining: &models.ClusterJoining{ClusterID: id, Phase: "accepted", Message: "m"}}
 	removed := models.Cluster{NodeName: "star", Removed: &models.ClusterRemovedAs{ClusterID: id, How: "seen", At: "2026-11-30"}}
+	jail := models.Container{ID: id, Name: "jail-größe", Hostname: "j1", TemplateName: "lab-tpl", TemplateID: id, Release: "15.1-RELEASE", Pool: "zroot",
+		Provisioned: true, DesiredState: "running", CreatedAt: at}
 	for name, text := range map[string]func(io.Writer) error{
 		"system":            func(w io.Writer) error { return printSystem(w, sys) },
 		"hardware":          func(w io.Writer) error { return printHardware(w, hw) },
@@ -68,9 +70,14 @@ func TestOutputKeepsPlainText(t *testing.T) {
 		"vm list": func(w io.Writer) error {
 			return printVMs(w, models.VMList{Items: []models.VM{vm, {Name: "b", ID: id}}})
 		},
-		"vm list, empty":          func(w io.Writer) error { return printVMs(w, models.VMList{}) },
-		"vm show":                 func(w io.Writer) error { return printVM(w, vm) },
-		"vm snapshot list":        func(w io.Writer) error { return printSnapshots(w, snaps) },
+		"vm list, empty":   func(w io.Writer) error { return printVMs(w, models.VMList{}) },
+		"vm show":          func(w io.Writer) error { return printVM(w, vm) },
+		"vm snapshot list": func(w io.Writer) error { return printSnapshots(w, snaps) },
+		"jail list": func(w io.Writer) error {
+			return printJails(w, models.ContainerList{Items: []models.Container{jail, {Name: "b", ID: id}}})
+		},
+		"jail list, empty":        func(w io.Writer) error { return printJails(w, models.ContainerList{}) },
+		"jail show":               func(w io.Writer) error { return printJail(w, jail) },
 		"cluster show":            func(w io.Writer) error { printCluster(w, cluster); return nil },
 		"cluster show, removed":   func(w io.Writer) error { printCluster(w, removed); return nil },
 		"cluster guests":          func(w io.Writer) error { printGuests(w, guests); return nil },
@@ -115,7 +122,7 @@ func TestOutputKeepsPlainText(t *testing.T) {
 			calls += len(regexp.MustCompile(`output\(e, `).FindAll(b, -1))
 		}
 	}
-	if calls != 19 {
+	if calls != 25 {
 		t.Errorf("output is called %d times: add the new printer to these tests", calls)
 	}
 }
@@ -128,6 +135,7 @@ func TestActionTexts(t *testing.T) {
 	vm := models.VM{ID: id, Name: "größe"}
 	task := models.Task{ID: "task-9", Type: "vm.x", Status: models.TaskPending}
 	snap := models.Snapshot{ID: fakeSnapID, Name: "s1", Consistency: "crash_consistent"}
+	jail := models.Container{ID: id, Name: "jäil"}
 	at := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	s.other = func(w http.ResponseWriter, r *http.Request) bool {
 		path := strings.TrimPrefix(r.URL.Path, client.Prefix)
@@ -146,6 +154,18 @@ func TestActionTexts(t *testing.T) {
 			v = models.VMCreated{VM: models.VM{ID: fakeCloneID, Name: "c2"}, Task: task}
 		case "POST /vms/" + id + "/actions", "DELETE /vms/" + id, "POST /vms/" + id + "/snapshots/" + fakeSnapID + "/rollback", "DELETE /vms/" + id + "/snapshots/" + fakeSnapID:
 			v = task
+		case "GET /containers":
+			code, v = 200, models.ContainerList{Items: []models.Container{jail}}
+		case "POST /containers":
+			v = models.ContainerCreated{Container: jail, Task: task}
+		case "GET /containers/" + id + "/snapshots":
+			code, v = 200, models.SnapshotList{Items: []models.Snapshot{snap}}
+		case "POST /containers/" + id + "/clone":
+			v = models.ContainerCreated{Container: models.Container{ID: fakeCloneID, Name: "c2"}, Task: task}
+		case "POST /containers/" + id + "/actions", "DELETE /containers/" + id:
+			v = task
+		case "GET /containers/" + id + "/console-log":
+			code, v = 200, models.ContainerConsoleLog{Text: "boot\nok"}
 		case "POST /cluster/admissions":
 			code, v = 200, models.ClusterAdmission{Admission: "skep-adm1.x", NodeID: id, Name: "wu", Address: "192.0.2.9:8444", Pin: "sha256:a", ExpiresAt: at}
 		case "DELETE /cluster/admissions/wu":
@@ -178,6 +198,11 @@ func TestActionTexts(t *testing.T) {
 		{[]string{"vm", "snapshot", "rollback", "größe", "s1"}, "", "vm.x s1 of größe: task task-9 is pending\n"},
 		{[]string{"vm", "snapshot", "delete", "größe", "s1"}, "", "vm.x s1 of größe: task task-9 is pending\n"},
 		{[]string{"vm", "clone", "größe", "c2", "--snapshot", "s1"}, "", "VM c2 (" + fakeCloneID + ") cloned from größe; task task-9 is pending\n" + cloneNote + "\n"},
+		{[]string{"jail", "create", "-f", "-"}, `{"name":"x","template_id":"` + fakeTemplateID + `"}`, "jail jäil (" + id + ") created; task task-9 is pending\n"},
+		{[]string{"jail", "start", "jäil"}, "", "vm.x jäil: task task-9 is pending\n"},
+		{[]string{"jail", "delete", "jäil"}, "", "vm.x jäil: task task-9 is pending\n"},
+		{[]string{"jail", "clone", "jäil", "c2", "--snapshot", "s1"}, "", "jail c2 (" + fakeCloneID + ") cloned from jäil; task task-9 is pending\n" + jailCloneNote + "\n"},
+		{[]string{"jail", "console-log", "jäil"}, "", "boot\nok\n"},
 		{[]string{"cluster", "admit", "line"}, "", "Admitted wu\n  Node ID:  " + id + "\n  Address:  192.0.2.9:8444\n  Key pin:  sha256:a\n  Until:    2026-11-30T12:00:00Z\n" +
 			"Compare this pin with the one the host shows on its own console (skep-cluster status there) before you join.\n" +
 			"If they differ, withdraw the admission: skepctl cluster withdraw wu\nThe admission, to paste on that host:\n  skep-adm1.x\n" +

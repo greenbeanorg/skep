@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -45,7 +46,26 @@ var (
 	sharedOnce sync.Once
 	sharedEnv  *env
 	sharedErr  error
+	// sharedDir is the shared stack's directory, removed by TestMain.
+	sharedDir string
 )
+
+// TestMain stops the shared identity stack and removes its directory
+// once the tests are done: it is not a t.TempDir (it outlives every test),
+// and it was left behind in the temporary directory on every run.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if sharedEnv != nil {
+		sharedEnv.stop()
+		sharedEnv.db.Close()
+	}
+	if sharedDir != "" {
+		if err := os.RemoveAll(sharedDir); err != nil {
+			fmt.Fprintln(os.Stderr, "removing the shared test directory:", err)
+		}
+	}
+	os.Exit(code)
+}
 
 // newEnv builds an identity stack with an admin, an operator, and a
 // viewer, each with a bearer session.
@@ -117,6 +137,7 @@ func shared(t *testing.T) *env {
 			sharedErr = err
 			return
 		}
+		sharedDir = dir
 		sharedEnv, sharedErr = newEnv(dir)
 	})
 	if sharedErr != nil {
