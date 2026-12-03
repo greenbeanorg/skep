@@ -854,6 +854,21 @@ func (s *state) apply(e Entry, index uint64) (change, error) {
 func (m *Machine) View() View {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.viewLocked()
+}
+
+// ViewAndOp returns the view and the index that applied an operation ID,
+// read under one lock: a decision from both never sees an entry in one
+// and not yet in the other.
+func (m *Machine) ViewAndOp(opID string) (View, uint64, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	i, ok := m.ops[opID]
+	return m.viewLocked(), i, ok
+}
+
+// viewLocked builds the view; m.mu is held.
+func (m *Machine) viewLocked() View {
 	v := View{ClusterID: m.st.clusterID, Epoch: m.st.epoch, AppliedIndex: m.applied, MembershipIndex: m.memIndex,
 		RemovedIndex: m.st.removedIndex, Members: m.st.sortedMembers(), Pendings: m.st.sortedPendings()}
 	if m.stalled != nil {

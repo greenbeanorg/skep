@@ -179,7 +179,7 @@ func (s *Service) rotationState() *RotateState {
 
 func (s *Service) setRotation(r *RotateState) {
 	s.mu.Lock()
-	s.rotation = r
+	s.rotation, s.rotStuck = r, ""
 	s.mu.Unlock()
 }
 
@@ -441,6 +441,12 @@ func (s *Service) rotationEnded(r RotateState, step string) {
 		s.log.Error("key rotation ended, but node.key on disk does not have the pin it kept; node.key.next is kept", "step", step, "pin", pin)
 		return
 	}
+	// D4 of the 2026-12-03 sweep: never while this node's applied member
+	// entry pins the next key and node.key is not it.
+	if m, ok := s.machine.Member(s.cfg.NodeID); ok && pin != r.NewPin && (m.Pin == r.NewPin || m.NextPin == r.NewPin) {
+		s.log.Error("key rotation ended, but this node's member entry pins the next key; node.key.next is kept", "step", step, "new_pin", r.NewPin)
+		return
+	}
 	if err := layout.RemoveFile(filepath.Join(s.dataDir, nodekey.NextKeyFile)); err != nil {
 		s.log.Error("key rotation ended, and node.key.next could not be deleted; retrying", "error", err)
 		return
@@ -478,7 +484,16 @@ func (s *Service) rotateStep(ctx context.Context) {
 		s.rotMu.Unlock()
 		return
 	}
-	view := s.machine.View()
+	// One read for every decision below (D1 of the 2026-12-03 sweep): with
+	// two, this node's own add could apply between them, and the step
+	// would end the rotation as aborted while the entry pins the new key.
+	view, _, added := s.machine.ViewAndOp(r.OpID)
+	s.mu.Lock()
+	hook := s.afterRotateView
+	s.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	if view.Stalled != nil || s.acceptedNow().source != "state machine" {
 		return
 	}
@@ -486,7 +501,6 @@ func (s *Service) rotateStep(ctx context.Context) {
 	if !ok {
 		return // removed: removed mode and leave --wipe take it from here
 	}
-	_, added := s.machine.OpIndex(r.OpID)
 	switch {
 	case self.Pin == r.NewPin && self.NextPin == "":
 		// Step 5: this node applied member.key_done keep new.
@@ -498,7 +512,23 @@ func (s *Service) rotateStep(ctx context.Context) {
 			s.log.Error("the rotation ended keeping the old pin, but this node already switched to its new key", "old_pin", r.OldPin)
 			return
 		}
-		s.rotationEnded(*r, "aborted")
+		// Only an abort this node asked for (phase aborting on disk, read
+		// again under rotMu) ends with keep old; anything else is left.
+		s.rotMu.Lock()
+		defer s.rotMu.Unlock()
+		cur := s.rotationState()
+		if cur == nil || cur.OpID != r.OpID {
+			return
+		}
+		if cur.Phase != PhaseAborting {
+			why := fmt.Sprintf("this node's member entry ended its rotation keeping the old pin %s, but rotate.json is in phase %s, not aborting; node.key.next and rotate.json are kept", r.OldPin, cur.Phase)
+			s.mu.Lock()
+			s.rotStuck = why
+			s.mu.Unlock()
+			s.log.Error("key rotation: "+why, "new_pin", r.NewPin)
+			return
+		}
+		s.rotationEnded(*cur, "aborted")
 		return
 	}
 	if r.Phase == PhaseAborting {
@@ -689,7 +719,7 @@ func (s *Service) keyAddAsLeader(from raftnet.Peer, req keyAddRequest) (any, err
 	if from.Kind != raftnet.KindMember {
 		return nil, refusedErr("only a member rotates its key")
 	}
-	view := s.machine.View()
+	view, _, done := s.machine.ViewAndOp(req.OpID)
 	mem, ok := memberOf(view, from.NodeID)
 	if !ok || mem.State != clusterstate.StateMember {
 		return nil, refusedErr("this node is not a member in state member")
@@ -697,7 +727,7 @@ func (s *Service) keyAddAsLeader(from raftnet.Peer, req keyAddRequest) (any, err
 	if mem.NextPin == req.NextPin {
 		return keyAddAnswer{AddIndex: mem.KeyAddIndex}, nil // a repeat
 	}
-	if _, done := s.machine.OpIndex(req.OpID); done {
+	if done {
 		return nil, refusedErr("the rotation with this operation ID has already ended")
 	}
 	for _, m := range view.Members {
@@ -751,7 +781,8 @@ func (s *Service) keyAbortAsLeader(from raftnet.Peer, req keyAbortRequest) (any,
 	if err := s.getStore().Barrier(); err != nil {
 		return nil, applyError(fmt.Errorf("%w (%v)", store.ErrOutcomeUnknown, err))
 	}
-	mem, ok := s.machine.Member(from.NodeID)
+	view, _, done := s.machine.ViewAndOp(req.OpID)
+	mem, ok := memberOf(view, from.NodeID)
 	if !ok {
 		return nil, refusedErr("this node is not a member")
 	}
@@ -769,7 +800,7 @@ func (s *Service) keyAbortAsLeader(from raftnet.Peer, req keyAbortRequest) (any,
 		}
 		return keyAbortAnswer{Result: abortProposed}, nil
 	}
-	if _, done := s.machine.OpIndex(req.OpID); done {
+	if done {
 		return keyAbortAnswer{Result: abortFinished}, nil
 	}
 	return keyAbortAnswer{Result: abortNotAdded}, nil
