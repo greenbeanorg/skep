@@ -595,7 +595,11 @@ Every hash and every link checks out.
 ```
 
 It exits 0 when everything checks out and 1 with `BROKEN: <file> line
-<n>: <reason>` otherwise (2 for a usage error). `-dir DIR` checks a copy.
+<n>: <reason>` otherwise (2 for a usage error). The first month boundary
+was checked on the lab on 2026-12-03: each member's November segment was
+sealed and verified, and its December segment began with the first
+record written after the UTC month changed
+([results](../../tests/integration/audit/results/december-20261203.md)). `-dir DIR` checks a copy.
 A segment that is a symbolic link, a FIFO or anything but a regular file
 is a break ("not a regular file"); it is not followed or read.
 The audit is written by `skep-cluster` itself, so a compromised node can
