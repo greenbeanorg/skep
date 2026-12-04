@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -264,8 +265,11 @@ func TestStalledEntryIsAppliedAfterAnUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	clusterstate.Supported[future] = 1
-	t.Cleanup(func() { delete(clusterstate.Supported, future) })
+	shipped := clusterstate.Levels
+	upgraded := maps.Clone(shipped[0])
+	upgraded[future] = 1
+	clusterstate.Levels = []map[string]int{upgraded}
+	t.Cleanup(func() { clusterstate.Levels = shipped })
 	n = openLeader(t, dir)
 	defer n.Close()
 	if err := n.Barrier(); err != nil {
