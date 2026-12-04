@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
@@ -27,9 +25,6 @@ type SupportsRequest struct {
 type SupportsAnswer struct {
 	Supported bool `json:"supported"`
 }
-
-// supportsTimeout bounds each supports call of the guard (D8).
-const supportsTimeout = 5 * time.Second
 
 // handleSupports answers whether this build applies the type and version.
 func handleSupports(body json.RawMessage) (any, error) {
@@ -98,62 +93,19 @@ func (s *Service) handleAPIKey(ctx context.Context, from raftnet.Peer, body json
 	return res, toPeerError(err)
 }
 
-// supportsGuard is D8's guard (step 8e-1), for an entry type and version
-// (step 8f-2, D6): every other member entry, whatever its state, must
-// answer supports for it with true, in this call. A build without the type
-// stops its state machine at such an entry. It returns "" when every one
-// did, or the first member (by ID) that did not, with why.
-func (s *Service) supportsGuard(ctx context.Context, typ string, version int) string {
-	var others []clusterstate.Member
-	for _, m := range s.machine.View().Members {
-		if m.ID != s.cfg.NodeID {
-			others = append(others, m)
-		}
-	}
-	why := make([]string, len(others))
-	var wg sync.WaitGroup
-	for i, m := range others {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			cctx, cancel := context.WithTimeout(ctx, supportsTimeout)
-			defer cancel()
-			var a SupportsAnswer
-			err := s.callMember(cctx, m, raftnet.OpSupports, SupportsRequest{Type: typ, Version: version}, &a)
-			var pe *raftnet.PeerError
-			switch {
-			case err == nil && a.Supported:
-			case err == nil:
-				why[i] = fmt.Sprintf("its build does not apply %s version %d", typ, version)
-			case errors.As(err, &pe) && pe.Code == raftnet.CodeForbidden:
-				why[i] = "its build does not know the operation (an earlier build): upgrade it first"
-			default:
-				why[i] = "it did not answer: " + err.Error()
-			}
-		}()
-	}
-	wg.Wait()
-	for i, m := range others {
-		if why[i] != "" {
-			return m.Name + " (" + m.ID + "): " + why[i]
-		}
-	}
-	return ""
-}
-
 // apiKeyStatus is the HTTP status of a member.api_key refusal code.
 var apiKeyStatus = map[string]int{
 	clusterstate.CodeNotFound: http.StatusNotFound,
 	clusterstate.CodeInvalid:  http.StatusConflict,
 }
 
-// apiKeyAsLeader writes the entry for node, after the guard. Its
+// apiKeyAsLeader writes the entry for node, if the cluster's feature
+// level allows it (step 8g-1, D5: it replaced the guard of step 8e-1). Its
 // operation ID is apikey:<node>:<op_id>, so that no node's request can
 // make another node's a duplicate.
 func (s *Service) apiKeyAsLeader(ctx context.Context, req peerapi.APIKeyRequest, node string) (peerapi.APIKeyResult, error) {
-	if who := s.supportsGuard(ctx, clusterstate.TypeMemberAPIKey, 1); who != "" {
-		return peerapi.APIKeyResult{}, &localapi.OpError{HTTPStatus: http.StatusServiceUnavailable, Code: raftnet.CodeUnavailable,
-			Message: "not every member can apply member.api_key: " + who + "; nothing was written"}
+	if err := s.mayWrite(clusterstate.TypeMemberAPIKey, 1); err != nil {
+		return peerapi.APIKeyResult{}, err
 	}
 	e, err := clusterstate.NewEntry(clusterstate.TypeMemberAPIKey, "apikey:"+node+":"+req.OpID, "node:"+node, node,
 		clusterstate.MemberAPIKey{NodeID: node, APIPin: req.Pin, At: s.now().Unix()})

@@ -98,8 +98,9 @@ var maintenanceStatus = map[string]int{
 	clusterstate.CodeInvalid:  http.StatusConflict,
 }
 
-// maintenanceAsLeader finds the member, asks every other member whether
-// its build applies the entry (the guard), and writes it.
+// maintenanceAsLeader finds the member and writes the entry, if the
+// cluster's feature level allows it (step 8g-1, D5: it replaced the guard
+// of step 8f-2).
 func (s *Service) maintenanceAsLeader(ctx context.Context, req forwardMaintenance, origin string) (memberapi.MaintenanceResult, error) {
 	var none memberapi.MaintenanceResult
 	var mem clusterstate.Member
@@ -111,9 +112,8 @@ func (s *Service) maintenanceAsLeader(ctx context.Context, req forwardMaintenanc
 	if mem.ID == "" {
 		return none, &localapi.OpError{HTTPStatus: http.StatusNotFound, Code: clusterstate.CodeNotFound, Message: "no member named " + req.Name}
 	}
-	if who := s.supportsGuard(ctx, clusterstate.TypeMemberMaintenance, 1); who != "" {
-		return none, &localapi.OpError{HTTPStatus: http.StatusServiceUnavailable, Code: raftnet.CodeUnavailable,
-			Message: "not every member can apply member.maintenance: " + who + "; nothing was written"}
+	if err := s.mayWrite(clusterstate.TypeMemberMaintenance, 1); err != nil {
+		return none, err
 	}
 	opID := "maintenance:" + mem.ID + ":" + req.OpID
 	e, err := clusterstate.NewEntry(clusterstate.TypeMemberMaintenance, opID, req.Actor, origin,

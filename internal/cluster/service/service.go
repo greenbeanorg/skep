@@ -144,9 +144,10 @@ type Service struct {
 	// clockOp is the operation name of the clock request; a test sets an
 	// unknown one to get the answer a build without it gives.
 	clockOp string
-	// noSupports is a test hook: this node answers supports as a build
-	// before step 8e-1 does (an unknown operation).
-	noSupports bool
+	// featuresAnswer is a test hook: when set, this node answers the
+	// features peer operation with its max, or as a build before step
+	// 8g-1 does (an unknown operation) when forbidden is true.
+	featuresAnswer func() (max int, forbidden bool)
 	// seen is, per node, the pin its last successful connection to or
 	// from this node used (D1).
 	seen map[string]pinSeen
@@ -738,6 +739,8 @@ func (s *Service) Status(context.Context) localapi.Status {
 		Rotations:           s.rotationProgress(view),
 		KeysSeen:            s.keysSeen(view),
 		Build:               v.Version + "+" + v.Commit,
+		FeatureLevel:        view.FeatureLevel,
+		MaxFeatureLevel:     s.machine.MaxFeatureLevel(),
 	}
 	if servers, err := st.Servers(); err == nil {
 		out.Servers = servers

@@ -162,6 +162,10 @@ type Record struct {
 	// (step 8f-2, D4). Omitted for every other entry, so every record of
 	// an earlier build still verifies.
 	Maintenance string `json:"maintenance,omitempty"`
+	// FeatureLevel is a cluster.feature_level entry's level, as a number
+	// (step 8g-1, D14). Omitted for every other entry, so every record of
+	// an earlier build still verifies.
+	FeatureLevel int `json:"feature_level,omitempty"`
 	// Outcome is applied, refused or duplicate; Reason is why it was
 	// refused and Code the refusal's code, where it has one.
 	Outcome string `json:"outcome,omitempty"`
@@ -637,7 +641,7 @@ func (l *Log) AuditEntry(a clusterstate.AuditEntry) error {
 		UserID: a.UserID, Username: a.Username, Role: a.Role, UserDisabled: a.UserDisabled, Count: a.Count,
 		Usernames: a.Usernames, Code: a.Code, GuestID: a.GuestID, GuestKind: a.GuestKind, GuestName: a.GuestName, GuestOwner: a.GuestOwner,
 		Guests: a.Guests, GuestCount: a.GuestCount, ReservationCount: a.ReservationCount, APIPin: a.APIPin,
-		Maintenance: a.Maintenance})
+		Maintenance: a.Maintenance, FeatureLevel: a.FeatureLevel})
 }
 
 // AuditSnapshot implements clusterstate.AuditWriter: a snapshot installed

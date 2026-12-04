@@ -100,6 +100,9 @@ type View struct {
 	RemovedIndex uint64
 	// Stalled is set when the machine met an entry it cannot apply.
 	Stalled *Stall
+	// FeatureLevel is the cluster's feature level, 1 until it is raised
+	// (step 8g-1, D13).
+	FeatureLevel int
 }
 
 // Membership is what the applied-membership file holds (ADR 0013
@@ -166,6 +169,9 @@ type AuditEntry struct {
 	// Maintenance is a member.maintenance entry's value, "on" or "off"
 	// (step 8f-2, D4).
 	Maintenance string
+	// FeatureLevel is a cluster.feature_level entry's level (step 8g-1,
+	// D14).
+	FeatureLevel int
 }
 
 // AuditWriter makes a log entry's record durable before the machine
@@ -231,12 +237,16 @@ type state struct {
 	guests       map[string]Guest
 	reservations map[string]Reservation
 	guestsIndex  uint64
+	// featureLevel is the cluster's feature level; 0 means 1 (step
+	// 8g-1, D13).
+	featureLevel int
 }
 
 func (s state) clone() state {
 	return state{clusterID: s.clusterID, epoch: s.epoch, members: maps.Clone(s.members), pendings: maps.Clone(s.pendings),
 		removedIndex: s.removedIndex, users: maps.Clone(s.users), usersIndex: s.usersIndex,
-		guests: maps.Clone(s.guests), reservations: maps.Clone(s.reservations), guestsIndex: s.guestsIndex}
+		guests: maps.Clone(s.guests), reservations: maps.Clone(s.reservations), guestsIndex: s.guestsIndex,
+		featureLevel: s.featureLevel}
 }
 
 func (s state) sortedMembers() []Member {
@@ -275,6 +285,9 @@ type Machine struct {
 	// onUsers is called, without the lock, after an entry that changed
 	// the users and after a restore.
 	onUsers func()
+	// levels is the feature level table of the build that created the
+	// machine (Levels; step 8g-1, D2).
+	levels []map[string]int
 }
 
 // SetAuditWriter installs the cluster audit. It must be set before the
@@ -309,6 +322,13 @@ func auditOf(st state, e Entry, index uint64, outcome, reason string) AuditEntry
 		if e.Type == TypeMemberMaintenance {
 			a.Maintenance = describeMaintenance(e)
 		}
+		if e.Type == TypeClusterFeatureLevel {
+			var d struct {
+				At int64 `json:"at"`
+			}
+			_ = json.Unmarshal(e.Data, &d)
+			a.FeatureLevel, a.At = featureLevelOf(e), d.At
+		}
 	}
 	if e.Type == TypeClusterInit && a.Epoch == 0 && outcome == "applied" {
 		a.Epoch = 1
@@ -319,7 +339,7 @@ func auditOf(st state, e Entry, index uint64, outcome, reason string) AuditEntry
 // New returns an empty machine.
 func New() *Machine {
 	return &Machine{st: state{members: map[string]Member{}, pendings: map[string]Pending{}, users: map[string]User{},
-		guests: map[string]Guest{}, reservations: map[string]Reservation{}}, ops: map[string]uint64{}}
+		guests: map[string]Guest{}, reservations: map[string]Reservation{}}, ops: map[string]uint64{}, levels: Levels}
 }
 
 // SetMembershipWriter installs the writer of the applied-membership file.
@@ -363,7 +383,7 @@ func (m *Machine) apply(index uint64, raw []byte) (Result, func()) {
 	if err != nil {
 		return stall(err.Error())
 	}
-	max, ok := Supported[e.Type]
+	max, ok := m.levels[len(m.levels)-1][e.Type]
 	if !ok {
 		return stall(fmt.Sprintf("entry type %q is unknown to this build", e.Type))
 	}
@@ -381,7 +401,17 @@ func (m *Machine) apply(index uint64, raw []byte) (Result, func()) {
 		return Result{Duplicate: true, Entry: e, Index: index, OpIndex: first}, nil
 	}
 	next := m.st.clone()
-	ch, err := next.apply(e, index)
+	// Step 8g-1, D4: an entry the cluster's current feature level does not
+	// allow is refused, the same on every node.
+	err = m.levelRefusal(e.Type, e.Version)
+	var ch change
+	switch {
+	case err != nil:
+	case e.Type == TypeClusterFeatureLevel:
+		ch, err = next.applyFeatureLevel(e, len(m.levels))
+	default:
+		ch, err = next.apply(e, index)
+	}
 	var bad *malformedError
 	if errors.As(err, &bad) {
 		return stall(bad.Error())
@@ -870,7 +900,7 @@ func (m *Machine) ViewAndOp(opID string) (View, uint64, bool) {
 // viewLocked builds the view; m.mu is held.
 func (m *Machine) viewLocked() View {
 	v := View{ClusterID: m.st.clusterID, Epoch: m.st.epoch, AppliedIndex: m.applied, MembershipIndex: m.memIndex,
-		RemovedIndex: m.st.removedIndex, Members: m.st.sortedMembers(), Pendings: m.st.sortedPendings()}
+		RemovedIndex: m.st.removedIndex, Members: m.st.sortedMembers(), Pendings: m.st.sortedPendings(), FeatureLevel: m.st.level()}
 	if m.stalled != nil {
 		s := *m.stalled
 		v.Stalled = &s
@@ -910,10 +940,12 @@ func (m *Machine) AppliedIndex() (uint64, bool) {
 // API pin (format 7, step 8e-1, D5, is written only once a member has
 // one; the members already carry the field); format 7 no maintenance flag
 // (format 8, step 8f-2, D3, is written only while a member is in
-// maintenance). All are still read.
+// maintenance); format 8 no feature level (format 9, step 8g-1, D13, is
+// written only while the level is above 1). All are still read.
 const (
-	snapshotFormatAPIPin = 7
-	snapshotFormat       = 8
+	snapshotFormatAPIPin      = 7
+	snapshotFormatMaintenance = 8
+	snapshotFormat            = 9
 )
 
 type snapshot struct {
@@ -936,6 +968,8 @@ type snapshot struct {
 	Guests       []Guest       `json:"guests,omitempty"`
 	Reservations []Reservation `json:"reservations,omitempty"`
 	GuestsIndex  uint64        `json:"guests_index,omitempty"`
+	// Format 9 (step 8g-1, D13): the feature level, only above 1.
+	FeatureLevel int `json:"feature_level,omitempty"`
 	// Stalled is read from snapshots written by the first 8a build and
 	// ignored; it is never written. A stall belongs to the running build,
 	// not to the state: a later build that can apply the entry must.
@@ -999,7 +1033,20 @@ func (m *Machine) Snapshot() ([]byte, error) {
 	// Format 8 only while a member is in maintenance (step 8f-2, D3), so
 	// that an 8f-1 build reads a snapshot of a cluster without one.
 	if maintenance {
-		s.Format = snapshotFormat
+		s.Format = snapshotFormatMaintenance
+	}
+	// Format 9 only while the feature level is above 1 (step 8g-1, D13),
+	// so that an 8f-2 build reads a level-1 cluster's snapshot. Format 9
+	// carries everything format 6 does.
+	if m.st.level() > 1 {
+		if s.Format < 6 {
+			s.Format, s.Users, s.UsersIndex, s.Forgot = 6, m.st.sortedUsers(), m.st.usersIndex, m.forgot
+			s.Guests, s.Reservations, s.GuestsIndex = m.st.sortedGuests(), m.st.sortedReservations(), m.st.guestsIndex
+			for i := range s.Guests {
+				s.Guests[i].Flagged = false
+			}
+		}
+		s.Format, s.FeatureLevel = snapshotFormat, m.st.level()
 	}
 	return json.Marshal(s)
 }
@@ -1036,9 +1083,14 @@ func (m *Machine) Restore(r io.Reader) error {
 	if s.Format < 1 || s.Format > snapshotFormat {
 		return fmt.Errorf("clusterstate: snapshot format %d is unknown to this build", s.Format)
 	}
+	if s.FeatureLevel < 0 || s.FeatureLevel > len(m.levels) {
+		// Step 8g-1, D3's rule for a snapshot: a build never goes on at
+		// a level it cannot honour.
+		return fmt.Errorf("clusterstate: the snapshot is at feature level %d; this build supports feature levels up to %d", s.FeatureLevel, len(m.levels))
+	}
 	st := state{clusterID: s.ClusterID, epoch: s.Epoch, members: map[string]Member{}, pendings: map[string]Pending{}, removedIndex: s.RemovedIndex,
 		users: map[string]User{}, usersIndex: s.UsersIndex,
-		guests: map[string]Guest{}, reservations: map[string]Reservation{}, guestsIndex: s.GuestsIndex}
+		guests: map[string]Guest{}, reservations: map[string]Reservation{}, guestsIndex: s.GuestsIndex, featureLevel: s.FeatureLevel}
 	for _, u := range s.Users {
 		st.users[u.ID] = u
 	}

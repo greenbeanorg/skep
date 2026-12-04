@@ -108,13 +108,14 @@ func (s *Service) HandlePeer(ctx context.Context, op string, from raftnet.Peer, 
 		}
 		return s.handleGuestsWrite(from, body)
 	case raftnet.OpSupports:
-		s.mu.Lock()
-		old := s.noSupports
-		s.mu.Unlock()
-		if old {
-			return nil, &raftnet.PeerError{Code: raftnet.CodeForbidden, Message: `the operation "supports" is not open to a member key`}
-		}
 		return handleSupports(body)
+	case raftnet.OpFeatures:
+		return s.handleFeatures(body)
+	case raftnet.OpFeatureLevel:
+		if s.isRemoved() {
+			return nil, &raftnet.PeerError{Code: raftnet.CodeUnavailable, Message: "this node was removed from the cluster"}
+		}
+		return s.handleFeatureLevel(ctx, from, body)
 	case raftnet.OpAPIKey:
 		if s.isRemoved() {
 			return nil, &raftnet.PeerError{Code: raftnet.CodeUnavailable, Message: "this node was removed from the cluster"}
@@ -224,6 +225,15 @@ func (s *Service) handleJoin(from raftnet.Peer, req JoinRequest) (any, error) {
 		return nil, &raftnet.PeerError{Code: raftnet.CodeRefused, Message: "this node has no pending entry"}
 	case now >= pending.ExpiresAt:
 		return nil, &raftnet.PeerError{Code: raftnet.CodeRefused, Message: "the pending entry of this node has expired"}
+	}
+	// Step 8g-1, D12 (amended): above feature level 1 the joining host's
+	// build would have to be asked, but its first join call is made with
+	// its service, and so its listener, stopped (8g-1 facts F2). Until
+	// that is decided, no host joins a cluster above level 1; at level 1
+	// nothing is asked and the join is as before.
+	if lvl := view.FeatureLevel; lvl > 1 {
+		return nil, &raftnet.PeerError{Code: raftnet.CodeRefused, Message: fmt.Sprintf(
+			"this cluster is at feature level %d; a join into a cluster above feature level 1 cannot check the joining host's build yet (ADR 0013 amendment 13); nothing was written", lvl)}
 	}
 	// Step 8d-2, D16: a host with guests: D4's limits and D3's checks
 	// b to f against this state machine, with the apply rule's text;

@@ -23,6 +23,17 @@ func maintenanceOf(n *tnode, id string) bool {
 	return m.Maintenance
 }
 
+// maintenanceRecordsFor is n's member.maintenance records of one node.
+func maintenanceRecordsFor(t *testing.T, n *tnode, id string) []audit.Record {
+	var out []audit.Record
+	for _, r := range maintenanceRecords(t, n) {
+		if r.NodeID == id {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 func maintenanceRecords(t *testing.T, n *tnode) []audit.Record {
 	var out []audit.Record
 	for _, r := range records(t, n) {
@@ -33,8 +44,8 @@ func maintenanceRecords(t *testing.T, n *tnode) []audit.Record {
 	return out
 }
 
-// D6 to D9 (step 8f-2) on three nodes: the guard with a member of an
-// earlier build and with one that does not answer, nothing written; set
+// D6 to D9 (step 8f-2) on three nodes: set and cleared while a member is
+// stopped (step 8g-1, D5: no guard); set
 // through a follower, unchanged, seen by every node and by peers-read,
 // cleared through the leader; the refusals of names, states and requests.
 func TestMaintenanceOnThreeNodes(t *testing.T) {
@@ -54,36 +65,23 @@ func TestMaintenanceOnThreeNodes(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	// The guard: a member whose build answers supports with an unknown
-	// operation, then one that does not answer. Both through a follower
-	// and on the leader, for a set and for a clear; nothing is written.
-	third.svc.mu.Lock()
-	third.svc.noSupports = true
-	third.svc.mu.Unlock()
-	before := leader.st.Stats().CommitIndex
-	for _, on := range []*tnode{member, leader} {
-		for _, v := range []bool{true, false} {
-			_, err := on.svc.Maintenance(ctx, maintenanceReq(member.name, v))
-			oe := opError(t, err, "unavailable")
-			if oe.HTTPStatus != 503 || !strings.Contains(oe.Message, third.name) || !strings.Contains(oe.Message, "earlier build") ||
-				!strings.Contains(oe.Message, "member.maintenance") || !strings.Contains(oe.Message, "nothing was written") {
-				t.Fatalf("message %q", oe.Message)
-			}
-		}
-	}
-	third.svc.mu.Lock()
-	third.svc.noSupports = false
-	third.svc.mu.Unlock()
+	// Step 8g-1, D5, D20: the guard is gone. With one of the three stopped
+	// (quorum holds), maintenance is set on a member and cleared again,
+	// and both are written; the stopped member catches up.
 	h.stop(third)
-	_, err := member.svc.Maintenance(ctx, maintenanceReq(member.name, true))
-	if oe := opError(t, err, "unavailable"); !strings.Contains(oe.Message, "did not answer") || !strings.Contains(oe.Message, third.name) {
-		t.Fatalf("message %q", oe.Message)
-	}
-	if maintenanceOf(leader, member.id) || len(maintenanceRecords(t, leader)) != 0 || leader.st.Stats().CommitIndex != before {
-		t.Fatalf("a guarded request was written (commit %d, then %d)", before, leader.st.Stats().CommitIndex)
+	var err error
+	for _, v := range []bool{true, false} {
+		h.eventually("maintenance written with "+third.name+" stopped", 30*time.Second, func() bool {
+			_, err = leader.svc.Maintenance(ctx, maintenanceReq(member.name, v))
+			return err == nil
+		})
+		h.eventually(member.name+" applied it", 20*time.Second, func() bool { return maintenanceOf(member, member.id) == v })
 	}
 	h.start(third)
 	h.eventually(third.name+" back", 60*time.Second, func() bool { return third.st.Stats().LeaderID != "" })
+	for _, n := range nodes {
+		h.eventually(n.name+" has both records", 30*time.Second, func() bool { return len(maintenanceRecordsFor(t, n, member.id)) == 2 })
+	}
 
 	// Set through a follower, for another member.
 	var res memberapi.MaintenanceResult
@@ -97,7 +95,7 @@ func TestMaintenanceOnThreeNodes(t *testing.T) {
 	}
 	for _, n := range nodes {
 		h.eventually(n.name+" applied it", 20*time.Second, func() bool { return maintenanceOf(n, third.id) })
-		recs := maintenanceRecords(t, n)
+		recs := maintenanceRecordsFor(t, n, third.id)
 		if len(recs) != 1 || recs[0].Maintenance != "on" || recs[0].Actor != "user:andy" || recs[0].RequestID != "req-1" || recs[0].Origin != member.id ||
 			recs[0].NodeID != third.id || recs[0].Name != third.name || recs[0].OpID != res.OpID || recs[0].EntryTime == 0 {
 			t.Fatalf("%s: %+v", n.name, recs)

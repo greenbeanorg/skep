@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,7 +27,12 @@ const clusterUsage = `usage:
         the cluster ID on the terminal
   skepctl cluster maintenance on|off NAME [--json] [--server HOST]
         put a member into maintenance, or take it out: its agent then refuses
-        every new task except stops`
+        every new task except stops
+  skepctl cluster feature-level [show] [--json] [--server HOST]
+        the cluster's feature level and the highest this node's build supports
+  skepctl cluster feature-level raise N [--cluster-id ID] [--json] [--server HOST]
+        raise the cluster's feature level; it cannot be undone. Without
+        --cluster-id, asks for the cluster ID on the terminal`
 
 // cmdCluster is "skepctl cluster" (step 8c-2, D28): the public API only.
 func cmdCluster(ctx context.Context, args []string, e env) error {
@@ -47,6 +53,8 @@ func cmdCluster(ctx context.Context, args []string, e env) error {
 		return clusterRemove(ctx, args[1:], e)
 	case "maintenance":
 		return clusterMaintenance(ctx, args[1:], e)
+	case "feature-level":
+		return clusterFeatureLevel(ctx, args[1:], e)
 	case "help", "-h", "-help", "--help":
 		fmt.Fprintln(e.stdout, clusterUsage)
 		return nil
@@ -314,4 +322,77 @@ func clusterMaintenance(ctx context.Context, args []string, e env) error {
 		fmt.Fprintf(w, "Maintenance OFF for %s: its agent accepts new tasks again; it follows within seconds. Set it with: skepctl cluster maintenance on %s\n", name, name)
 		return nil
 	})
+}
+
+// clusterFeatureLevel is "skepctl cluster feature-level [show]" and
+// "skepctl cluster feature-level raise N" (step 8g-1, D11).
+func clusterFeatureLevel(ctx context.Context, args []string, e env) error {
+	sub := "show"
+	if len(args) > 0 && (args[0] == "show" || args[0] == "raise") {
+		sub, args = args[0], args[1:]
+	}
+	f := newReadFlags("skepctl cluster feature-level "+sub, e)
+	var clusterID *string
+	want := 0
+	if sub == "raise" {
+		clusterID = f.set.String("cluster-id", "", "the cluster's ID, typed back; without it skepctl asks on the terminal")
+		want = 1
+	}
+	pos, err := f.parse(args, want)
+	if err != nil {
+		return err
+	}
+	level := 0
+	if sub == "raise" {
+		if level, err = strconv.Atoi(pos[0]); err != nil || level < 1 {
+			return fmt.Errorf("%q is not a feature level (an integer of at least 1)", clean(pos[0]))
+		}
+	}
+	s, err := connect(e, *f.server)
+	if err != nil {
+		return err
+	}
+	defer s.client.Close()
+	if sub == "show" || *clusterID == "" {
+		c, err := s.client.Cluster(ctx)
+		if err != nil {
+			return s.explain(err)
+		}
+		if sub == "show" {
+			return output(e, *f.json, c, func(w io.Writer) error { printFeatureLevel(w, c); return nil })
+		}
+		fmt.Fprintf(e.stdout, "Raise cluster %s from feature level %d to %d. It cannot be undone: every member must keep a build that supports level %d.\n",
+			clean(c.ClusterID), c.FeatureLevel, level, level)
+		typed, err := e.readLine(ctx, "Type the cluster ID to confirm: ")
+		if err != nil {
+			return fmt.Errorf("%w; or pass --cluster-id", err)
+		}
+		if strings.TrimSpace(typed) != c.ClusterID {
+			return errors.New("the cluster ID typed does not match; nothing was sent")
+		}
+	} else if c, err := s.client.Cluster(ctx); err != nil {
+		return s.explain(err)
+	} else if c.ClusterID != *clusterID {
+		return fmt.Errorf("--cluster-id %s is not this node's cluster %s; nothing was sent", clean(*clusterID), clean(c.ClusterID))
+	}
+	res, err := s.client.RaiseFeatureLevel(ctx, level)
+	if err != nil {
+		return s.explain(err)
+	}
+	return output(e, *f.json, res, func(w io.Writer) error { printFeatureLevelRaise(w, res); return nil })
+}
+
+// printFeatureLevel prints the cluster's level and this node's highest.
+func printFeatureLevel(w io.Writer, c models.Cluster) {
+	fmt.Fprintf(w, "Cluster %s: feature level %d; this node's build (%s) supports up to %d.\n", clean(c.ClusterID), c.FeatureLevel, clean(c.Build), c.MaxFeatureLevel)
+}
+
+// printFeatureLevelRaise prints a raise's answer.
+func printFeatureLevelRaise(w io.Writer, res models.ClusterFeatureLevel) {
+	if res.Outcome == "unchanged" {
+		fmt.Fprintf(w, "Cluster %s is at feature level %d already: nothing was written.\n", clean(res.ClusterID), res.After)
+		return
+	}
+	fmt.Fprintf(w, "Cluster %s: feature level %d, then %d (log index %d, operation %s, %s).\n",
+		clean(res.ClusterID), res.Before, res.After, res.Index, clean(res.OpID), clean(res.Outcome))
 }

@@ -352,6 +352,8 @@ forbidden`.
 | `peers-read` | `GET /cluster/v1/peers` | no | yes |
 | `guest-owner` | `GET /cluster/v1/guests/owner` | no | yes |
 | `maintenance` | `POST /cluster/v1/maintenance` | no | yes |
+| `feature-level` | `POST /cluster/v1/feature-level` | yes | yes |
+| `features` | `GET /cluster/v1/features` | yes | yes |
 
 `backup` (step 8f-1) is root-only: its answer holds every password hash.
 Its errors are `409 removed`, `joining` and `stalled` and `500 too_large`;
@@ -454,8 +456,10 @@ phase.
 | `users-write` (passed to the leader, step 8c-1) | no | no | yes | no | the leader answers only after its barrier of the current term |
 | `guests-write` (passed to the leader, step 8d-1) | no | no | yes | no | the leader answers only after its barrier of the current term; the entry's owner is the node of the calling key, never the body |
 | `supports` (whether this build applies an entry type and version, step 8e-1) | no | yes | yes | yes | |
-| `api-key` (passed to the leader, step 8e-1) | no | no | yes | no | the leader answers only after its barrier and after every other member answered `supports` with true; the node is the calling key's, never the body |
-| `maintenance` (passed to the leader, step 8f-2) | no | no | yes | no | the leader answers only after its barrier and after every other member answered `supports` with true; the node it names, the actor and the request ID are the body's |
+| `api-key` (passed to the leader, step 8e-1) | no | no | yes | no | the leader answers only after its barrier, if the cluster's feature level allows the entry (step 8g-1; until then a guard asked every member `supports`); the node is the calling key's, never the body |
+| `maintenance` (passed to the leader, step 8f-2) | no | no | yes | no | the leader answers only after its barrier, if the cluster's feature level allows the entry (step 8g-1); the node it names, the actor and the request ID are the body's |
+| `features` (this build's highest feature level, step 8g-1) | no | yes | yes | yes | |
+| `feature-level` (a raise passed to the leader, step 8g-1) | no | no | yes | no | the leader answers only after its barrier; the level, the actor and the request ID are the body's, the origin is the calling key's node |
 
 The table is `raftnet.Operations`; the tests are driven from it. On a
 joining node that its own membership does not list yet, the admission's
@@ -1037,7 +1041,7 @@ their paths):
 
 | Operation | Caller | What it does |
 |---|---|---|
-| `api-key` | skep only | registers this node's API pin (`{pin, op_id}`); refused on a joining or removed node, without a listen address (`409 no_listen_address`), with a pin or operation ID that is not valid (`400`), and `503 unavailable` while a member cannot apply the entry |
+| `api-key` | skep only | registers this node's API pin (`{pin, op_id}`); refused on a joining or removed node, without a listen address (`409 no_listen_address`), with a pin or operation ID that is not valid (`400`), and `409 invalid` while the cluster's feature level does not allow the entry (step 8g-1; it was `503 unavailable` while a member could not apply it, the guard of step 8e-1) |
 | `peers-read` | skep only | the long poll of the peers (`after`, `wait` 0 to 5) |
 | `guest-owner` | skep only | one guest's kind and owner by its ID (`id`) |
 
@@ -1047,7 +1051,7 @@ keys that may call them):
 | Operation | Body | Answer |
 |---|---|---|
 | `supports` | `{type, version}` | `{supported}`: whether this build applies that entry type and version |
-| `api-key` | `{pin, op_id}` | the leader's write of `member.api_key` for the calling key's node, after its barrier and the guard |
+| `api-key` | `{pin, op_id}` | the leader's write of `member.api_key` for the calling key's node, after its barrier (and, since step 8g-1, the feature level's check instead of the guard) |
 
 The forwarding layer's refusal codes, in `Skep-Forward-Refusal` (internal,
 not in the OpenAPI document): `no_route`, `version`, `bad_envelope`,

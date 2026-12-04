@@ -129,6 +129,14 @@ const (
 	// member to the leader (step 8f-2, D8): the member it names, the actor
 	// and the request ID are the body's.
 	OpMaintenance = "maintenance"
+	// OpFeatures answers this build's highest feature level (step 8g-1,
+	// D7). A build before it answers it as an unknown operation
+	// (forbidden): "does not know feature levels".
+	OpFeatures = "features"
+	// OpFeatureLevel is a raise of the cluster's feature level passed by a
+	// member to the leader (step 8g-1, D9): the level, the actor and the
+	// request ID are the body's; the origin is the calling key's node.
+	OpFeatureLevel = "feature-level"
 )
 
 // Operation says which kinds of key may call an operation.
@@ -174,6 +182,9 @@ var Operations = []Operation{
 	{Name: OpSupports, Joining: true, Member: true, Removing: true},
 	{Name: OpAPIKey, Member: true},
 	{Name: OpMaintenance, Member: true},
+	// Every key that may call status may ask for the feature level.
+	{Name: OpFeatures, Joining: true, Member: true, Removing: true},
+	{Name: OpFeatureLevel, Member: true},
 }
 
 // Allowed reports whether a key of this kind may call the operation. An

@@ -24,6 +24,10 @@ type Cluster struct {
 	Joining               *ClusterJoining   `json:"joining,omitempty"`
 	Removed               *ClusterRemovedAs `json:"removed,omitempty"`
 	Build                 string            `json:"build"`
+	// FeatureLevel is the cluster's feature level; MaxFeatureLevel is the
+	// highest this node's build supports (step 8g-1, D11).
+	FeatureLevel    int `json:"feature_level"`
+	MaxFeatureLevel int `json:"max_feature_level"`
 }
 
 // ClusterMember is one member of the cluster.
@@ -126,6 +130,25 @@ type ClusterMaintenance struct {
 	OpID        string `json:"op_id"`
 	// Outcome is applied, unchanged (the member already had the value) or
 	// duplicate.
+	Outcome string `json:"outcome"`
+}
+
+// ClusterFeatureLevelRequest is the body of POST
+// /api/v1/cluster/feature-level (step 8g-1, D11).
+type ClusterFeatureLevelRequest struct {
+	Level int `json:"level"`
+}
+
+// ClusterFeatureLevel is its answer: the level before and after. Index and
+// OpID are the entry's, empty when nothing was written.
+type ClusterFeatureLevel struct {
+	Before    int    `json:"before"`
+	After     int    `json:"after"`
+	Index     uint64 `json:"index,omitempty"`
+	ClusterID string `json:"cluster_id"`
+	OpID      string `json:"op_id,omitempty"`
+	// Outcome is applied, unchanged (the cluster was at the level; nothing
+	// was written) or duplicate.
 	Outcome string `json:"outcome"`
 }
 

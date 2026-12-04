@@ -302,7 +302,15 @@ func (n *Node) WaitLeader(ctx context.Context) error {
 // Apply writes one entry through the log and returns what applying it
 // did. ErrNotLeader means nothing was written; any other error but a
 // refusal by the state machine is ErrOutcomeUnknown.
+//
+// Every Skep entry is written here, so this is where a writer checks the
+// cluster's feature level (step 8g-1, D4): an entry the current level does
+// not allow is refused (clusterstate.ErrRefused, code invalid) and nothing
+// is written.
 func (n *Node) Apply(e clusterstate.Entry) (clusterstate.Result, error) {
+	if err := n.machine.WriteRefusal(e.Type, e.Version); err != nil {
+		return clusterstate.Result{}, err
+	}
 	raw, err := e.Encode()
 	if err != nil {
 		return clusterstate.Result{}, err

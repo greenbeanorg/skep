@@ -22,6 +22,8 @@
 //	skep-cluster key rotate --api [-wait D]  replace skep-api's node-to-node key (root)
 //	skep-cluster db backup [-dir DIR] [-keep N] [-offline]  back up the cluster store (root)
 //	skep-cluster audit verify [-dir DIR]     verify this node's cluster audit (root)
+//	skep-cluster feature-level show          show the cluster's feature level and every member's (root)
+//	skep-cluster feature-level raise N       raise the cluster's feature level (root)
 //	skep-cluster status [-json]              show the node and its cluster
 //	skep-cluster health                      show the service's health
 //	skep-cluster version
@@ -365,6 +367,8 @@ func run(ctx context.Context, args []string, e env) error {
 			return runDB(ctx, args[1:], e)
 		case "key":
 			return runKey(ctx, args[1:], e)
+		case "feature-level":
+			return runFeatureLevel(ctx, args[1:], e)
 		case "health":
 			return runHealth(ctx, args[1:], e)
 		case "test-init":
@@ -403,6 +407,8 @@ const usage = `usage:
   skep-cluster key rotate --api [-wait D]                      replace skep-api's node-to-node key (root, on a member)
   skep-cluster db backup [-dir DIR] [-keep N] [-offline]       back up the cluster store under /var/db/skep/backup (root)
   skep-cluster audit verify [-dir DIR]                         verify this node's cluster audit (root, read-only)
+  skep-cluster feature-level show                              the cluster's feature level, this build's and every member's (root, read-only)
+  skep-cluster feature-level raise [-cluster-id ID] N          raise the cluster's feature level; cannot be undone (root, on a member)
   skep-cluster status [-json]                                  show the node and its cluster (root or skep)
   skep-cluster health                                          show the service's health (root or skep)
   skep-cluster version
