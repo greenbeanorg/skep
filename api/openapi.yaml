@@ -2673,9 +2673,9 @@ paths:
         seconds. Its agent then refuses every new task with `503
         node_draining` (details `reason` `maintenance` and `since`) except
         the guest stops; cancellation, reads, running tasks and the agent's
-        own housekeeping go on. Nothing is written while any other member
-        does not answer or runs a build without maintenance mode: `503
-        no_quorum`, `details.outcome` `not_written`, naming it. A member
+        own housekeeping go on. It needs quorum only: since step 8g-1 a
+        member that is down or does not answer does not hold it back (the
+        cluster's feature level allows the entry). A member
         that is joining or being removed is `409 cluster_refused`. A degraded
         session is refused before anything is sent. A call must not be
         repeated by itself after `details.outcome` `unknown`: read the
@@ -2706,7 +2706,7 @@ paths:
       summary: Take a member out of maintenance
       description: |
         Requires `cluster:manage`. Takes no request body. The same rules as
-        setting it, the rule about members that do not answer included.
+        setting it.
       responses:
         "200":
           description: The member is not in maintenance (outcome applied or unchanged).
@@ -2722,6 +2722,49 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ClusterRefused"
+        "503":
+          $ref: "#/components/responses/ClusterNoQuorum"
+  /cluster/feature-level:
+    post:
+      tags: [cluster]
+      operationId: raiseClusterFeatureLevel
+      x-skep-permission: cluster:manage
+      summary: Raise the cluster's feature level
+      description: |
+        Requires `cluster:manage` and quorum; never forwarded (this node's
+        skep-cluster passes it to the leader). A raise cannot be undone:
+        the cluster's log then carries entries only builds of that level
+        apply. The level must be an integer of at least 1. The current
+        level answers `200` with outcome `unchanged` and writes nothing. A
+        lower level, or one above what the leader's build supports, is
+        `409 cluster_refused` with the reason, nothing written. A raise
+        while any member does not answer, or answers that its build
+        supports a lower level or does not know feature levels, is `503
+        no_quorum`, `details.outcome` `not_written`, naming the member. A
+        call must not be repeated by itself after `details.outcome`
+        `unknown`: read `GET /api/v1/cluster` first. Audited as
+        `cluster.feature_level.raise` with the levels and the outcome.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClusterFeatureLevelRequest"
+      responses:
+        "200":
+          description: The cluster is at the level (outcome applied, unchanged or duplicate).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterFeatureLevel"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/ClusterRefused"
         "503":
@@ -4038,7 +4081,7 @@ components:
           items: { type: string }
     Cluster:
       type: object
-      required: [cluster_id, node_id, node_name, leader_known, members, pending_admissions, health, build]
+      required: [cluster_id, node_id, node_name, leader_known, members, pending_admissions, health, build, feature_level, max_feature_level]
       properties:
         cluster_id: {type: string}
         node_id: {type: string}
@@ -4091,6 +4134,12 @@ components:
             at: {type: string}
             how: {type: string}
         build: {type: string}
+        feature_level:
+          type: integer
+          description: The cluster's feature level (step 8g-1); 1 until it is raised.
+        max_feature_level:
+          type: integer
+          description: The highest feature level this node's build supports.
     ClusterMember:
       type: object
       required: [id, name, state, address, pin, voter, maintenance]
@@ -4204,6 +4253,33 @@ components:
           type: string
           enum: [applied, unchanged, duplicate]
           description: unchanged means the member already had the value.
+    ClusterFeatureLevelRequest:
+      type: object
+      required: [level]
+      additionalProperties: false
+      properties:
+        level:
+          type: integer
+          minimum: 1
+          description: The feature level to raise the cluster to.
+    ClusterFeatureLevel:
+      type: object
+      required: [before, after, cluster_id, outcome]
+      properties:
+        before: {type: integer}
+        after: {type: integer}
+        index:
+          type: integer
+          format: int64
+          description: The log index of the entry; absent when nothing was written.
+        cluster_id: {type: string}
+        op_id:
+          type: string
+          description: The entry's operation ID; absent when nothing was written.
+        outcome:
+          type: string
+          enum: [applied, unchanged, duplicate]
+          description: unchanged means the cluster was at the level already (nothing was written).
     ClusterGuest:
       type: object
       required: [name, kind, owner, state, flagged, time]

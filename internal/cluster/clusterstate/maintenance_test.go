@@ -221,12 +221,12 @@ func TestSnapshotFormatEightOnlyInMaintenance(t *testing.T) {
 	if f, _ := formatOf(t, m); f != 7 {
 		t.Fatalf("format %d", f)
 	}
-	for format := 1; format <= 9; format++ {
+	for format := 1; format <= 10; format++ {
 		var s snapshot
 		_ = json.Unmarshal(before, &s)
 		s.Format = format
 		raw, _ := json.Marshal(s)
-		if err := New().Restore(bytes.NewReader(raw)); (err == nil) != (format <= 8) {
+		if err := New().Restore(bytes.NewReader(raw)); (err == nil) != (format <= 9) {
 			t.Errorf("format %d: %v", format, err)
 		}
 	}

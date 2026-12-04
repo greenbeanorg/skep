@@ -74,6 +74,22 @@ field `maintenance`. Such a node goes back only with its backups, or with
 `skep-cluster leave --wipe` and a new join. An earlier `skep-agent` also
 refuses the newer `agent.db` schema, as after any migration.
 
+## To step 8g-1 or later: feature levels
+
+**Every member of a cluster must run step 8f-2 or later before any member
+runs step 8g-1.** Step 8g-1 removes the guard that held back
+`member.api_key` and `member.maintenance` until every member answered; a
+build before 8f-2 stops its state machine at `member.maintenance`. Upgrade
+to 8f-2 first, one node at a time, then to 8g-1 the same way. A cluster may
+mix 8f-2 and 8g-1 while it is at feature level 1.
+
+Nothing else to do by hand. Every cluster is at feature level 1, the only
+level this build has; `skep-cluster feature-level show` lists each member's
+build. Going back to 8f-2 by package alone works while no
+`cluster.feature_level` entry was written, which this build cannot do
+(a raise to 1 writes nothing). See
+[feature levels](../administration/cluster.md#feature-levels-step-8g-1).
+
 ## To step 8d-1 or later: the guest inventory
 
 From step 8d-1 the cluster keeps a replicated inventory of every VM and

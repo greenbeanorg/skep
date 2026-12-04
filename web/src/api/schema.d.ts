@@ -1497,9 +1497,9 @@ export interface paths {
          *     seconds. Its agent then refuses every new task with `503
          *     node_draining` (details `reason` `maintenance` and `since`) except
          *     the guest stops; cancellation, reads, running tasks and the agent's
-         *     own housekeeping go on. Nothing is written while any other member
-         *     does not answer or runs a build without maintenance mode: `503
-         *     no_quorum`, `details.outcome` `not_written`, naming it. A member
+         *     own housekeeping go on. It needs quorum only: since step 8g-1 a
+         *     member that is down or does not answer does not hold it back (the
+         *     cluster's feature level allows the entry). A member
          *     that is joining or being removed is `409 cluster_refused`. A degraded
          *     session is refused before anything is sent. A call must not be
          *     repeated by itself after `details.outcome` `unknown`: read the
@@ -1509,9 +1509,41 @@ export interface paths {
         /**
          * Take a member out of maintenance
          * @description Requires `cluster:manage`. Takes no request body. The same rules as
-         *     setting it, the rule about members that do not answer included.
+         *     setting it.
          */
         delete: operations["clearMemberMaintenance"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cluster/feature-level": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Raise the cluster's feature level
+         * @description Requires `cluster:manage` and quorum; never forwarded (this node's
+         *     skep-cluster passes it to the leader). A raise cannot be undone:
+         *     the cluster's log then carries entries only builds of that level
+         *     apply. The level must be an integer of at least 1. The current
+         *     level answers `200` with outcome `unchanged` and writes nothing. A
+         *     lower level, or one above what the leader's build supports, is
+         *     `409 cluster_refused` with the reason, nothing written. A raise
+         *     while any member does not answer, or answers that its build
+         *     supports a lower level or does not know feature levels, is `503
+         *     no_quorum`, `details.outcome` `not_written`, naming the member. A
+         *     call must not be repeated by itself after `details.outcome`
+         *     `unknown`: read `GET /api/v1/cluster` first. Audited as
+         *     `cluster.feature_level.raise` with the levels and the outcome.
+         */
+        post: operations["raiseClusterFeatureLevel"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2311,6 +2343,10 @@ export interface components {
                 how: string;
             };
             build: string;
+            /** @description The cluster's feature level (step 8g-1); 1 until it is raised. */
+            feature_level: number;
+            /** @description The highest feature level this node's build supports. */
+            max_feature_level: number;
         };
         ClusterMember: {
             id: string;
@@ -2398,6 +2434,27 @@ export interface components {
             op_id: string;
             /**
              * @description unchanged means the member already had the value.
+             * @enum {string}
+             */
+            outcome: "applied" | "unchanged" | "duplicate";
+        };
+        ClusterFeatureLevelRequest: {
+            /** @description The feature level to raise the cluster to. */
+            level: number;
+        };
+        ClusterFeatureLevel: {
+            before: number;
+            after: number;
+            /**
+             * Format: int64
+             * @description The log index of the entry; absent when nothing was written.
+             */
+            index?: number;
+            cluster_id: string;
+            /** @description The entry's operation ID; absent when nothing was written. */
+            op_id?: string;
+            /**
+             * @description unchanged means the cluster was at the level already (nothing was written).
              * @enum {string}
              */
             outcome: "applied" | "unchanged" | "duplicate";
@@ -5402,6 +5459,35 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["ClusterRefused"];
+            503: components["responses"]["ClusterNoQuorum"];
+        };
+    };
+    raiseClusterFeatureLevel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClusterFeatureLevelRequest"];
+            };
+        };
+        responses: {
+            /** @description The cluster is at the level (outcome applied, unchanged or duplicate). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterFeatureLevel"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             409: components["responses"]["ClusterRefused"];
             503: components["responses"]["ClusterNoQuorum"];
         };

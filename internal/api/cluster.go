@@ -28,6 +28,7 @@ type ClusterBackend interface {
 	Withdraw(ctx context.Context, req memberapi.WithdrawRequest) (memberapi.WithdrawResult, error)
 	Remove(ctx context.Context, req memberapi.RemoveRequest) (memberapi.RemoveResult, error)
 	Maintenance(ctx context.Context, req memberapi.MaintenanceRequest) (memberapi.MaintenanceResult, error)
+	RaiseFeatureLevel(ctx context.Context, req memberapi.FeatureLevelRequest) (memberapi.FeatureLevelResult, error)
 }
 
 // The access audit actions of the member operations (D27).
@@ -38,6 +39,8 @@ const (
 	// Maintenance set and cleared (step 8f-2, D10).
 	ActionClusterMaintenanceSet   = "cluster.member.maintenance.set"
 	ActionClusterMaintenanceClear = "cluster.member.maintenance.clear"
+	// A feature level raise (step 8g-1, D11).
+	ActionClusterFeatureLevelRaise = "cluster.feature_level.raise"
 )
 
 // The error codes of the member operations (D25). no_quorum is
@@ -64,6 +67,7 @@ func (h *handler) clusterRoutes() []route {
 		{http.MethodPost, "/cluster/members/{name}/remove", auth.PermClusterManage, nil, h.clusterRemove, needsQuorum, scopeLocal, false},
 		{http.MethodPost, "/cluster/members/{name}/maintenance", auth.PermClusterManage, nil, h.clusterMaintenance(true), needsQuorum, scopeLocal, false},
 		{http.MethodDelete, "/cluster/members/{name}/maintenance", auth.PermClusterManage, nil, h.clusterMaintenance(false), needsQuorum, scopeLocal, false},
+		{http.MethodPost, "/cluster/feature-level", auth.PermClusterManage, nil, h.clusterFeatureLevel, needsQuorum, scopeLocal, false},
 	}
 }
 
@@ -89,6 +93,10 @@ func (noCluster) Remove(context.Context, memberapi.RemoveRequest) (memberapi.Rem
 
 func (noCluster) Maintenance(context.Context, memberapi.MaintenanceRequest) (memberapi.MaintenanceResult, error) {
 	return memberapi.MaintenanceResult{}, memberapi.ErrUnreachable
+}
+
+func (noCluster) RaiseFeatureLevel(context.Context, memberapi.FeatureLevelRequest) (memberapi.FeatureLevelResult, error) {
+	return memberapi.FeatureLevelResult{}, memberapi.ErrUnreachable
 }
 
 // clean drops control and Unicode format characters from text that came
@@ -214,7 +222,7 @@ func (h *handler) clusterView(w http.ResponseWriter, r *http.Request) {
 	}
 	out := models.Cluster{ClusterID: v.ClusterID, NodeID: v.NodeID, NodeName: v.NodeName, LeaderKnown: v.Raft.LeaderID != "",
 		Members: []models.ClusterMember{}, Pendings: []models.ClusterPending{}, Removals: v.Removals, Rotations: v.Rotations,
-		UnappliedRemoval: v.UnappliedRemoval, Build: v.Build}
+		UnappliedRemoval: v.UnappliedRemoval, Build: v.Build, FeatureLevel: v.FeatureLevel, MaxFeatureLevel: v.MaxFeatureLevel}
 	if v.StateMachine.Stalled != nil {
 		out.StateMachineStoppedAt = v.StateMachine.Stalled.Index
 	}
@@ -369,4 +377,34 @@ func (h *handler) clusterMaintenance(on bool) http.HandlerFunc {
 		httpkit.WriteJSON(w, r, http.StatusOK, models.ClusterMaintenance{NodeID: res.NodeID, Name: res.Name, Maintenance: res.On,
 			ClusterID: res.ClusterID, OpID: res.OpID, Outcome: res.Outcome})
 	}
+}
+
+// clusterFeatureLevel raises the cluster's feature level (step 8g-1, D11).
+// It is never forwarded: the node's skep-cluster passes it to the leader.
+func (h *handler) clusterFeatureLevel(w http.ResponseWriter, r *http.Request) {
+	var req models.ClusterFeatureLevelRequest
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if req.Level < 1 {
+		httpkit.WriteError(w, r, http.StatusBadRequest, httpkit.CodeInvalidRequest, "level must be an integer of at least 1; nothing was changed")
+		return
+	}
+	who, _ := identityFrom(r.Context())
+	entry := audit.AccessEntry{ActorID: who.User.ID, ActorName: who.User.Username, Action: ActionClusterFeatureLevelRaise,
+		ResourceType: "cluster", Outcome: audit.Success, Details: map[string]any{"level": req.Level}}
+	actor, requestID := socketActor(r)
+	res, err := h.cluster.RaiseFeatureLevel(r.Context(), memberapi.FeatureLevelRequest{Level: req.Level, Actor: actor, RequestID: requestID})
+	if err != nil {
+		h.writeClusterFailure(w, r, entry, clusterFailure(err))
+		return
+	}
+	entry.ResourceID = res.ClusterID
+	entry.Details["level_before"], entry.Details["level_after"], entry.Details["outcome"] = res.Before, res.After, res.Outcome
+	if res.OpID != "" {
+		entry.Details["op_id"] = res.OpID
+	}
+	h.writeAudit(r, entry)
+	httpkit.WriteJSON(w, r, http.StatusOK, models.ClusterFeatureLevel{Before: res.Before, After: res.After, Index: res.Index,
+		ClusterID: res.ClusterID, OpID: res.OpID, Outcome: res.Outcome})
 }

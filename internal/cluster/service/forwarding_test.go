@@ -71,9 +71,8 @@ func opError(t *testing.T, err error, code string) *localapi.OpError {
 }
 
 // D8, D9, D11, D12 (step 8e-1): the API key through the socket on a member
-// and on the leader; the guard with a member of an earlier build, a member
-// that does not answer, and every member answering; peers-read and
-// guest-owner.
+// and on the leader, written while a member is stopped (step 8g-1, D5: no
+// guard); peers-read and guest-owner.
 func TestAPIKeyGuardAndPeers(t *testing.T) {
 	h := newHarness(t)
 	nodes := h.cluster("smith", "langrishe", "star")
@@ -92,41 +91,18 @@ func TestAPIKeyGuardAndPeers(t *testing.T) {
 	ctx := context.Background()
 	op := func(i int) string { return "0000000" + string(rune('0'+i)) + "-0000-4000-8000-000000000000" }
 
-	// A member of an earlier build: refused on the leader, nothing written.
-	third.svc.mu.Lock()
-	third.svc.noSupports = true
-	third.svc.mu.Unlock()
-	_, err := member.svc.APIKey(ctx, peerapi.APIKeyRequest{Pin: testAPIPin("1"), OpID: op(1)})
-	oe := opError(t, err, "unavailable")
-	if !strings.Contains(oe.Message, third.name) || !strings.Contains(oe.Message, "earlier build") || !strings.Contains(oe.Message, "nothing was written") {
-		t.Fatalf("message %q", oe.Message)
-	}
-	// The leader's own registration meets the same guard.
-	if _, err := leader.svc.APIKey(ctx, peerapi.APIKeyRequest{Pin: testAPIPin("1"), OpID: op(2)}); err == nil {
-		t.Fatal("the leader registered with a member of an earlier build")
-	}
-	third.svc.mu.Lock()
-	third.svc.noSupports = false
-	third.svc.mu.Unlock()
-	// A member that does not answer.
+	// Step 8g-1, D5, D20: the guard is gone. With one of the three
+	// stopped (quorum holds), a member's registration is passed to the
+	// leader, which sets the node from the calling key, and is written.
 	h.stop(third)
-	_, err = member.svc.APIKey(ctx, peerapi.APIKeyRequest{Pin: testAPIPin("1"), OpID: op(3)})
-	if oe := opError(t, err, "unavailable"); !strings.Contains(oe.Message, "did not answer") {
-		t.Fatalf("message %q", oe.Message)
-	}
-	if apiPinOf(member, member.id) != "" {
-		t.Fatal("a refused registration was written")
-	}
-	h.start(third)
-	h.eventually(third.name+" back", 60*time.Second, func() bool { return third.st.Stats().LeaderID != "" })
-
-	// Every member answers: a member's registration is passed to the
-	// leader, which sets the node from the calling key.
 	var res peerapi.APIKeyResult
-	h.eventually("the member's API key registered", 30*time.Second, func() bool {
+	var err error
+	h.eventually("the member's API key registered with "+third.name+" stopped", 30*time.Second, func() bool {
 		res, err = member.svc.APIKey(ctx, peerapi.APIKeyRequest{Pin: testAPIPin("1"), OpID: op(4)})
 		return err == nil
 	})
+	h.start(third)
+	h.eventually(third.name+" back", 60*time.Second, func() bool { return third.st.Stats().LeaderID != "" })
 	if res.Outcome != peerapi.APIKeyApplied {
 		t.Fatalf("%+v", res)
 	}

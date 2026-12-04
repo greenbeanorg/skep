@@ -1,0 +1,82 @@
+package clusterstate_test
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/greenbeanorg/skep/internal/cluster/audit"
+	cs "github.com/greenbeanorg/skep/internal/cluster/clusterstate"
+)
+
+// Step 8g-1, V4: writes, with this build's code, a short session's log
+// (init, an admission, a join, a user, a guest, maintenance on and off, an
+// API key), the state it applies to (a snapshot) and the cluster audit it
+// writes, into $GOLDEN_OUT.
+func TestWriteGoldenSession(t *testing.T) {
+	out := os.Getenv("GOLDEN_OUT")
+	if out == "" {
+		t.Skip("GOLDEN_OUT not set")
+	}
+	const (
+		cid  = "c1c1c1c1-0000-4000-8000-000000000001"
+		a    = "a1a1a1a1-0000-4000-8000-00000000000a"
+		b    = "b1b1b1b1-0000-4000-8000-00000000000b"
+		g1   = "11111111-0000-4000-8000-000000000001"
+		u1   = "00000000-0000-4000-8000-00000000a001"
+		hash = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaDE"
+	)
+	pin := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+	type step struct {
+		typ, op string
+		data    any
+	}
+	steps := []step{
+		{cs.TypeClusterInit, "init", cs.ClusterInit{ClusterID: cid, Member: cs.Member{ID: a, Name: "smith", Address: "10.0.0.1:8444", Pin: pin("a"), State: cs.StateMember}}},
+		{cs.TypePendingCreate, "p-b", cs.PendingCreate{NodeID: b, Name: "langrishe", Address: "10.0.0.2:8444", Pin: pin("b"), ExpiresAt: 2000}},
+		{cs.TypeMemberJoin, "join:b", cs.MemberJoin{NodeID: b, Pin: pin("b"), At: 1000}},
+		{cs.TypeMemberPromoted, "promote:b", cs.MemberPromoted{NodeID: b}},
+		{cs.TypeUserCreate, "u-1", cs.UserCreate{ID: u1, Username: "andy", PasswordHash: hash, RoleID: cs.RoleAdmin, At: 1001}},
+		{cs.TypeGuestReserve, "g-r1", cs.GuestReserve{Kind: "container", Name: "web1", Key: "k1", Owner: b, At: 1002}},
+		{cs.TypeGuestAdd, "g-a1", cs.GuestAdd{ID: g1, Kind: "container", Name: "web1", Owner: b, At: 1003}},
+		{cs.TypeMemberMaintenance, "maintenance:b:1", cs.MemberMaintenance{NodeID: b, On: true, At: 1004}},
+		{cs.TypeMemberMaintenance, "maintenance:b:2", cs.MemberMaintenance{NodeID: b, On: false, At: 1005}},
+		{cs.TypeMemberAPIKey, "apikey:a:1", cs.MemberAPIKey{NodeID: a, APIPin: pin("e"), At: 1006}},
+	}
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	adir := filepath.Join(out, "auditroot")
+	os.MkdirAll(adir, 0o700)
+	l, err := audit.Open(adir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := cs.New()
+	m.SetAuditWriter(l)
+	var log []byte
+	for i, s := range steps {
+		e, err := cs.NewEntry(s.typ, s.op, "root", a, s.data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := e.Encode()
+		if r := m.Apply(uint64(i+1), raw); r.Err != nil {
+			t.Fatalf("%s: %v", s.op, r.Err)
+		}
+		line, _ := json.Marshal(struct {
+			Index uint64          `json:"index"`
+			Entry json.RawMessage `json:"entry"`
+		}{uint64(i + 1), raw})
+		log = append(append(log, line...), '\n')
+	}
+	l.Close()
+	snap, err := m.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(out, "log.jsonl"), log, 0o644)
+	os.WriteFile(filepath.Join(out, "state.json"), snap, 0o644)
+}

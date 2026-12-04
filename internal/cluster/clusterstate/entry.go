@@ -84,6 +84,10 @@ const (
 	// TypeMemberMaintenance sets or clears a member's maintenance flag
 	// (step 8f-2, D1), on an administrator's request.
 	TypeMemberMaintenance = "member.maintenance"
+	// TypeClusterFeatureLevel raises the cluster's feature level (step
+	// 8g-1, D3). It belongs to level 1, so that a raise can be written
+	// and applied.
+	TypeClusterFeatureLevel = "cluster.feature_level"
 )
 
 // Key rotation outcomes of member.key_done.
@@ -92,36 +96,11 @@ const (
 	KeepOld = "old"
 )
 
-// Supported is, per entry type, the highest version this build applies.
-// Until the feature-level operation exists (step 8g) a build writes
-// version 1 of each type, except version 2 of member.join for a host that
-// joins with guests and of member.removing for a member whose guests are
-// forgotten (step 8d-2, D1; ADR 0013 amendment 7).
-var Supported = map[string]int{
-	TypeClusterInit:       1,
-	TypeMemberAddress:     1,
-	TypePendingCreate:     1,
-	TypePendingWithdraw:   1,
-	TypePendingExpire:     1,
-	TypeMemberJoin:        2,
-	TypeMemberPromoted:    1,
-	TypeMemberRemoving:    2,
-	TypeMemberRemoved:     1,
-	TypeMemberKeyAdd:      1,
-	TypeMemberKeyDone:     1,
-	TypeMemberAPIKey:      1,
-	TypeUserCreate:        1,
-	TypeUserUpdate:        1,
-	TypeUserPassword:      1,
-	TypeUserRehash:        1,
-	TypeUserDelete:        1,
-	TypeUsersImport:       1,
-	TypeGuestReserve:      1,
-	TypeGuestRelease:      1,
-	TypeGuestAdd:          1,
-	TypeGuestRemove:       1,
-	TypeMemberMaintenance: 1,
-}
+// Supported is, per entry type, the highest version this build applies:
+// its highest feature level's types and versions, derived from Levels as
+// a map of its own. What a writer may produce is the cluster's current
+// level's table (Machine.MayWrite, step 8g-1, D4).
+var Supported = highestLevel(Levels)
 
 // ActorSystem is the actor of entries no user asked for.
 const ActorSystem = "system"
@@ -265,6 +244,13 @@ type MemberMaintenance struct {
 	NodeID string `json:"node_id"`
 	On     bool   `json:"on"`
 	At     int64  `json:"at"`
+}
+
+// ClusterFeatureLevel is the data of TypeClusterFeatureLevel, version 1
+// (step 8g-1, D3). At is the proposing leader's clock in Unix seconds.
+type ClusterFeatureLevel struct {
+	Level int   `json:"level"`
+	At    int64 `json:"at"`
 }
 
 // KeyDoneOpID is the operation ID of a member.key_done entry.

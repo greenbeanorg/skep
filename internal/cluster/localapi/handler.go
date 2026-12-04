@@ -44,6 +44,8 @@ const (
 	PathPeers             = peerapi.PathPeers
 	PathGuestOwner        = peerapi.PathGuestOwner
 	PathMaintenance       = memberapi.PathMaintenance
+	PathFeatureLevel      = memberapi.PathFeatureLevel
+	PathFeatures          = memberapi.PathFeatures
 )
 
 // CodeForbidden is the error code for a caller an operation does not
@@ -121,6 +123,10 @@ var Operations = []Operation{
 	// Setting and clearing a member's maintenance (step 8f-2, D7): an
 	// administrator's, through skep-api. There is no root override.
 	{Name: "maintenance", Method: http.MethodPost, Path: PathMaintenance, Root: false, API: true},
+	// The cluster's feature level (step 8g-1, D15): raised by root's
+	// command or by an administrator through skep-api, and read by both.
+	{Name: "feature-level", Method: http.MethodPost, Path: PathFeatureLevel, Root: true, API: true},
+	{Name: "features", Method: http.MethodGet, Path: PathFeatures, Root: true, API: true},
 }
 
 // RotateResult is the answer of key-rotate and key-abort.
@@ -214,6 +220,11 @@ type Status struct {
 	// KeysSeen is, per other member, the pin it last used with this node.
 	KeysSeen []KeySeen `json:"keys_seen,omitempty"`
 	Build    string    `json:"build"`
+	// FeatureLevel is the cluster's feature level and MaxFeatureLevel this
+	// build's highest (step 8g-1, D10). Socket and command are one build;
+	// the peer status answer does not carry them.
+	FeatureLevel    int `json:"feature_level"`
+	MaxFeatureLevel int `json:"max_feature_level"`
 }
 
 // StateMachineStatus is the state machine's part of Status.
@@ -267,6 +278,11 @@ type Backend interface {
 	// Maintenance sets or clears a member's maintenance; an *OpError for
 	// a refusal.
 	Maintenance(ctx context.Context, req memberapi.MaintenanceRequest) (memberapi.MaintenanceResult, error)
+	// RaiseFeatureLevel raises the cluster's feature level for actor (root
+	// or "user:NAME"); an *OpError for a refusal.
+	RaiseFeatureLevel(ctx context.Context, level int, actor, requestID string) (memberapi.FeatureLevelResult, error)
+	// Features answers the feature levels, every member's asked live.
+	Features(ctx context.Context) (memberapi.FeaturesAnswer, error)
 }
 
 // HandlerOptions configures the handler.
@@ -431,6 +447,22 @@ func NewHandler(b Backend, o HandlerOptions) http.Handler {
 				return
 			}
 			res, err := b.Maintenance(r.Context(), req)
+			writeResult(w, r, res, err)
+		},
+		PathFeatureLevel: func(w http.ResponseWriter, r *http.Request) {
+			var req memberapi.FeatureLevelRequest
+			if !decodeBody(w, r, &req) {
+				return
+			}
+			actor, ok := callerActor(w, r, log, "feature-level", req.Actor, req.RequestID)
+			if !ok {
+				return
+			}
+			res, err := b.RaiseFeatureLevel(r.Context(), req.Level, actor, req.RequestID)
+			writeResult(w, r, res, err)
+		},
+		PathFeatures: func(w http.ResponseWriter, r *http.Request) {
+			res, err := b.Features(r.Context())
 			writeResult(w, r, res, err)
 		},
 		PathWithdraw: func(w http.ResponseWriter, r *http.Request) {

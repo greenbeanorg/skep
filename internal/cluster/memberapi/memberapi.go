@@ -30,6 +30,10 @@ const (
 	PathRemove   = "/cluster/v1/remove"
 	// PathMaintenance sets or clears a member's maintenance (step 8f-2).
 	PathMaintenance = "/cluster/v1/maintenance"
+	// PathFeatureLevel raises the cluster's feature level and PathFeatures
+	// reads the levels (step 8g-1, D15).
+	PathFeatureLevel = "/cluster/v1/feature-level"
+	PathFeatures     = "/cluster/v1/features"
 )
 
 // RemoveTimeout is the socket's limit of the remove operation; skep-api
@@ -154,6 +158,54 @@ type MaintenanceResult struct {
 	Outcome   string `json:"outcome"`
 }
 
+// FeatureLevelRequest is the body of the feature-level operation (step
+// 8g-1, D9, D15): the level to raise to. Root names no actor and no request
+// ID; the API account names the user and a request ID.
+type FeatureLevelRequest struct {
+	Level     int    `json:"level"`
+	Actor     string `json:"actor,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+}
+
+// Outcomes of the feature-level operation.
+const (
+	FeatureLevelApplied   = "applied"
+	FeatureLevelUnchanged = "unchanged"
+	FeatureLevelDuplicate = "duplicate"
+)
+
+// FeatureLevelResult is its answer: the level before and after. Index and
+// OpID are the entry's; both are empty when nothing was written (the
+// cluster was at the level already).
+type FeatureLevelResult struct {
+	Before    int    `json:"before"`
+	After     int    `json:"after"`
+	Index     uint64 `json:"index,omitempty"`
+	ClusterID string `json:"cluster_id"`
+	OpID      string `json:"op_id,omitempty"`
+	Outcome   string `json:"outcome"`
+}
+
+// MemberFeatures is one member's build as the features peer operation
+// answered it now: its highest feature level, 0 when not known (Note says
+// why).
+type MemberFeatures struct {
+	NodeID          string `json:"node_id"`
+	Name            string `json:"name"`
+	MaxFeatureLevel int    `json:"max_feature_level"`
+	Note            string `json:"note,omitempty"`
+}
+
+// FeaturesAnswer is the answer of the features operation: the cluster's
+// level, this build's highest, every member's asked live, and what a raise
+// to this build's highest level would answer now (RaiseToMax).
+type FeaturesAnswer struct {
+	FeatureLevel    int              `json:"feature_level"`
+	MaxFeatureLevel int              `json:"max_feature_level"`
+	Members         []MemberFeatures `json:"members"`
+	RaiseToMax      string           `json:"raise_to_max"`
+}
+
 // JoinStatus is a joining node's part of the status.
 type JoinStatus struct {
 	Phase     string `json:"phase"`
@@ -212,6 +264,10 @@ type View struct {
 	Clocks           []ClockStatus  `json:"clocks,omitempty"`
 	Rotations        []string       `json:"rotations,omitempty"`
 	Build            string         `json:"build"`
+	// FeatureLevel is the cluster's feature level and MaxFeatureLevel
+	// this node's build's highest (step 8g-1, D10, D11).
+	FeatureLevel    int `json:"feature_level"`
+	MaxFeatureLevel int `json:"max_feature_level"`
 }
 
 // Client calls the member operations, the status and the health on
@@ -324,6 +380,21 @@ func (c *Client) Withdraw(ctx context.Context, req WithdrawRequest) (WithdrawRes
 func (c *Client) Remove(ctx context.Context, req RemoveRequest) (RemoveResult, error) {
 	var res RemoveResult
 	err := c.do(ctx, http.MethodPost, PathRemove, req, &res, is200)
+	return res, err
+}
+
+// RaiseFeatureLevel raises the cluster's feature level. The client never
+// repeats a call: the service makes the operation ID.
+func (c *Client) RaiseFeatureLevel(ctx context.Context, req FeatureLevelRequest) (FeatureLevelResult, error) {
+	var res FeatureLevelResult
+	err := c.do(ctx, http.MethodPost, PathFeatureLevel, req, &res, is200)
+	return res, err
+}
+
+// Features reads the feature levels, every member's asked live.
+func (c *Client) Features(ctx context.Context) (FeaturesAnswer, error) {
+	var res FeaturesAnswer
+	err := c.do(ctx, http.MethodGet, PathFeatures, nil, &res, is200)
 	return res, err
 }
 

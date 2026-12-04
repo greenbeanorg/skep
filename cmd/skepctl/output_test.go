@@ -76,11 +76,20 @@ func TestOutputKeepsPlainText(t *testing.T) {
 		"jail list": func(w io.Writer) error {
 			return printJails(w, models.ContainerList{Items: []models.Container{jail, {Name: "b", ID: id}}})
 		},
-		"jail list, empty":        func(w io.Writer) error { return printJails(w, models.ContainerList{}) },
-		"jail show":               func(w io.Writer) error { return printJail(w, jail) },
-		"cluster show":            func(w io.Writer) error { printCluster(w, cluster); return nil },
-		"cluster show, removed":   func(w io.Writer) error { printCluster(w, removed); return nil },
-		"cluster guests":          func(w io.Writer) error { printGuests(w, guests); return nil },
+		"jail list, empty":      func(w io.Writer) error { return printJails(w, models.ContainerList{}) },
+		"jail show":             func(w io.Writer) error { return printJail(w, jail) },
+		"cluster show":          func(w io.Writer) error { printCluster(w, cluster); return nil },
+		"cluster show, removed": func(w io.Writer) error { printCluster(w, removed); return nil },
+		"cluster guests":        func(w io.Writer) error { printGuests(w, guests); return nil },
+		"feature level":         func(w io.Writer) error { printFeatureLevel(w, cluster); return nil },
+		"feature level raise": func(w io.Writer) error {
+			printFeatureLevelRaise(w, models.ClusterFeatureLevel{Before: 1, After: 2, Index: 9, ClusterID: id, OpID: "featurelevel:2:x", Outcome: "applied"})
+			return nil
+		},
+		"feature level unchanged": func(w io.Writer) error {
+			printFeatureLevelRaise(w, models.ClusterFeatureLevel{Before: 1, After: 1, ClusterID: id, Outcome: "unchanged"})
+			return nil
+		},
 		"a last line without end": func(w io.Writer) error { _, err := io.WriteString(w, "a\n  b  "); return err },
 		"nothing":                 func(io.Writer) error { return nil },
 		"byte by byte": func(w io.Writer) error {
@@ -122,7 +131,7 @@ func TestOutputKeepsPlainText(t *testing.T) {
 			calls += len(regexp.MustCompile(`output\(e, `).FindAll(b, -1))
 		}
 	}
-	if calls != 25 {
+	if calls != 27 {
 		t.Errorf("output is called %d times: add the new printer to these tests", calls)
 	}
 }

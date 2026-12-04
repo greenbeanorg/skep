@@ -63,3 +63,11 @@ func (c *Client) SetMaintenance(ctx context.Context, name string, on bool) (mode
 	err := c.do(ctx, method, "/cluster/members/"+url.PathEscape(name)+"/maintenance", nil, nil, &out)
 	return out, err
 }
+
+// RaiseFeatureLevel raises the cluster's feature level (step 8g-1, D11).
+// It is never repeated by the client: a raise cannot be undone.
+func (c *Client) RaiseFeatureLevel(ctx context.Context, level int) (models.ClusterFeatureLevel, error) {
+	var out models.ClusterFeatureLevel
+	err := c.do(ctx, http.MethodPost, "/cluster/feature-level", nil, models.ClusterFeatureLevelRequest{Level: level}, &out)
+	return out, err
+}

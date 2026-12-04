@@ -57,6 +57,12 @@ func (fakeBackend) GuestOwner(_ context.Context, id string) (peerapi.GuestOwnerA
 func (fakeBackend) Maintenance(_ context.Context, req memberapi.MaintenanceRequest) (memberapi.MaintenanceResult, error) {
 	return memberapi.MaintenanceResult{Name: req.Name, OpID: req.Actor}, nil
 }
+func (fakeBackend) RaiseFeatureLevel(_ context.Context, level int, actor, requestID string) (memberapi.FeatureLevelResult, error) {
+	return memberapi.FeatureLevelResult{Before: 1, After: level, OpID: actor + "|" + requestID}, nil
+}
+func (fakeBackend) Features(context.Context) (memberapi.FeaturesAnswer, error) {
+	return memberapi.FeaturesAnswer{FeatureLevel: 1, MaxFeatureLevel: 1}, nil
+}
 func (fakeBackend) Backup(context.Context) (clusterbackup.Document, error) {
 	return clusterbackup.Document{Format: 1, NodeName: "smith", State: []byte("s")}, nil
 }
@@ -98,7 +104,7 @@ func bodyFor(path string, peer *peercred.Cred) string {
 		return "{}"
 	}
 	switch path {
-	case PathAdmit, PathWithdraw, PathMaintenance:
+	case PathAdmit, PathWithdraw, PathMaintenance, PathFeatureLevel:
 		return `{"actor":"user:andy","request_id":"r1"}`
 	case PathRemove:
 		return `{"actor":"user:andy","request_id":"r1","cluster_id":"c1"}`
@@ -196,8 +202,11 @@ func TestOperationTable(t *testing.T) {
 		"peers-read":         {false, true},
 		"guest-owner":        {false, true},
 		"maintenance":        {false, true}, // step 8f-2, D7: no root override
+		"feature-level":      {true, true},  // step 8g-1, D15
+		"features":           {true, true},
 	}
-	writes := map[string]bool{"admit": true, "admit-withdraw": true, "remove": true, "key-rotate": true, "key-abort": true, "users-write": true, "guests-write": true, "api-key": true, "maintenance": true}
+	writes := map[string]bool{"admit": true, "admit-withdraw": true, "remove": true, "key-rotate": true, "key-abort": true, "users-write": true, "guests-write": true, "api-key": true, "maintenance": true,
+		"feature-level": true}
 	if len(Operations) != len(want) {
 		t.Fatalf("%d operations, want %d", len(Operations), len(want))
 	}

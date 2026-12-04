@@ -13,6 +13,7 @@ import (
 
 	"github.com/greenbeanorg/skep/internal/cluster/clusterbackup"
 	"github.com/greenbeanorg/skep/internal/cluster/guestapi"
+	"github.com/greenbeanorg/skep/internal/cluster/memberapi"
 	"github.com/greenbeanorg/skep/pkg/models"
 )
 
@@ -144,6 +145,21 @@ func (c *Client) Withdraw(ctx context.Context, name string) (WithdrawResult, err
 func (c *Client) Remove(ctx context.Context, req RemoveRequest) (RemoveResult, error) {
 	var res RemoveResult
 	err := c.post(ctx, PathRemove, req, &res)
+	return res, err
+}
+
+// RaiseFeatureLevel raises the cluster's feature level (root: no actor).
+// It is never repeated by the client: the service makes the operation ID.
+func (c *Client) RaiseFeatureLevel(ctx context.Context, level int) (memberapi.FeatureLevelResult, error) {
+	var res memberapi.FeatureLevelResult
+	err := c.post(ctx, PathFeatureLevel, memberapi.FeatureLevelRequest{Level: level}, &res)
+	return res, err
+}
+
+// Features reads the feature levels, every member's asked live.
+func (c *Client) Features(ctx context.Context) (memberapi.FeaturesAnswer, error) {
+	var res memberapi.FeaturesAnswer
+	err := c.get(ctx, PathFeatures, is200, &res)
 	return res, err
 }
 

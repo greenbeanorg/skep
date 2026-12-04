@@ -352,6 +352,8 @@ forbidden`.
 | `peers-read` | `GET /cluster/v1/peers` | no | yes |
 | `guest-owner` | `GET /cluster/v1/guests/owner` | no | yes |
 | `maintenance` | `POST /cluster/v1/maintenance` | no | yes |
+| `feature-level` | `POST /cluster/v1/feature-level` | yes | yes |
+| `features` | `GET /cluster/v1/features` | yes | yes |
 
 `backup` (step 8f-1) is root-only: its answer holds every password hash.
 Its errors are `409 removed`, `joining` and `stalled` and `500 too_large`;
@@ -454,8 +456,10 @@ phase.
 | `users-write` (passed to the leader, step 8c-1) | no | no | yes | no | the leader answers only after its barrier of the current term |
 | `guests-write` (passed to the leader, step 8d-1) | no | no | yes | no | the leader answers only after its barrier of the current term; the entry's owner is the node of the calling key, never the body |
 | `supports` (whether this build applies an entry type and version, step 8e-1) | no | yes | yes | yes | |
-| `api-key` (passed to the leader, step 8e-1) | no | no | yes | no | the leader answers only after its barrier and after every other member answered `supports` with true; the node is the calling key's, never the body |
-| `maintenance` (passed to the leader, step 8f-2) | no | no | yes | no | the leader answers only after its barrier and after every other member answered `supports` with true; the node it names, the actor and the request ID are the body's |
+| `api-key` (passed to the leader, step 8e-1) | no | no | yes | no | the leader answers only after its barrier, if the cluster's feature level allows the entry (step 8g-1; until then a guard asked every member `supports`); the node is the calling key's, never the body |
+| `maintenance` (passed to the leader, step 8f-2) | no | no | yes | no | the leader answers only after its barrier, if the cluster's feature level allows the entry (step 8g-1); the node it names, the actor and the request ID are the body's |
+| `features` (this build's highest feature level, step 8g-1) | no | yes | yes | yes | |
+| `feature-level` (a raise passed to the leader, step 8g-1) | no | no | yes | no | the leader answers only after its barrier; the level, the actor and the request ID are the body's, the origin is the calling key's node |
 
 The table is `raftnet.Operations`; the tests are driven from it. On a
 joining node that its own membership does not list yet, the admission's
@@ -983,11 +987,10 @@ removed by `leave --wipe` (below).
 **The API pin.** Once the node is a member, `skep-api` registers the
 key's pin through the socket operation `api-key`; the entry is
 `member.api_key` (section 2 of amendment 8). The leader writes it only
-after every other member answered the peer operation `supports` with
-true, because a build before 8e-1 stops its state machine at this entry
-type: while any member is down or does not answer `supports`, no API pin
-can be registered or replaced (until the feature level of step 8g
-replaces the guard). The pin is in every member entry (`api_pin` in `skep-cluster
+when the cluster's feature level allows the entry (step 8g-1; from 8e-1 to
+8f-2 a guard first asked every other member the peer operation `supports`,
+so that while any member was down no API pin could be registered or
+replaced). The pin is in every member entry (`api_pin` in `skep-cluster
 status`, `GET /api/v1/cluster` and `skepctl cluster show`).
 
 **The peers.** `skep-api` long-polls `peers-read` (every member entry
@@ -1037,7 +1040,7 @@ their paths):
 
 | Operation | Caller | What it does |
 |---|---|---|
-| `api-key` | skep only | registers this node's API pin (`{pin, op_id}`); refused on a joining or removed node, without a listen address (`409 no_listen_address`), with a pin or operation ID that is not valid (`400`), and `503 unavailable` while a member cannot apply the entry |
+| `api-key` | skep only | registers this node's API pin (`{pin, op_id}`); refused on a joining or removed node, without a listen address (`409 no_listen_address`), with a pin or operation ID that is not valid (`400`), and `409 invalid` while the cluster's feature level does not allow the entry (step 8g-1; it was `503 unavailable` while a member could not apply it, the guard of step 8e-1) |
 | `peers-read` | skep only | the long poll of the peers (`after`, `wait` 0 to 5) |
 | `guest-owner` | skep only | one guest's kind and owner by its ID (`id`) |
 
@@ -1047,7 +1050,7 @@ keys that may call them):
 | Operation | Body | Answer |
 |---|---|---|
 | `supports` | `{type, version}` | `{supported}`: whether this build applies that entry type and version |
-| `api-key` | `{pin, op_id}` | the leader's write of `member.api_key` for the calling key's node, after its barrier and the guard |
+| `api-key` | `{pin, op_id}` | the leader's write of `member.api_key` for the calling key's node, after its barrier (and, since step 8g-1, the feature level's check instead of the guard) |
 
 The forwarding layer's refusal codes, in `Skep-Forward-Refusal` (internal,
 not in the OpenAPI document): `no_route`, `version`, `bad_envelope`,
@@ -1172,7 +1175,8 @@ only when it has a pin's shape. The running `skep-api` does the rest
 3. when the member entry has it: rename, sync, load, check, adopt, end the
    streams, audit, in this order.
 
-**Limits.** A replacement needs every member up and has no abort; for a
+**Limits.** A replacement needs quorum (since step 8g-1; every member up
+before) and has no abort; for a
 second or two forwards to and from the node are refused; with a member
 down it waits, with the old key in use. The web interface shows 4002 and
 4003 as any other close.
@@ -1218,9 +1222,10 @@ field `maintenance` is `on` or `off`.
 
 **Operations.** The socket's `maintenance` (the API account only: no root
 override), `{name, on, actor, request_id}`, and the peer operation of the
-same name. The leader writes the entry only after its barrier and after
-every other member answered `supports` with true (`Service.supportsGuard`,
-shared with `api-key`). A repeat by the caller is never safe: each call has
+same name. The leader writes the entry only after its barrier and when the
+cluster's feature level allows it (step 8g-1; in 8f-2 a guard,
+`Service.supportsGuard`, shared with `api-key`, first asked every other
+member `supports`). A repeat by the caller is never safe: each call has
 its own operation ID, `maintenance:<node ID>:<uuid>`.
 
 **`peers-read`** carries `maintenance` and `maintenance_at` per member, this
@@ -1231,6 +1236,62 @@ the agent's mode to this node's flag, only on an answer that is fresh,
 current, not joining, removed or stalled, and lists this node. Its health
 check is `cluster_maintenance`. The agent's side is in
 [the overview](overview.md#maintenance-mode-step-8f-2-adr-0013-amendment-12).
+
+## Step 8g-1: feature levels (ADR 0013 amendment 13)
+
+**The level table** (`clusterstate.Levels`, `featurelevel.go`) maps each
+feature level to the entry types and highest versions it allows; this build
+has level 1 only, equal to `Supported`. A `Machine` captures the table when
+it is made (`New`). The state holds the cluster's level (0 read as 1).
+`Machine.MayWrite(type, version)` and `WriteRefusal` say whether the level
+allows an entry.
+
+**Every write is checked in one place:** `store.(*Node).Apply` calls
+`WriteRefusal` before it encodes or writes anything; a refusal is
+`ErrRefused` with code `invalid`, "this cluster's feature level N does not
+allow TYPE version V; raise it first". `apiKeyAsLeader` and
+`maintenanceAsLeader` also call `Service.mayWrite` first (409 `invalid`,
+"nothing was written"). At apply time the machine refuses an entry its
+level does not allow (an audited refusal, never a stall), after the check
+for types this build does not know (a stall, as before).
+
+**`cluster.feature_level`** version 1, `{level, at}`: not an integer of at
+least 1, or lower: refused `invalid`; equal: unchanged; above this build's
+table: the machine stalls ("the cluster's feature level becomes N; this
+build supports feature levels up to M"); otherwise set. Not a membership
+change. The cluster audit record carries `feature_level`. Snapshot format 9
+carries `feature_level` and is written only above level 1; a snapshot above
+the build's table is refused at restore.
+
+**Operations.** The peer operation `features` (joining, member and
+removing keys; body `{}`; answer `{max_feature_level}`; an older build
+answers `forbidden`). The peer operation `feature-level` (member keys) is a
+raise passed to the leader, `{level, actor, request_id, op_id}`, the
+operation ID `featurelevel:<N>:<uuid>` made by the receiving member for
+each call, the origin the calling key's node. The socket operations
+`feature-level` (POST `{level}`, root and the API account under
+`callerActor`'s rules) and `features` (GET, root and the API account: the
+level, this build's highest, each member's asked live, and `raise_to_max`).
+The messages are in `memberapi`. The leader's rules (`raiseAsLeader`):
+equal: `unchanged` with no index or operation ID; lower, or above its own
+build: 409 `invalid`; otherwise every member entry is asked `features` in
+parallel, 5 s each, itself without a call, and the first by ID that falls
+short refuses with 503 `unavailable`; then the entry.
+
+**Joins.** At level 1 a join is as before and nothing is asked. Above level
+1 `handleJoin` refuses every join before it builds the entry, with no
+network call: the joining host's service is stopped during the first join
+call, so it cannot be asked (amendment 13, section 7).
+
+**The guards are gone:** `supportsGuard`, `supportsTimeout` and the test
+hook `noSupports` are deleted (the hook `featuresAnswer` replaces it). The
+peer operation `supports` stays for 8f-2 leaders.
+
+**Public API.** `GET /api/v1/cluster` gains `feature_level` and
+`max_feature_level`; `POST /api/v1/cluster/feature-level` (`cluster:manage`,
+quorum, never forwarded, audited `cluster.feature_level.raise`). Commands:
+`skep-cluster feature-level show|raise`, `skep-cluster status` (one line),
+`skepctl cluster feature-level [show]|raise`.
 
 ## Step 8d-1: the guest inventory
 
