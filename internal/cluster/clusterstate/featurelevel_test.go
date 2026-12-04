@@ -181,3 +181,53 @@ func (r *levelAudit) last() AuditEntry {
 	}
 	return r.entries[len(r.entries)-1]
 }
+
+// F1 of the 8g-1 review: level 1's table is not the map Supported refers
+// to. A later build that adds a type to Supported (its highest level) must
+// not add it to level 1 as well.
+func TestLevelOneIsNotSupported(t *testing.T) {
+	before := maps.Clone(Levels[0])
+	Supported[typeLevel2] = 1
+	t.Cleanup(func() { delete(Supported, typeLevel2) })
+	if !maps.Equal(Levels[0], before) {
+		t.Fatalf("adding %s to Supported changed level 1's table", typeLevel2)
+	}
+	if _, ok := Levels[0][typeLevel2]; ok {
+		t.Fatalf("level 1 holds %s", typeLevel2)
+	}
+}
+
+// F1 of the 8g-1 review: level 1 means the same entry types and versions
+// in every build, for ever. This list is written out here on purpose:
+// never change it.
+func TestLevelOneTableIsFrozen(t *testing.T) {
+	want := map[string]int{
+		"cluster.init":          1,
+		"member.address":        1,
+		"pending.create":        1,
+		"pending.withdraw":      1,
+		"pending.expire":        1,
+		"member.join":           2,
+		"member.promoted":       1,
+		"member.removing":       2,
+		"member.removed":        1,
+		"member.key_add":        1,
+		"member.key_done":       1,
+		"member.api_key":        1,
+		"user.create":           1,
+		"user.update":           1,
+		"user.password":         1,
+		"user.rehash":           1,
+		"user.delete":           1,
+		"users.import":          1,
+		"guest.reserve":         1,
+		"guest.release":         1,
+		"guest.add":             1,
+		"guest.remove":          1,
+		"member.maintenance":    1,
+		"cluster.feature_level": 1,
+	}
+	if len(want) != 24 || !maps.Equal(Levels[0], want) {
+		t.Fatalf("level 1's table is %v, want %v", Levels[0], want)
+	}
+}

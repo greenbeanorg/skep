@@ -4176,4 +4176,10 @@ and is in the backlog for the first build with a level 2.
 ### 8. Not built
 
 A web page; the join check above level 1 (section 7); an automatic raise.
-B5's per-build forwarding table is unchanged (D24).
+B5's per-build forwarding table is unchanged (D24). How a joining host's
+build is checked must be designed before any level 2 exists: its service
+is stopped during its first join call, and a join above level 1 is refused
+until then. A node that refuses a snapshot above its build's highest level
+is not marked stalled or named in health; that is to be made visible when
+level 2 exists. Level 1's table is a written-out list that never changes
+(PR #135 review, F1); `Supported` is derived from the table.

@@ -97,35 +97,10 @@ const (
 )
 
 // Supported is, per entry type, the highest version this build applies:
-// its highest feature level's table (Levels). What a writer may produce is
-// the cluster's current level's table (Machine.MayWrite, step 8g-1, D4).
-var Supported = map[string]int{
-	TypeClusterInit:       1,
-	TypeMemberAddress:     1,
-	TypePendingCreate:     1,
-	TypePendingWithdraw:   1,
-	TypePendingExpire:     1,
-	TypeMemberJoin:        2,
-	TypeMemberPromoted:    1,
-	TypeMemberRemoving:    2,
-	TypeMemberRemoved:     1,
-	TypeMemberKeyAdd:      1,
-	TypeMemberKeyDone:     1,
-	TypeMemberAPIKey:      1,
-	TypeUserCreate:        1,
-	TypeUserUpdate:        1,
-	TypeUserPassword:      1,
-	TypeUserRehash:        1,
-	TypeUserDelete:        1,
-	TypeUsersImport:       1,
-	TypeGuestReserve:      1,
-	TypeGuestRelease:      1,
-	TypeGuestAdd:          1,
-	TypeGuestRemove:       1,
-	TypeMemberMaintenance: 1,
-	// Step 8g-1, D1: part of level 1.
-	TypeClusterFeatureLevel: 1,
-}
+// its highest feature level's types and versions, derived from Levels as
+// a map of its own. What a writer may produce is the cluster's current
+// level's table (Machine.MayWrite, step 8g-1, D4).
+var Supported = highestLevel(Levels)
 
 // ActorSystem is the actor of entries no user asked for.
 const ActorSystem = "system"

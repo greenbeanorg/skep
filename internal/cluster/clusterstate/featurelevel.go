@@ -7,12 +7,56 @@ import (
 	"strconv"
 )
 
+// levelOne is feature level 1's table (step 8g-1, D1): every entry type
+// and version of the builds before feature levels existed. It never
+// changes: level 1 means these types and versions in every build, for
+// ever. A later level adds to it in a table of its own.
+var levelOne = map[string]int{
+	TypeClusterInit:         1,
+	TypeMemberAddress:       1,
+	TypePendingCreate:       1,
+	TypePendingWithdraw:     1,
+	TypePendingExpire:       1,
+	TypeMemberJoin:          2,
+	TypeMemberPromoted:      1,
+	TypeMemberRemoving:      2,
+	TypeMemberRemoved:       1,
+	TypeMemberKeyAdd:        1,
+	TypeMemberKeyDone:       1,
+	TypeMemberAPIKey:        1,
+	TypeUserCreate:          1,
+	TypeUserUpdate:          1,
+	TypeUserPassword:        1,
+	TypeUserRehash:          1,
+	TypeUserDelete:          1,
+	TypeUsersImport:         1,
+	TypeGuestReserve:        1,
+	TypeGuestRelease:        1,
+	TypeGuestAdd:            1,
+	TypeGuestRemove:         1,
+	TypeMemberMaintenance:   1,
+	TypeClusterFeatureLevel: 1,
+}
+
 // Levels is this build's feature level table (ADR 0013 B5, step 8g-1,
 // D2): Levels[N-1] is, per entry type, the highest version a writer may
 // produce at feature level N. Each level includes everything of the level
-// before it. This build has level 1 only: every entry type and version it
-// knows (D1). A machine keeps the table it was created with (New).
-var Levels = []map[string]int{Supported}
+// before it. This build has level 1 only (D1). A machine keeps the table
+// it was created with (New).
+var Levels = []map[string]int{levelOne}
+
+// highestLevel is a new map of the highest level's types and versions:
+// each level includes the one before, so it is their union at the highest
+// version any level gives.
+func highestLevel(levels []map[string]int) map[string]int {
+	out := map[string]int{}
+	for _, l := range levels {
+		for typ, v := range l {
+			out[typ] = max(out[typ], v)
+		}
+	}
+	return out
+}
 
 // MaxFeatureLevel is the highest feature level of this build's table.
 func MaxFeatureLevel() int { return len(Levels) }
