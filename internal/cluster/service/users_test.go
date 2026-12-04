@@ -112,7 +112,13 @@ func TestUsersThroughAFollowerAndTheLastAdministrator(t *testing.T) {
 		t.Fatalf("users after: %+v", v)
 	}
 
-	// users-read waits for a change, and a write ends the wait.
+	// users-read waits for a change, and a write ends the wait. A write
+	// through a follower returns once the leader has applied it: read the
+	// index only after x has applied the leader's users entries too, or
+	// the read answers the entry x had not applied yet at once.
+	h.eventually(x.name+" has the leader's users", 10*time.Second, func() bool {
+		return x.svc.machine.UsersIndex() == l.svc.machine.UsersIndex()
+	})
 	idx := x.svc.machine.UsersIndex()
 	start := time.Now()
 	if a, _ := x.svc.UsersRead(ctx, idx, 300*time.Millisecond); a.UsersIndex != idx || time.Since(start) < 250*time.Millisecond || !a.LeaderKnown {
