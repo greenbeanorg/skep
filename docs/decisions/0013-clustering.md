@@ -73,7 +73,8 @@
   flag `member.maintenance`, `skep-api` applying it to its own agent, the
   agent's persisted mode and its refusal rule. It is at the end of this
   document; the passages it changes are marked "Amended (amendment 12)".
-- **Amendment 13 (2026-12-04)** is **Proposed** (step 8g-1): feature
+- **Amendment 13 (2026-12-04)** is **Accepted** 2026-12-04 (Andy, with the
+  merge of PR #135; step 8g-1): feature
   levels, `cluster.feature_level`, the raise, and the removal of the
   guards of `member.api_key` and `member.maintenance`. It is at the end of
   this document; the passages it changes are marked "Amended (amendment
@@ -4021,10 +4022,12 @@ join.
 
 A web page; a root override; maintenance set by a command on the host.
 
-## Amendment 13 (2026-12-04, Proposed)
+## Amendment 13 (2026-12-04, Accepted)
 
 Written with the build of step 8g-1, from the fixed decisions D1 to D24 of
-that run (Andy, 2026-12-03). **Status: Proposed.** The facts it rests on
+that run (Andy, 2026-12-03). **Status: Accepted 2026-12-04 (Andy, with the merge of PR #135),**
+with the D12 stopgap: no join into a cluster above feature level 1 until
+the joining host's build can be checked. The facts it rests on
 are in [0013-evidence/8g1-facts-20261204.md](0013-evidence/8g1-facts-20261204.md).
 The passages it changes are marked "Amended (amendment 13)".
 
