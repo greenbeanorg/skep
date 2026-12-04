@@ -37,7 +37,7 @@ func (f *levelService) start(t *testing.T) string {
 		f.mu.Unlock()
 		json.NewEncoder(w).Encode(memberapi.FeaturesAnswer{FeatureLevel: 1, MaxFeatureLevel: 1, RaiseToMax: "unchanged: the cluster is at level 1 already",
 			Members: []memberapi.MemberFeatures{{NodeID: agentNode, Name: "smith", MaxFeatureLevel: 1},
-				{NodeID: "2a098aca-9d7a-4c10-9b79-3850c7acec79", Name: "star‮", Note: "does not know feature levels: upgrade it\x1b[2J"}}})
+				{NodeID: "2a098aca-9d7a-4c10-9b79-3850c7acec79", Name: "star\u202e", Note: "does not know feature levels: upgrade it\x1b[2J"}}})
 	})
 	mux.HandleFunc(localapi.PathFeatureLevel, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -73,7 +73,7 @@ func TestFeatureLevelCommand(t *testing.T) {
 	out := w.out.String()
 	if !strings.Contains(out, "Feature level:  1\n") || !strings.Contains(out, "smith  "+agentNode+"  supports up to 1") ||
 		!strings.Contains(out, "star?  2a098aca-9d7a-4c10-9b79-3850c7acec79  unknown: does not know feature levels: upgrade it?[2J") ||
-		!strings.Contains(out, "A raise to 1:  unchanged") || strings.ContainsAny(out, "‮\x1b") {
+		!strings.Contains(out, "A raise to 1:  unchanged") || strings.ContainsAny(out, "\u202e\x1b") {
 		t.Fatalf("show:\n%s", out)
 	}
 	for _, args := range [][]string{{"raise", "-socket", sock, "0"}, {"raise", "-socket", sock, "x"}, {"raise", "-socket", sock},
