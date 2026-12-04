@@ -39,8 +39,11 @@ const (
 // Root opens nothing under the data directory (the root-owned-file check
 // at the end of every root command lists it).
 func runDB(ctx context.Context, args []string, e env) error {
+	if len(args) > 0 && args[0] == "restore" {
+		return runRestore(ctx, args[1:], e)
+	}
 	if len(args) == 0 || args[0] != "backup" {
-		fmt.Fprintf(e.stderr, "usage: skep-cluster db backup [-dir DIR] [-keep N] [-offline]\n")
+		fmt.Fprintf(e.stderr, "usage: skep-cluster db backup [-dir DIR] [-keep N] [-offline]\n       skep-cluster db restore [FILE] [-cluster-id ID]\n")
 		return &exitCodeError{code: 2}
 	}
 	flags := flag.NewFlagSet("skep-cluster db backup", flag.ContinueOnError)
@@ -86,6 +89,9 @@ func takeBackup(ctx context.Context, e env, where backupdir.Options, offline boo
 	var raw []byte
 	var err error
 	if offline {
+		if err := refuseUnfinished(dataDir); err != nil {
+			return err
+		}
 		raw, err = offlineBackup(ctx, e, client, configPath, dataDir, account)
 	} else {
 		raw, err = onlineBackup(ctx, client)

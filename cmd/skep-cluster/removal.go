@@ -300,6 +300,9 @@ func runLeave(ctx context.Context, args []string, e env) error {
 	if e.euid != 0 {
 		return errNeedsRoot("leave --wipe")
 	}
+	if err := refuseUnfinished(*dataDir); err != nil {
+		return err
+	}
 	cfg, err := clusterconf.Load(*configPath)
 	if err != nil {
 		return err
@@ -426,6 +429,9 @@ func runLeave(ctx context.Context, args []string, e env) error {
 func runAbandon(ctx context.Context, e env, configPath, dataDir, socket, account string) error {
 	if e.euid != 0 {
 		return errNeedsRoot("join --abandon")
+	}
+	if err := refuseUnfinished(dataDir); err != nil {
+		return err
 	}
 	acct, err := e.lookup(account)
 	if err != nil {

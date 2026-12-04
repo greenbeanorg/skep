@@ -17,6 +17,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
 	"github.com/greenbeanorg/skep/internal/cluster/joincode"
 	"github.com/greenbeanorg/skep/internal/cluster/localapi"
+	"github.com/greenbeanorg/skep/internal/cluster/service"
 	"github.com/greenbeanorg/skep/internal/cluster/store"
 )
 
@@ -46,6 +47,11 @@ type stageResult struct {
 	Resume bool `json:"resume,omitempty"`
 	// Name is this node's name (abandon).
 	Name string `json:"name,omitempty"`
+	// Recover is recover's read, RecoverMarker the finished recover's
+	// marker, Restore a restore's marker (step 8g-2).
+	Recover       *service.RecoverInfo   `json:"recover,omitempty"`
+	RecoverMarker *service.RecoverMarker `json:"recover_marker,omitempty"`
+	Restore       *service.RestoreMarker `json:"restore,omitempty"`
 }
 
 // stopForStore stops skep_cluster so that its store can be read: bbolt
@@ -150,6 +156,9 @@ func runJoinRequest(ctx context.Context, args []string, e env) error {
 	}
 	if e.euid != 0 {
 		return errNeedsRoot("join-request")
+	}
+	if err := refuseUnfinished(*dataDir); err != nil {
+		return err
 	}
 	if err := refuseDuringRotation(*dataDir, "join-request"); err != nil {
 		return err
@@ -389,6 +398,9 @@ func runJoin(ctx context.Context, args []string, e env) error {
 	}
 	if e.euid != 0 {
 		return errNeedsRoot("join")
+	}
+	if err := refuseUnfinished(*dataDir); err != nil {
+		return err
 	}
 	if err := refuseInMaintenance(ctx, e, *agentSocket); err != nil {
 		return err
