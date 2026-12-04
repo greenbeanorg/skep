@@ -79,6 +79,11 @@
   guards of `member.api_key` and `member.maintenance`. It is at the end of
   this document; the passages it changes are marked "Amended (amendment
   13)".
+- **Amendment 14 (2026-12-04)** is **Proposed** (step 8g-2): `skep-cluster
+  recover`, `skep-cluster db restore` with a new cluster ID, the leader's
+  removal of dropped members and the health check `dropped`. It is at the
+  end of this document; the passages it changes are marked "Amended
+  (amendment 14)".
 - Date: 2026-11-23 (evaluation draft), 2026-11-24 (rewritten as the design)
 - Depends on: [ADR 0004](0004-privilege-boundary.md) (privilege boundary),
   [ADR 0005](0005-agent-task-engine.md) (task engine),
@@ -964,6 +969,12 @@ guests stays, reported in health, until it is removed with
 `--forget-guests`; the survivor's applied-membership file names the new
 membership and epoch, owned by `skep-cluster`.
 
+**Amended (amendment 14):** built in step 8g-2 as `skep-cluster recover
+--keep … --drop … [-check] [-cluster-id ID]`, with the position and a
+fingerprint every kept host must show alike, the marker `recover.json`
+for a crash, and the leader's removal written as operation ID
+`dropped:<node ID>:<epoch>` (amendment 14, sections 1 and 2).
+
 ### B5. Mixed versions during a rolling upgrade (proposed; answered in Part C)
 
 **Proposal:**
@@ -1088,6 +1099,10 @@ refused with `node_version_mismatch` and nothing reaches N.
   store's membership, as the `skep-cluster` account, while the service
   is stopped; it is the one case where the file may go back to a lower
   index. The `recover` that follows writes it again.
+- **Amended (amendment 14):** built in step 8g-2 as `skep-cluster db
+  restore FILE`, which is the restore and the one-node recover in one
+  command and gives the cluster a **new cluster ID**; the replaced store
+  is kept in `replaced.<UTC time>/` (amendment 14, section 3).
 - Each node's agent database stays the authority for its guests and
   tasks, so a restored cluster store that lists a guest the agent does not
   have (or misses one it has) is reconciled from the agents, never the
@@ -4186,3 +4201,143 @@ until then. A node that refuses a snapshot above its build's highest level
 is not marked stalled or named in health; that is to be made visible when
 level 2 exists. Level 1's table is a written-out list that never changes
 (PR #135 review, F1); `Supported` is derived from the table.
+
+## Amendment 14 (2026-12-04, Proposed)
+
+Written with the build of step 8g-2, from the fixed decisions D1 to D31 of
+that run (Andy, 2026-12-04). **Status: Proposed.** The facts it rests on
+are in [0013-evidence/8g2-facts-20261204.md](0013-evidence/8g2-facts-20261204.md).
+The passages it changes are marked "Amended (amendment 14)".
+
+Added: the command `skep-cluster recover` (B4), the command `skep-cluster
+db restore` (B6), the leader step for dropped members, the health check
+`dropped`, the field `epoch` of the socket's status answer and the
+`Epoch:` line of `skep-cluster status`, three cluster-audit kinds
+(`recover.started`, `node.recovered`, `node.restored`), and the files
+`recover.json`, `restore.json`, `state.restore/` and `replaced.<UTC
+time>/` in the data directory. Unchanged (D11, D25): no new entry type or
+version, no snapshot format, no feature level, no peer or wire field, no
+operation, the peer status answer, `skep-api` (D23).
+
+### 1. `skep-cluster recover`
+
+`skep-cluster recover --keep NODE[,…] --drop NODE[,…] [-check]
+[-cluster-id ID]`, run as root on every surviving host while its
+`skep_cluster` is stopped. A NODE is a member's name or node ID.
+
+- **Running service.** If the socket answers, it refuses: "skep_cluster is
+  running: stop it on this host first (service skep_cluster stop); recover
+  is run on every surviving host while its skep_cluster is stopped". It
+  never stops or starts a service.
+- **The read** (as the `skep-cluster` account) replays every stored entry,
+  committed or not, and reports the **position**: the term and index of
+  the last stored entry. It refuses: no store; the old layout; `wipe.json`,
+  `join.json`, `restore.json` or `removed.json`; a replay that stalls (the
+  build the cluster ran must be installed first).
+- **The lists** (D3): every member is named exactly once, in `--keep` or
+  `--drop`; only a member in state `member` can be kept; this host is
+  kept; `--drop` is not empty.
+- **The fingerprint** (D4) is the SHA-256 of the text of six lines,
+  `skep-recover-v1`, `cluster <ID>`, `epoch <new epoch>`, `position <term>
+  <index>`, `keep <node IDs>` and `drop <node IDs>` (sorted, separated by
+  spaces), its first 16 hex digits printed as
+  `XXXX-XXXX-XXXX-XXXX`. The position and the fingerprint are printed each
+  on its own line. Every kept host must print the same fingerprint before
+  any is started: equal fingerprints mean the same cluster, epoch, lists
+  and last stored entry.
+- **`-check`** prints the table, the position and the fingerprint and
+  changes nothing (D5).
+- **Confirmation** (D6): two statements (stored entries become committed;
+  a dropped node must be gone for good and wiped before it returns), then
+  the cluster ID typed on `/dev/tty`, or `-cluster-id` equal to it.
+- **Before any change** (D7): the cluster-audit event `recover.started`
+  (operator `local:<euid>`, both lists, the position, the fingerprint) and
+  a syslog `daemon.notice` line. A failed audit write stops the command;
+  a failed syslog write is a warning.
+- **The stage** (D8), as the `skep-cluster` account, in order: (a) the
+  marker `recover.json` (lists, fingerprint, epochs, position, and the
+  dropped members that were joining); (b) `raft.RecoverCluster` with the
+  kept members as voters, through an adapter whose snapshot is taken after
+  (c) the transform: the epoch becomes the old one plus 1, and a dropped
+  member in state `joining` becomes `member`, so the leader's removal
+  applies; (d) `membership.json` for the new epoch; (e) the audit mark
+  `node.recovered` at the key (new epoch, position index); (f) the marker
+  removed.
+- **A crash** (D9) leaves `recover.json`. The service refuses to start
+  ("recover did not finish; run it again with the same lists"), and the
+  other commands that change the data directory refuse (D10). Recover run
+  again with the same lists finishes it with the same fingerprint; with
+  other lists it refuses and names the marker's.
+
+### 2. The leader's removal of dropped members
+
+After the ghost sweep, when the epoch is above 1 (D12), the leader writes
+`member.removing` version 1, actor `system`, operation ID
+`dropped:<node ID>:<epoch>`, for each member in state `member` that is
+not in the Raft configuration and owns no guest and no reservation (the
+dry run of the state machine says the entry applies). The removal then
+finishes as any other. At epoch 1 nothing is written: the combination
+does not arise without a recover.
+
+The health check **`dropped`** (not critical, D13) names each such member
+that owns guests or reservations, with the command to run (`skep-cluster
+remove --forget-guests NODE`), and says that until then a join's
+promotion and a key rotation wait for it. B2 is stated, not changed (D14).
+
+### 3. `skep-cluster db restore`
+
+`skep-cluster db restore FILE [-cluster-id ID]`, root, local, with
+`skep_cluster` stopped: B6's restore and a one-node recover in one
+command, with a **new cluster ID** (D15).
+
+- **The file** (D16): root reads it with `O_NOFOLLOW|O_NONBLOCK`, a
+  regular file only, at most the backup format's limit, never one under
+  the data directory; when `FILE.sha256` exists it must match; the
+  document is parsed and its state hash checked.
+- **Refusals** (D17): the service running; this host not a member in
+  state `member` in the backup; no `state/` (run `init` first); `wipe.json`,
+  `join.json`, `rotate.json`, `removed.json`, `recover.json`; a restore of
+  another backup that did not finish.
+- **Confirmation** (D18) with the backup's cluster ID.
+- **The transform** (D19): a new cluster ID, the epoch plus 1, this
+  host's present pin and address (a rebuilt host's new key is accepted,
+  B6), no next pin or key-add index, joining members become `member`, no
+  pending admission. The applied index and the operation IDs are kept.
+- **The new store** (D20) in `state.restore/`: one snapshot at the applied
+  index, term 1, this node the only voter; an empty `raft.db`;
+  `membership.json`. The single voter elects itself and its first entry
+  is above the applied index.
+- **The swap** (D21): `restore.json`, then `state/` renamed to
+  `replaced.<UTC time>/`, then `state.restore/` to `state/`, each followed
+  by an fsync of the data directory; the reset mark `node.restored` at
+  (backup epoch + 1, applied index); the marker removed. Run without FILE
+  it finishes a restore that did not finish. **`replaced.*` is never
+  deleted** by Skep, also not by `leave --wipe`: it holds every password
+  hash; removing it is the administrator's.
+- **After it** (D22): the operator starts the service; the leader removes
+  the members that own nothing (section 2); the other hosts are wiped and
+  join again.
+
+**`skep-api`** (D23) is unchanged: its read copy sees another cluster ID
+and replaces its users with the backup's, ending every session (B6's
+"lower users index" problem does not arise, because the cluster ID is
+new), and its node-to-node key's pin is registered again by the node
+(amendment 8).
+
+### 4. Root-run code
+
+Root does only: the socket probe, lstat of the markers, reading FILE and
+its `.sha256` outside the data directory, the terminal, the syslog line
+and running the stages. Everything that opens the store, writes a file or
+the audit under `/var/db/skep/cluster` runs as the `skep-cluster` account
+(D24), and the root-file check runs at the end of both commands.
+
+### 5. Not built
+
+A web or API route (recover and restore are local, root only); a recover
+of a host whose kept members disagree on the position (the fingerprint
+shows it; the operator decides); detection of a split recovered twice
+(the documentation says to recover only when the dropped nodes are known
+to be gone; the epochs make the halves refuse each other afterwards).
+Lab validation on the four lab VMs: pending (the lab was unreachable from
+`merrick` during the build run).

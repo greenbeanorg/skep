@@ -570,8 +570,107 @@ Exit codes: 0 written; 1 refused or failed; 3 the running service cannot
 hand out a backup now (an older build, or a stopped state machine); 4
 `skep_cluster` is not running.
 
-**There is no restore yet** (step 8g). The copy is for that step, and for
-disaster recovery by hand.
+The copy is restored with `skep-cluster db restore` (below).
+
+## When a majority is lost for good: skep-cluster recover
+
+A cluster without quorum commits nothing, not even the removal of the lost
+hosts. When the lost hosts are **known to be gone for good** (destroyed,
+reinstalled, never coming back), `skep-cluster recover` makes the
+survivors a cluster again. Never use it for a host that is only
+unreachable: if you recover both halves of a split, you make two clusters,
+and Skep cannot join them back together.
+
+On **every surviving host**, as root, first stop the service and check:
+
+```sh
+service skep_cluster stop
+skep-cluster recover --keep smith,langrishe --drop star -check
+```
+
+Every member is named once: in `--keep` the surviving hosts, in `--drop`
+the lost ones. A host that was joining can only be dropped. `-check`
+prints the members with their guests and reservations, the position (the
+term and index of the last entry stored on this host) and a
+**fingerprint**, and changes nothing:
+
+```
+Position: term 7 index 412
+Fingerprint: 3f0a-91c2-7d44-e015
+```
+
+Compare the fingerprint on every kept host. They must be equal before you
+go on: a different fingerprint means a different last stored entry or
+different lists. Then, on each kept host:
+
+```sh
+skep-cluster recover --keep smith,langrishe --drop star
+```
+
+It asks you to type the cluster ID (or give `-cluster-id ID` without a
+terminal), writes `recover.started` to the cluster audit and a syslog
+line, and recovers: the kept hosts become the only voters, entries stored
+on this host and not yet committed become committed, and the membership
+epoch goes up by one. It never starts the service. When every kept host
+has finished, start them:
+
+```sh
+service skep_cluster start
+skep-cluster status          # Epoch: 2
+```
+
+**Afterwards.** The leader removes each dropped host that owns no guests
+and no name reservations by itself. A dropped host that owns some is named
+by the health check `dropped`; remove it with `skep-cluster remove
+--forget-guests NODE` on a member, once you know what happens to its
+guests. Until then a join's promotion and a key rotation wait for it.
+
+**A dropped host that comes back** is refused by the others (its epoch is
+old). Wipe it (`skep-cluster leave --wipe`) and join it again.
+
+**If recover stops halfway** (a crash, a power loss), `recover.json`
+stays in `/var/db/skep/cluster`. The service refuses to start ("recover did
+not finish; run it again with the same lists"), and so do `init`, `join`,
+`listen`, `key rotate`, `leave --wipe` and `db restore`. Run the same
+`recover` command again: it finishes with the same fingerprint.
+
+Refusals change nothing. Exit code 0 recovered (or `-check` passed); 1
+refused or failed.
+
+## Restoring the cluster store: skep-cluster db restore
+
+A restore is disaster recovery, not an undo: it makes **a new cluster**
+from a backup, on one host, and every other host joins it again. Restoring
+on one member of a running cluster is never right.
+
+On the host you restore on (a member in the backup; its key may be new,
+for a reinstalled host), as root, with every host's service stopped:
+
+```sh
+service skep_cluster stop
+skep-cluster db restore /var/db/skep/backup/<label>/cluster-store.json
+```
+
+The command checks the file (and its `.sha256` next to it), prints the
+backup's cluster, host, time, applied index and counts, and asks you to
+type **the backup's** cluster ID (or `-cluster-id ID`). Then:
+
+- the cluster gets a new cluster ID and the epoch goes up by one; this host
+  is its only voter, with its present key;
+- pending admissions are dropped;
+- the present store is kept in `/var/db/skep/cluster/replaced.<UTC time>/`.
+  **It holds every password hash, and no Skep command deletes it** (not
+  `leave --wipe` either): remove it yourself when you no longer need it.
+
+Then start the service: `service skep_cluster start`. The leader removes
+the other members that own nothing; on each other host, run `skep-cluster
+leave --wipe` and join it again (sections 1 to 3). `skep-api` on this host
+sees the new cluster ID and replaces its users with the backup's: every
+session ends, and users log in with the passwords they had in the backup.
+
+**If restore stops halfway**, `restore.json` stays; the service refuses to
+start ("restore did not finish"). Run `skep-cluster db restore` again,
+without FILE, to finish it.
 
 ## Reading the cluster audit
 
