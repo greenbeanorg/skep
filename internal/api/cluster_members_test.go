@@ -279,6 +279,7 @@ func TestDegradedSessionCannotChangeMembership(t *testing.T) {
 		{http.MethodPost, Prefix + "/cluster/members/wu/remove", `{"cluster_id":"00000000-0000-4000-8000-000000000009"}`, ActionClusterRemove},
 		{http.MethodPost, Prefix + "/cluster/members/wu/maintenance", "", ActionClusterMaintenanceSet},
 		{http.MethodDelete, Prefix + "/cluster/members/wu/maintenance", "", ActionClusterMaintenanceClear},
+		{http.MethodPost, Prefix + "/cluster/feature-level", `{"level":2}`, ActionClusterFeatureLevelRaise},
 	} {
 		rec := e.serve(h, request{method: c.method, path: c.path, role: auth.RoleAdmin, body: c.body})
 		eb := errorOf(t, rec.Body.Bytes())

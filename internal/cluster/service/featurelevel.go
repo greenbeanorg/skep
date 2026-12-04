@@ -181,6 +181,12 @@ func (s *Service) RaiseFeatureLevel(ctx context.Context, level int, actor, reque
 	}
 	var res memberapi.FeatureLevelResult
 	err = s.toLeader(ctx, raftnet.OpFeatureLevel, req, &res)
+	// A refusal is 409 on the leader and through a follower alike
+	// (toLeader reads code invalid as a user write's 400).
+	var oe *localapi.OpError
+	if errors.As(err, &oe) && oe.Code == clusterstate.CodeInvalid {
+		oe.HTTPStatus = http.StatusConflict
+	}
 	return res, err
 }
 

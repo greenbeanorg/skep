@@ -100,7 +100,7 @@ func TestKeyRotateAPI(t *testing.T) {
 		set(c.st)
 		w.onNodeKey = c.run
 		out, err := rotate(0, "-wait", "10ms")
-		if !errors.As(err, &ec) || ec.code != 3 || !strings.Contains(out, "every member is up") || !strings.Contains(out, "It finishes by itself") || !strings.Contains(out, "node_forwarding") {
+		if !errors.As(err, &ec) || ec.code != 3 || !strings.Contains(out, "It waits for quorum") || !strings.Contains(out, "It finishes by itself") || !strings.Contains(out, "node_forwarding") {
 			t.Errorf("%s: %v\n%s", name, err, out)
 		}
 	}

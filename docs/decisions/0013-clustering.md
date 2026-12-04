@@ -73,6 +73,11 @@
   flag `member.maintenance`, `skep-api` applying it to its own agent, the
   agent's persisted mode and its refusal rule. It is at the end of this
   document; the passages it changes are marked "Amended (amendment 12)".
+- **Amendment 13 (2026-12-04)** is **Proposed** (step 8g-1): feature
+  levels, `cluster.feature_level`, the raise, and the removal of the
+  guards of `member.api_key` and `member.maintenance`. It is at the end of
+  this document; the passages it changes are marked "Amended (amendment
+  13)".
 - Date: 2026-11-23 (evaluation draft), 2026-11-24 (rewritten as the design)
 - Depends on: [ADR 0004](0004-privilege-boundary.md) (privilege boundary),
   [ADR 0005](0005-agent-task-engine.md) (task engine),
@@ -1026,6 +1031,8 @@ operation only N+1 serves, sent to N+1's API for a guest on N, is
 refused with `node_version_mismatch` and nothing reaches N.
 
 **Amended (amendment 6):** `member.removing` version 1 is refused while the node owns a guest or a reservation: the fourth in-place change before the release (amendment 6, section 5). A build before step 8d-1 stops at the first guest entry; every node is upgraded while no node has a guest (amendment 6, section 10).
+
+**Amended (amendment 13):** the feature level is built in step 8g-1: a level table in `clusterstate`, the entry `cluster.feature_level`, `MayWrite` checked on every write and at apply, the raise through `skep-cluster feature-level raise`, the socket, the peer operation `feature-level` and `POST /api/v1/cluster/feature-level`, accepted only when every member answers `features` with a high enough level. This build has level 1 only (everything it writes). "A node that is too old is refused when it joins" is built as: a join into a cluster above level 1 is refused outright (amendment 13, section 7); a node of an old build that restarts stops at the raise (the backstop). Every member must run 8f-2 or later first (amendment 13, section 6).
 
 ### B6. Backup and restore of the cluster store (proposed; answered in Part C)
 
@@ -3254,7 +3261,9 @@ machine at this entry type (ADR 0013 B5's backstop). Without the guard,
 the first upgraded node would stop every node not yet upgraded. **Its
 cost:** while any member is down or does not answer `supports`, no API
 pin can be registered or replaced, and the guard stays until the feature
-level of step 8g replaces it.
+level of step 8g replaces it. **Amended (amendment 13):** the guard is
+removed; the cluster's feature level allows the entry (`MayWrite`), and
+quorum alone writes it.
 
 ### 3. The usable-peer rule, and it fails closed
 
@@ -3349,6 +3358,7 @@ calling key's) and no other node's.
 
 ### 8. Mixed builds
 
+**Amended (amendment 13):** the guard is removed; see amendment 13, section 6, for mixed builds.
 The guard keeps a member of an earlier build from meeting
 `member.api_key`: registration waits, and the node's health check
 `node_forwarding` says why, until every member is upgraded. A receiver
@@ -3609,7 +3619,8 @@ audits name the origin node.
    commands at once are serialized by a lock on the directory.
 3. The running `skep-api` registers the next key's pin through `api-key`,
    at most once every 10 s, and no longer the current one's. The leader's
-   guard holds it back until every other member answers. The node goes on
+   guard holds it back until every other member answers (**amended
+   (amendment 13):** no longer; quorum alone writes it). The node goes on
    with its current key and the health check `node_forwarding` says what
    it waits for.
 4. Once its own member entry carries the next pin, it renames
@@ -3657,7 +3668,8 @@ change must be wiped before it returns. A `skep-api` that is still
 compromised has the new key too; replacing it is worth nothing before the
 host is clean.
 
-**Cost:** the guard (every member up), a second or two of refused
+**Cost:** the guard (every member up; **amended (amendment 13):** no
+longer, quorum is enough), a second or two of refused
 forwards to and from that node while the members apply the entry and the
 node switches, and its open streams.
 
@@ -3855,7 +3867,7 @@ and nothing in the join request, the admission, the join call's messages or
 | – | Amendment 11, section 1, row 4: set and cleared by an administrator through the API and `skepctl` with `cluster:manage`; setting and clearing need quorum; the agent persists it in `agent.db`; it allows `vm.stop`, `vm.force_stop`, `container.stop`, reads and cancellation, and everything else is `503 node_draining` with the reason `maintenance`; a guard like `member.api_key`'s until every member runs a build that has it; no local root override in 0.2; no web page in 8f-2 |
 | 1 | 8f-2 is one run and one PR |
 | 2 | The agent's own housekeeping (the discovery refresh and retention, actor `system`) also runs in maintenance. This widens row 4's list |
-| 3 | The guard's cost is accepted: while any member is down or does not answer, no node can enter or leave maintenance, until step 8g's feature level replaces the guard |
+| 3 | The guard's cost is accepted: while any member is down or does not answer, no node can enter or leave maintenance, until step 8g's feature level replaces the guard. **Amended (amendment 13):** replaced; the guard is removed |
 | 4 | `skep-cluster join` is refused while the host is in maintenance, and `leave --wipe` ends maintenance |
 
 **Risk accepted with them:** a compromised `skep-api` can put every node
@@ -3900,7 +3912,9 @@ with true in the same call, 5 s each, or the answer is `503 unavailable`
 naming the first that did not, and nothing is written. **Its cost, plainly:
 while any member is down or does not answer, no node can enter or leave
 maintenance.** A member that stays down is removed first, or the node stays
-as it is. Step 8g's feature level replaces the guard.
+as it is. Step 8g's feature level replaces the guard. **Amended (amendment
+13):** the guard is removed; the leader checks `MayWrite` and quorum
+alone writes the entry.
 
 **The public routes** are `POST` and `DELETE
 /api/v1/cluster/members/{name}/maintenance`: `cluster:manage`, quorum, never
@@ -3990,7 +4004,8 @@ before. The agent's check is unchanged.
 
 ### 8. Mixed builds and going back
 
-The guard holds the entry back until every member answers. Snapshot format 8
+The guard holds the entry back until every member answers (**amended
+(amendment 13):** removed; every member runs 8f-2 or later). Snapshot format 8
 and the two member fields stop an older build only while a member is in
 maintenance, so **maintenance is cleared on every node before a rollback to
 an earlier package**. That is needed and not enough, as with
@@ -4005,3 +4020,160 @@ join.
 ### 9. Not built
 
 A web page; a root override; maintenance set by a command on the host.
+
+## Amendment 13 (2026-12-04, Proposed)
+
+Written with the build of step 8g-1, from the fixed decisions D1 to D24 of
+that run (Andy, 2026-12-03). **Status: Proposed.** The facts it rests on
+are in [0013-evidence/8g1-facts-20261204.md](0013-evidence/8g1-facts-20261204.md).
+The passages it changes are marked "Amended (amendment 13)".
+
+Added: one entry type (`cluster.feature_level` version 1), two peer
+operations (`features`, `feature-level`), two socket operations
+(`feature-level`, `features`), one public route (`POST
+/api/v1/cluster/feature-level`), two fields of `GET /api/v1/cluster`, the
+command `skep-cluster feature-level`, `skepctl cluster feature-level`, and
+snapshot format 9 (written only above level 1). Removed: the guard of
+`member.api_key` (amendment 8) and of `member.maintenance` (amendment 12).
+No existing entry type changes, no existing peer or socket message gains a
+field (the status message gains two on the socket only, read by `skep-api`
+and the command, not the peer status), no new permission, no new HTTP
+error code, and nothing in the join request, the admission, the join
+call's messages, `membership.json` or a cluster backup.
+
+### 1. Feature levels
+
+A **level table** in `clusterstate` maps each feature level to the entry
+types and highest versions it allows. `MaxFeatureLevel` is the highest
+level in this build's table. **This build has level 1 only, and level 1 is
+everything `Supported` lists** (every type and version of steps 8a–8f-2,
+and `cluster.feature_level` version 1). A cluster is at level 1 from its
+creation; no entry is needed for it. A log written by any earlier build
+applies as before, byte for byte (the recorded logs of `main-4dcaeed`,
+`main-c60571a` and `main-c6032aa`, state and audit). Tests add a level 2
+with a test-only type.
+
+A machine captures its table when it is made. **`Machine.MayWrite(type,
+version)`** is true when the cluster's level allows it. It is checked in
+one place every Skep entry passes on its way to the log:
+`store.(*Node).Apply` refuses before anything is encoded or written, with
+code `invalid` and the text "this cluster's feature level N does not allow
+TYPE version V; raise it first" (409 on the API). The two paths that had a
+guard (`apiKeyAsLeader`, `maintenanceAsLeader`) check it explicitly before
+they build their entry. The same check runs at apply time: an entry the
+cluster's level does not allow is refused (an audited refusal, no change),
+never a stall, so a log is applied the same way by every build that knows
+the type.
+
+### 2. `cluster.feature_level`
+
+Version 1, data `{level, at}` (`at`: the leader's clock). Applying it, in
+this order:
+
+1. not an integer of at least 1: refused `invalid`;
+2. lower than the current level: refused `invalid` ("feature levels only
+   go up");
+3. equal: a success that changes nothing;
+4. above this build's highest level: the state machine **stops** there
+   (B5's backstop) and health says "the cluster's feature level becomes N;
+   this build supports feature levels up to M";
+5. otherwise the level is set.
+
+It is not a membership change. The cluster audit's record carries the
+field `feature_level` (a number), absent from every other record; a
+segment of an earlier build verifies as before, and one with the field
+verifies with this build. The state holds the level; the snapshot carries
+`feature_level` and uses **format 9 only above level 1**, so a level-1
+cluster's snapshots keep the format of step 8f-2. A machine refuses to
+restore a snapshot whose level is above its build's highest.
+
+### 3. The peer operation `features`
+
+No body (an empty object); the answer is `{max_feature_level}`. Open to
+joining, member and removing keys. A build before this step does not have
+it in its operation table and answers `forbidden`, which reads "does not
+know feature levels: upgrade it".
+
+### 4. Raising the level
+
+The leader, after its term's barrier (`notLeader`), in this order:
+
+1. N not an integer of at least 1: `400 invalid_request`;
+2. N equal to the current level: outcome `unchanged`, nothing written (no
+   index, no operation ID);
+3. N lower: `409 invalid`, nothing written;
+4. N above the leader's build's highest level: `409 invalid`, naming both;
+5. every member entry, whatever its state, asked `features` in parallel, 5
+   s each (the leader itself without a call); the first by ID that falls
+   short refuses the raise with `503 unavailable` and one of "NAME (ID):
+   its build supports up to M", "NAME (ID): does not know feature levels:
+   upgrade it", "NAME (ID): did not answer: ERR";
+6. the entry, with the operation ID `featurelevel:<N>:<uuid>`; the origin
+   is the calling key's node, the actor and request ID the caller's.
+
+A raise cannot be undone. **Ways in:** `skep-cluster feature-level raise
+N` (root, through the socket, the cluster ID confirmed on `/dev/tty` or
+with `-cluster-id`, never `-yes`); the socket operation `feature-level`,
+open to root and the API account under `callerActor`'s rules; a member
+passes it to the leader as the peer operation `feature-level` (member keys
+only), whose body carries the operation ID made for each call. The answer
+carries the levels before and after, the index, the cluster, the operation
+ID and the outcome (`applied`, `unchanged` or `duplicate`).
+
+**Public API:** `GET /api/v1/cluster` gains `feature_level` and
+`max_feature_level` (this node's build). `POST
+/api/v1/cluster/feature-level {"level":N}`: `cluster:manage`, needs
+quorum, never forwarded, audited as `cluster.feature_level.raise` with the
+levels and the outcome; errors only `400 invalid_request`, `409
+cluster_refused`, `503 no_quorum`. `skepctl cluster feature-level [show]`
+and `raise N [--cluster-id ID]`.
+
+**Show:** `skep-cluster feature-level show` prints the cluster's level,
+this build's highest, every member's highest asked live, and whether a
+raise to this build's highest would be accepted now. It reads only through
+the socket (the socket's `features` answer carries all of it) and ends
+with the root-owned-file check. `skep-cluster status` prints the level on
+one line. The peer status answer does not change.
+
+### 5. The guards are removed
+
+`supportsGuard` (and its test hook) is deleted. `member.api_key` and
+`member.maintenance` are written with quorum alone, because level 1
+allows them and every member runs 8f-2 or later (section 6). **The cost
+amendments 8, 10 and 12 accepted ends:** a member that is down or does
+not answer no longer holds back an API pin, `key rotate --api`, or
+maintenance. The peer operation `supports` stays as it is: an 8f-2 leader
+still asks it during a rolling upgrade.
+
+### 6. Mixed builds
+
+**Every member must run 8f-2 or later before any member runs this
+build.** An 8f-2 build applies every level-1 type; a build before it
+stops at `member.maintenance`. Within that rule a cluster may mix 8f-2 and
+this build at level 1 freely: nothing this build writes at level 1 is new
+to 8f-2 (`cluster.feature_level` is only written by a raise above the
+current level, which needs level 2). An 8f-2 leader still asks `supports`
+for its two guarded types; this build answers it.
+
+Going back to 8f-2 by package alone works as long as no
+`cluster.feature_level` entry was written; with this build's level table
+none can be (level 1 is the only level).
+
+### 7. Changed from the fixed decisions
+
+**D12** said that at a level above 1 `handleJoin` asks the joining host
+`features`. It cannot: the first join call runs from `skep-cluster
+join`'s stage while the joining host's `skep_cluster` is stopped, so
+nothing listens there (facts F2). **Built instead:** at a level above 1
+every join is refused, fail closed, with no network call ("this cluster is
+at feature level N; a join into a cluster above feature level 1 cannot
+check the joining host's build yet"); at level 1 nothing is asked and a
+join is as before (tested, no call). A real check needs the joining
+host's build in the join request (a new field) or a call after it
+starts, both outside D24. It does not matter in this build (level 1 only)
+and is in the backlog for the first build with a level 2.
+
+### 8. Not built
+
+A web page; the join check above level 1 (section 7); an automatic raise.
+B5's per-build forwarding table is unchanged (D24).

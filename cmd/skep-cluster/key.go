@@ -207,7 +207,7 @@ func rotateAPIKey(ctx context.Context, e env, client *localapi.Client, wait time
 			}
 		}
 		if time.Now().After(deadline) {
-			fmt.Fprintf(e.stdout, "After %s the replacement has not finished. It waits until every member is up and has answered (and for a running skep-api here);\n", wait)
+			fmt.Fprintf(e.stdout, "After %s the replacement has not finished. It waits for quorum and for the leader to write it (and for a running skep-api here);\n", wait)
 			fmt.Fprintf(e.stdout, "the old key stays in use until then. \"skep-cluster status\" and skep-api's node_forwarding health check say more.\n")
 			fmt.Fprintf(e.stdout, "It finishes by itself; it has no abort.\n")
 			return &exitCodeError{code: 3}

@@ -501,11 +501,12 @@ For a second or two requests forwarded to or from this node answer "node unreach
 Done: this node's API pin is sha256:90be...; the old key is no longer accepted by any member that has applied the change.
 ```
 
-It needs **every member up** and `skep_api` running here. While one is
-down it waits (exit 3 after `-wait`, 2 minutes by default), the old key
-stays in use, forwarding goes on, and the health check `node_forwarding`
-says "a new API node key waits to be registered" with the last answer.
-Nothing more is needed: it finishes by itself once the member is back.
+It needs **quorum** and `skep_api` running here (since step 8g-1 a member
+that is down no longer holds it back). Without quorum it waits (exit 3
+after `-wait`, 2 minutes by default), the old key stays in use, forwarding
+goes on, and the health check `node_forwarding` says "a new API node key
+waits to be registered" with the last answer. Nothing more is needed: it
+finishes by itself once quorum is back.
 There is **no abort**, and a second `key rotate --api` is refused while
 one waits. `skep-api nodekey status` (root or `skep`) shows the key in use
 and a waiting one. Do not delete the files by hand: with `node.key` gone
@@ -653,9 +654,9 @@ cluster's listen address (the address `skep-cluster listen` or
 members as you opened 8444; it is for the nodes only, never for users or
 browsers. `skep-cluster status` and `skepctl cluster show` list each
 member's **API pin**, which its `skep-api` registers by itself shortly
-after the node becomes a member (while any member runs an earlier build,
-it waits: upgrade every node, and the health check `node_forwarding` says
-what it waits for).
+after the node becomes a member (with quorum; every member must run step
+8f-2 or later, see [upgrading](../installation/upgrading.md); the health
+check `node_forwarding` says what it waits for).
 
 From any node's API or `skepctl`, everything you do with one VM or jail by
 its ID reaches the node that owns it: reading it, changing and deleting
@@ -727,8 +728,9 @@ you repeat it. A client that sends an `Idempotency-Key` can repeat safely.
   root's command on a member).
 - Admit, remove, or set maintenance through the web interface (`skepctl`
   and the API can).
-- Set or clear maintenance as root on the host, or while any member does
-  not answer.
+- Set or clear maintenance as root on the host.
+- Join a host into a cluster whose feature level is above 1 (no build has
+  such a level yet).
 - Change the address of a clustered node.
 
 ## Maintenance mode (step 8f-2)
@@ -755,13 +757,10 @@ retention). Every other new task is `503 node_draining` with the reason
 snapshot. A restart is refused: stop the guest. Nothing is stopped by
 setting it.
 
-**It needs quorum, and every member.** Besides a leader, every other member
-must answer that its build knows the mode, when you set it and when you
-clear it. **While any member is down or does not answer, no node can enter
-or leave maintenance** (`503 no_quorum`, `not_written`, naming the member).
-Bring it back, or remove it, first. This ends with the feature level of step
-8g. So with three nodes: set maintenance before you stop anything, and clear
-it once all are back.
+**It needs quorum.** Since step 8g-1 a member that is down or does not
+answer no longer holds it back (step 8f-2 needed every member's answer): with
+three nodes, one may be stopped while you set or clear maintenance on
+another.
 
 **Without quorum, or with `skep_cluster` stopped,** a node keeps the value
 its agent has saved. After `outcome` `unknown`, look at `skepctl cluster
@@ -792,6 +791,57 @@ Each change is in the access audit (`cluster.member.maintenance.set`,
 `.clear`), in every node's cluster audit (`member.maintenance`, `on` or
 `off`, the actor `user:NAME`), and in the node's agent audit
 (`node.maintenance.set`, `.cleared`, with `skep-api` as the actor).
+
+## Feature levels (step 8g-1)
+
+A cluster has a **feature level**: which entry types its members may write
+to the replicated log. A new build that adds an entry type adds a level;
+the cluster writes the new type only once an administrator has raised the
+level, and the leader raises it only when every member answers that its
+build supports it. A member of an older build therefore never meets an
+entry it cannot apply. **This build has level 1 only**, and every cluster
+is at level 1 from its creation: there is nothing to raise yet.
+
+```
+# skep-cluster feature-level show
+Feature level:  1
+This build:     supports up to 1
+Members (asked now):
+  smith  3f0c...  supports up to 1
+  langrishe  9a41...  supports up to 1
+  star  c2d8...  supports up to 1
+A raise to 1:  unchanged: the cluster is at level 1 already
+```
+
+A member that runs a build before step 8g-1 shows "unknown: does not know
+feature levels: upgrade it"; one that is down shows "unknown: did not
+answer: ...". `skep-cluster status` prints the level on one line, and
+`GET /api/v1/cluster` and `skepctl cluster show --json` carry
+`feature_level` and `max_feature_level` (this node's build).
+
+**Raising** is `skep-cluster feature-level raise N` (root, on any member;
+it asks you to type the cluster ID, or takes `-cluster-id ID`), `skepctl
+cluster feature-level raise N [--cluster-id ID]`, or `POST
+/api/v1/cluster/feature-level {"level":N}` (`cluster:manage`, needs quorum).
+**A raise cannot be undone**: once raised, every member must keep a build
+that supports the level, and going back to an earlier package is no longer
+possible by package alone. The answers:
+
+- the current level: "is at feature level N already: nothing was written";
+- a lower level: refused (`409 cluster_refused`), "feature levels only go
+  up";
+- a level above the leader's build: refused (`409`), naming both;
+- a member whose build is too old, that does not know feature levels, or
+  that does not answer: refused (`503 no_quorum`, `not_written`), naming the
+  first such member. Upgrade it, bring it back, or remove it first;
+- otherwise the level is set: the answer names the levels, the log index
+  and the operation ID `featurelevel:N:...`.
+
+Each raise is in the access audit (`cluster.feature_level.raise`, with the
+levels and the outcome) and in every node's cluster audit
+(`cluster.feature_level` with the field `feature_level`). A member whose
+build cannot apply a raise (it was down and comes back on an older package)
+stops its state machine there and reports it in health; upgrade it.
 
 ## The guest inventory (step 8d-1)
 
