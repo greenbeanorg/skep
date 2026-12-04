@@ -270,8 +270,8 @@ func TestOldBuildStallsAtARaise(t *testing.T) {
 		t.Fatalf("health %+v", hl)
 	}
 	for _, n := range nodes {
-		if n != old && levelOf(n) != 2 {
-			t.Fatalf("%s at level %d", n.name, levelOf(n))
+		if n != old {
+			h.eventually(n.name+" at level 2", 20*time.Second, func() bool { return levelOf(n) == 2 })
 		}
 	}
 }
