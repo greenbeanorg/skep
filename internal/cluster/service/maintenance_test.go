@@ -34,9 +34,33 @@ func maintenanceRecordsFor(t *testing.T, n *tnode, id string) []audit.Record {
 	return out
 }
 
+// liveRecords is records for a node that may still be applying entries:
+// a record appended between the verify and the read is not a failure, so
+// it reads again (a broken chain still fails at once).
+func liveRecords(t *testing.T, n *tnode) []audit.Record {
+	t.Helper()
+	for i := 0; ; i++ {
+		rep, err := audit.Verify(audit.Dir(n.dir))
+		if err != nil || rep.Break != nil {
+			t.Fatalf("%s: audit verify: %+v %v", n.name, rep.Break, err)
+		}
+		out, err := audit.ReadAll(audit.Dir(n.dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(out) == rep.Records {
+			return out
+		}
+		if i == 50 {
+			t.Fatalf("%s: %d records read, verify counted %d", n.name, len(out), rep.Records)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func maintenanceRecords(t *testing.T, n *tnode) []audit.Record {
 	var out []audit.Record
-	for _, r := range records(t, n) {
+	for _, r := range liveRecords(t, n) {
 		if r.EntryType == clusterstate.TypeMemberMaintenance {
 			out = append(out, r)
 		}

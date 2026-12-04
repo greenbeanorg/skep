@@ -143,7 +143,7 @@ func TestFeatureLevelRaise(t *testing.T) {
 	for _, n := range nodes {
 		h.eventually(n.name+" at level 2", 20*time.Second, func() bool { return levelOf(n) == 2 })
 		var found int
-		for _, r := range records(t, n) {
+		for _, r := range liveRecords(t, n) {
 			if r.Kind == audit.KindEntry && r.EntryType == clusterstate.TypeClusterFeatureLevel && r.FeatureLevel == 2 && r.Outcome == audit.OutcomeApplied &&
 				r.Actor == "user:andy" && r.RequestID == "req-2" && r.Origin == member.id && r.OpID == res.OpID && r.EntryTime > 0 {
 				found++
