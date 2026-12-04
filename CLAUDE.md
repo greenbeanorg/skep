@@ -165,12 +165,28 @@ Adjust the layout when implementation shows a better boundary, and record substa
 ## Development environment
 
 - Dev machine: **`merrick`** (10.79.20.80, Debian 13 VM on swearengen). Claude Code runs here; all builds, unit tests, and cross-compiles happen here.
-- FreeBSD integration target: **`hearst`** (10.79.20.170, FreeBSD 15.1-RELEASE VM). Native runtime validation happens only here.
-- To validate on FreeBSD: cross-compile on `merrick`, copy the binary to `hearst` over SSH (`scp`), and run it there with `ssh hearst ...`. Capture the real output in your report. If `hearst` is unreachable, say so and mark the work "pending FreeBSD validation". Never fake the result.
-- `hearst` is a test VM, not production. Even so, discovery stays read-only, and never run privileged or destructive commands there (`kldload`, `zpool create`, network changes) without asking first.
+- FreeBSD integration targets: the **lab VMs** below. Native runtime validation happens only on them (or on `hearst` when a prompt starts it).
+- To validate on FreeBSD: cross-compile on `merrick`, copy the binary to the lab VM the prompt names over SSH (`scp`), and run it there with `ssh <address> ...`. Capture the real output in your report. If a VM is unreachable, say so and mark the work "pending FreeBSD validation". Never fake the result.
+- Lab VMs: FreeBSD 15.1-RELEASE-p7, 2 vCPU / 4 GiB, Proxmox CPU type `host`, passwordless `sudo` for `aba` with merrick's key.
+
+  | Name | Address | Proxmox VM | Notes |
+  |---|---|---|---|
+  | smith | 10.79.20.81 | 941 on swearengen | UFS; pool `tank`; no bridge, no template |
+  | langrishe | 10.79.20.82 | 942 on swearengen | ZFS `zroot`; RACCT off |
+  | star | 10.79.20.83 | 943 on garrett | ZFS; RACCT off |
+  | blazanov | 10.79.20.84 | 944 on garrett | a clone of star; the single host for install and upgrade tests |
+
+  - smith, langrishe and star form the lab cluster; blazanov is a single host.
+  - The names do not resolve from `merrick`: use the addresses.
+  - Every lab prompt checks each VM's state first, and keeps the tunable `hw.vmm.vmx.cap.virtual_interrupt_delivery` at 0 at the start and at the end.
+  - On the lab VMs, discovery stays read-only, and anything privileged, persistent or destructive (kldload, loader.conf, rc.conf, sysctl.conf, network changes, package installs, zpool create/destroy, other disks) is done only when the prompt approves it, and is undone or recorded as the prompt says.
+- `hearst` (10.79.20.170, Proxmox VM 102 on swearengen) is powered off on purpose. It is reached with `ssh hearst`. A run never starts it unless the prompt says so, and it is never up at the same time as smith and langrishe. When a prompt starts it, the notes below and "Pre-approved on hearst" apply.
+- Proxmox: Claude Code may run Proxmox commands on `garrett` (10.79.10.25, as `root@10.79.10.25`) only when a prompt says so and names the VM. Never on `swearengen` (10.79.10.5) or `wu` (10.79.10.10), and never log in to either.
+- pf for partition tests, only when a prompt says so: on smith, langrishe and star only. Rules match only ports 8444 and 8445 between the lab addresses, never a default-deny rule; a timer that disables pf is set before the rules load; the rules go in an anchor, never the main ruleset; nothing persistent. Never pf on `hearst`.
+- Secrets on `merrick`: `~/.skep-test-creds` (test API passwords) and `~/skep-lab-creds/` (lab-VM admin passwords; the cluster's administrator is `admin`, with the file `smith-admin`). Never print them, copy them, or put them on a command line. A lab login uses the one account its password file belongs to. Andy does not allow broad reads outside the working directories, to protect these files.
 - Lab notes that affect your work:
-  - `merrick` and `hearst` both run on the Proxmox host `swearengen`, which has planned downtime coming (CPU replacement). Commit and push to GitHub often; don't leave work only on disk.
-  - `hearst` exposes VT-x with EPT and UG (Proxmox CPU type `host`, confirmed 2026-11-11). It is small (4 CPUs, 6 GiB RAM, 4 GiB swap; checked 2026-11-17) and UFS-root. A file-backed test pool named `skeptest` may exist; it is the only pool you may touch.
+  - `merrick`, `hearst`, smith and langrishe run on the Proxmox host `swearengen`; star and blazanov run on `garrett`. `swearengen` has planned downtime coming (CPU replacement). Commit and push to GitHub often; don't leave work only on disk.
+  - `hearst` exposes VT-x with EPT and UG (Proxmox CPU type `host`, confirmed 2026-11-11). It is small (4 CPUs, 6 GiB RAM, 4 GiB swap; checked 2026-11-17) and UFS-root. On `hearst`, a file-backed test pool named `skeptest` may exist; it is the only pool you may touch there. On the lab VMs, the pools in the table (`tank` on smith, `zroot` on the others) are used only through Skep and as the prompt allows; never `zpool create` or `destroy` on them.
   - You have passwordless `sudo` on `hearst`. Read-only checks and loading/unloading `vmm` are fine. Ask first before anything persistent or destructive: `loader.conf`, `rc.conf`, network changes, package installs, `zpool create/destroy`, or any disk other than the `skeptest` file. Never touch hearst's root filesystem or boot configuration. A Proxmox snapshot exists for recovery, but don't rely on it.
   - DNS goes through Pi-hole with aggressive blocklists. If `go get`, `npm install`, or another download fails with a name-resolution error, stop and tell Andy rather than working around it.
 - Lab hostnames and private IPs are fine in committed files. Keys, passwords, and tokens are still never committed.
@@ -223,7 +239,7 @@ Conditions for all: test objects only; back up anything you change first; restor
 - Cross-compiled test binaries; Playwright against hearst using the TLS pin.
 
 ### Still requires Andy
-Reboots; persistent loader.conf / sysctl / kld changes; pf; host login.conf; static addresses on VLAN 60; OPNsense or Proxmox; changing or deleting permanent users, roles, templates, VMs, pools or backups; anything touching ~/.skep-test-creds beyond the silent loader; skipping or narrowing any security test; ADR acceptance; merging to main.
+Reboots (unless a prompt approves one); persistent loader.conf / sysctl / kld changes; pf (except the partition-test rules under "Development environment"); host login.conf; static addresses on VLAN 60; OPNsense; Proxmox (except on garrett as described under "Development environment"); changing or deleting permanent users, roles, templates, VMs, pools or backups; credentials, including anything touching ~/.skep-test-creds beyond the silent loader; skipping or narrowing any security test; ADR acceptance; merges to main and tags (unless a prompt approves the exact merge); repository settings; reruns of a CI job.
 Stop immediately if any security property fails.
 
 ### Unrequested changes
