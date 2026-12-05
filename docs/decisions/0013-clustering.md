@@ -79,7 +79,8 @@
   guards of `member.api_key` and `member.maintenance`. It is at the end of
   this document; the passages it changes are marked "Amended (amendment
   13)".
-- **Amendment 14 (2026-12-04)** is **Proposed** (step 8g-2): `skep-cluster
+- **Amendment 14 (2026-12-04)** is **Accepted** 2026-12-05 (Andy, with the
+  merge of PR #136; step 8g-2): `skep-cluster
   recover`, `skep-cluster db restore` with a new cluster ID, the leader's
   removal of dropped members and the health check `dropped`. It is at the
   end of this document; the passages it changes are marked "Amended
@@ -4203,10 +4204,10 @@ is not marked stalled or named in health; that is to be made visible when
 level 2 exists. Level 1's table is a written-out list that never changes
 (PR #135 review, F1); `Supported` is derived from the table.
 
-## Amendment 14 (2026-12-04, Proposed)
+## Amendment 14 (2026-12-04, Accepted)
 
 Written with the build of step 8g-2, from the fixed decisions D1 to D31 of
-that run (Andy, 2026-12-04). **Status: Proposed.** The facts it rests on
+that run (Andy, 2026-12-04). **Status: Accepted 2026-12-05 (Andy, with the merge of PR #136).** The facts it rests on
 are in [0013-evidence/8g2-facts-20261204.md](0013-evidence/8g2-facts-20261204.md).
 The passages it changes are marked "Amended (amendment 14)".
 
