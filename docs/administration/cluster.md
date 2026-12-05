@@ -544,7 +544,11 @@ skep-cluster db backup             # -> /var/db/skep/backup/<build>-<time>/clust
 ```
 
 `skep-setup upgrade` takes the same copy, next to `agent.db` and `api.db`.
-The directory keeps the newest 3 backups (`-keep N`); `-dir DIR` writes
+The command deletes no backup unless you give `-keep N`: then it keeps
+the newest N backup directories in `/var/db/skep/backup`, this one
+included, and deletes the older ones, **also `skep-setup upgrade`'s**,
+which share the directory (a bare `db backup` deleted all but 3 until
+2026-12-04; the lab lost 39 upgrade backups that way). `-dir DIR` writes
 into a given directory directly inside `/var/db/skep/backup`. Nothing is
 overwritten, and taking a backup changes nothing in the cluster.
 
@@ -605,6 +609,13 @@ Fingerprint: 4824-7573-b15c-5826
 Every kept host must print this fingerprint before any is started. Nothing was changed.
 ```
 
+(Builds after `2088e85` print one more line after the fingerprint, the
+step about the dropped hosts below: "Before you start any kept host, stop
+skep_cluster on every dropped host and keep it stopped (sysrc
+skep_cluster_enable=NO), or power it off: dropped hosts that are a
+majority of the old cluster elect a leader of it again." The command
+without `-check` prints it before it asks for the cluster ID.)
+
 Every member is named once: in `--keep` the surviving hosts, in `--drop`
 the lost ones (a member's name or node ID). A host that was joining can
 only be dropped. `-check` prints the members with their guests and
@@ -635,10 +646,30 @@ With a terminal and no `-cluster-id` it asks you to type the cluster ID.
 It writes `recover.started` to the cluster audit and a syslog line
 (`skep-cluster recover started: cluster=… keep=… drop=… old_epoch=2
 new_epoch=3 position=70/520 fingerprint=4824-7573-b15c-5826
-operator=local:0`), and recovers: the kept hosts become the only voters,
-entries stored on this host and not yet committed become committed, and
-the membership epoch goes up by one. It never starts the service. When
-every kept host has finished, start them:
+operator=root`; the lab's build wrote `operator=local:0`), and recovers:
+the kept hosts become the only voters, entries stored on this host and
+not yet committed become committed, and the membership epoch goes up by
+one. It never starts the service.
+
+**Before you start any kept host, stop every dropped host's
+`skep_cluster` and keep it stopped**, on each dropped host that still
+runs:
+
+```
+# service skep_cluster stop
+# sysrc skep_cluster_enable=NO
+```
+
+or power the host off. A dropped host is wiped (`skep-cluster leave
+--wipe`) before its `skep_cluster` runs again. Dropped hosts that are a
+majority of the old Raft configuration, started on their old state, elect
+a leader of the old cluster again under the same cluster ID, and nothing
+warns on their side (lab case C6, 2026-12-04: langrishe and star elected
+star, whose health said `ok`). Skep has no fencing of the dropped hosts
+yet.
+
+When every kept host has finished, and every dropped host is stopped or
+off, start the kept hosts:
 
 ```
 # service skep_cluster start
@@ -779,8 +810,15 @@ in the backup ("this host (node ID f556…) is not a member in this backup of
 cluster ff712cb0…: a backup is restored only onto a node that is a member
 in it; nothing was changed"); a changed state ("the backup's state does not
 match its state_sha256; nothing was changed"); a wrong `-cluster-id`
-(compared with the backup's cluster ID; the message says "is not this
-node's cluster"). Exit code 0 restored; 1 refused or failed.
+("refused: -cluster-id … is not the backup's cluster ID …; nothing was
+changed"). Exit code 0 restored; 1 refused or failed.
+
+After the confirmation, before it changes anything, the command writes
+a syslog line at `daemon.notice` (`skep-cluster db restore started:
+cluster=<the backup's cluster ID> backup_node=<the host it was taken on>
+applied_index=… state_sha256=… operator=root`; a failed write is a
+warning), and the cluster audit's `node.restored` names the operator,
+`root`.
 
 **If restore stops halfway**, `restore.json` stays; the service refuses to
 start ("restore did not finish"). Run `skep-cluster db restore` again,

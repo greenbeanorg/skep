@@ -3806,7 +3806,8 @@ restored state has the document's cluster ID, index and format; then it
 writes `cluster-store.json` (`0600`, from the checked document, never over
 an existing file) and its `.sha256` under `/var/db/skep/backup`, with the
 marker and the pruning of the other two commands
-(`internal/dbbackup/backupdir`). Exit codes: 0 written; 1 a refusal or a
+(`internal/dbbackup/backupdir`). (Amended (amendment 14, section 6, A2):
+`skep-cluster db backup` prunes only when `-keep N` is given.) Exit codes: 0 written; 1 a refusal or a
 failure; 3 the running service cannot hand out a backup now (an older
 build, or a stopped state machine); 4 the socket does not answer and
 `-offline` was not given. Like every root command it ends with the check
@@ -4227,8 +4228,9 @@ operation, the peer status answer, `skep-api` (D23).
 
 - **Running service.** If the socket answers, it refuses: "skep_cluster is
   running: stop it on this host first (service skep_cluster stop); recover
-  is run on every surviving host while its skep_cluster is stopped". It
-  never stops or starts a service.
+  is run on every surviving host while its skep_cluster is stopped.
+  Nothing was changed" (as corrected by F1 of the review's fixes, section
+  6). It never stops or starts a service.
 - **The read** (as the `skep-cluster` account) replays every stored entry,
   committed or not, and reports the **position**: the term and index of
   the last stored entry. It refuses: no store; the old layout; `wipe.json`,
@@ -4247,12 +4249,16 @@ operation, the peer status answer, `skep-api` (D23).
   and last stored entry.
 - **`-check`** prints the table, the position and the fingerprint and
   changes nothing (D5).
-- **Confirmation** (D6): two statements (stored entries become committed;
-  a dropped node must be gone for good and wiped before it returns), then
-  the cluster ID typed on `/dev/tty`, or `-cluster-id` equal to it.
+- **Confirmation** (D6): three statements (stored entries become
+  committed; a dropped node must be gone for good and wiped before it
+  returns; before any kept host is started, every dropped host's
+  `skep_cluster` is stopped and kept stopped, or the host powered off,
+  decision A1 of section 6), then the cluster ID typed on `/dev/tty`, or
+  `-cluster-id` equal to it. `-check` prints the third statement after
+  the fingerprint.
 - **Before any change** (D7): the cluster-audit event `recover.started`
-  (operator `local:<euid>`, both lists, the position, the fingerprint) and
-  a syslog `daemon.notice` line. A failed audit write stops the command;
+  (operator `root`, as step 8g-1's root commands record it; both lists,
+  the position, the fingerprint) and a syslog `daemon.notice` line. A failed audit write stops the command;
   a failed syslog write is a warning.
 - **The stage** (D8), as the `skep-cluster` account, in order: (a) the
   marker `recover.json` (lists, fingerprint, epochs, position, and the
@@ -4298,7 +4304,12 @@ command, with a **new cluster ID** (D15).
   state `member` in the backup; no `state/` (run `init` first); `wipe.json`,
   `join.json`, `rotate.json`, `removed.json`, `recover.json`; a restore of
   another backup that did not finish.
-- **Confirmation** (D18) with the backup's cluster ID.
+- **Confirmation** (D18) with the backup's cluster ID; a wrong
+  `-cluster-id` is refused with "refused: -cluster-id … is not the
+  backup's cluster ID …; nothing was changed". After it, before anything
+  changes, a syslog `daemon.notice` line names the backup's cluster ID,
+  node, applied index and state hash, and the operator `root`; a failed
+  write is a warning (section 6, F2 and F3).
 - **The transform** (D19): a new cluster ID, the epoch plus 1, this
   host's present pin and address (a rebuilt host's new key is accepted,
   B6), no next pin or key-add index, joining members become `member`, no
@@ -4310,7 +4321,8 @@ command, with a **new cluster ID** (D15).
 - **The swap** (D21): `restore.json`, then `state/` renamed to
   `replaced.<UTC time>/`, then `state.restore/` to `state/`, each followed
   by an fsync of the data directory; the reset mark `node.restored` at
-  (backup epoch + 1, applied index); the marker removed. Run without FILE
+  (backup epoch + 1, applied index), whose details include `"operator":
+  "root"`; the marker removed. Run without FILE
   it finishes a restore that did not finish. **`replaced.*` is never
   deleted** by Skep, also not by `leave --wipe`: it holds every password
   hash; removing it is the administrator's.
@@ -4338,6 +4350,39 @@ A web or API route (recover and restore are local, root only); a recover
 of a host whose kept members disagree on the position (the fingerprint
 shows it; the operator decides); detection of a split recovered twice
 (the documentation says to recover only when the dropped nodes are known
-to be gone; the epochs make the halves refuse each other afterwards).
-Lab validation on the four lab VMs: pending (the lab was unreachable from
-`merrick` during the build run).
+to be gone). The kept side refuses the dropped hosts by the per-RPC rule
+(a node that is not a server of its Raft configuration, or whose key is
+no longer pinned). Dropped hosts that are a majority of the old Raft
+configuration, started on their old state, elect a leader of the old
+cluster again under the same cluster ID (lab case C6), and nothing warns
+on that side; the epoch is not checked on the wire (Andy's decision 3 of
+2026-12-03). The procedure's step A1 (section 6) prevents it; fencing of
+a dropped half is in the backlog (after 0.2).
+
+Lab validation on the four lab VMs: passed on 2026-12-04, build
+`0.1.0+2088e85`, results in
+[tests/integration/cluster/results/8g2-2088e85-20261204.md](../../tests/integration/cluster/results/8g2-2088e85-20261204.md).
+
+### 6. The review's fixes (Andy, 2026-12-04)
+
+From the lab's findings and the review of the build:
+
+- **A1.** Lab finding 1 (case C6) is a limit of recover for 0.2, not
+  fixed in code. Before any kept host is started, every dropped host's
+  `skep_cluster` is stopped and kept stopped (`service skep_cluster stop`
+  and `sysrc skep_cluster_enable=NO`), or the host is powered off; a
+  dropped host is wiped (`skep-cluster leave --wipe`) before its
+  `skep_cluster` runs again. Recover's statements say so (section 1).
+- **A2.** `skep-cluster db backup` deletes nothing unless `-keep N` is
+  given (it kept the newest 3 by default, and so also deleted
+  `skep-setup upgrade`'s backups in the same directory); `-keep N` is
+  unchanged, and so is `skep-setup upgrade`'s own default (3, passed to
+  each backup command as `-keep`). This changes amendment 11's pruning.
+- **F1.** Recover's refusal while the service runs no longer repeats a
+  clause (section 1). `db restore`'s text is unchanged.
+- **F2.** Restore's refusal of a wrong `-cluster-id` names the backup's
+  cluster ID (section 3); the removal command's text is unchanged.
+- **F3.** Restore writes a syslog line as recover does (section 3).
+- **F4.** The operator is recorded as `root` (recover's audit event and
+  syslog line, restore's syslog line and `node.restored`), never from an
+  environment variable.
