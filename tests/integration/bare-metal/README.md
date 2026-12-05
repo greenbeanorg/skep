@@ -67,7 +67,7 @@ and their `options=` including `VLAN_HWTAGGING`/`VLAN_HWFILTER`).
 ```sh
 freebsd-version -ku; uname -a
 zpool create tank mirror /dev/<disk1> /dev/<disk2>
-pkg install ./skep-0.1.0.pkg            # pulls edk2-bhyve (packaging.md)
+pkg install ./skep-0.2.0.pkg            # pulls edk2-bhyve (packaging.md)
 skep-setup check $A; skep-setup plan $A --create-bridge bridge0 --uplink <guest-if>
 skep-setup apply $A --create-bridge bridge0 --uplink <guest-if> -start -admin <name>
 shutdown -r now

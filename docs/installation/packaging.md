@@ -28,11 +28,11 @@ bhyve UEFI firmware the agent opens to start a VM. How pkg resolves it for
 a local package file (pkg 2.9.2 on langrishe, 2026-11-23, with the
 firmware removed first):
 
-- `pkg install ./skep-0.1.0.pkg` (also `-f` over an installed skep) installs
+- `pkg install ./skep-<version>.pkg` (also `-f` over an installed skep) installs
   `edk2-bhyve` from the configured FreeBSD-ports repository first, then
   skep ("edk2-bhyve: g202508_3 [FreeBSD-ports] (required by skep)").
   **Use this for a local file.**
-- `pkg add ./skep-0.1.0.pkg` does not fetch it: "pkg: Missing dependency
+- `pkg add ./skep-<version>.pkg` does not fetch it: "pkg: Missing dependency
   'edk2-bhyve'", exit 1, and the installed skep is left as it was. It
   works once the firmware is installed (`pkg install edk2-bhyve`).
 - From a repository (`pkg install skep`, Decision 8, deferred until
@@ -126,16 +126,16 @@ cd pkg
 sha256 -r stage/usr/local/sbin/* stage/usr/local/bin/*   # compare with SHA256SUMS.stage
 mkdir -p out
 pkg create -M +MANIFEST -p plist -r stage -o out
-pkg info -F out/skep-0.1.0.pkg          # name, version, ABI FreeBSD:15:amd64
-pkg info -l -F out/skep-0.1.0.pkg       # the ten files
-pkg info -R -F out/skep-0.1.0.pkg | grep -A3 scripts
+pkg info -F out/skep-0.2.0.pkg          # name, version, ABI FreeBSD:15:amd64
+pkg info -l -F out/skep-0.2.0.pkg       # the ten files
+pkg info -R -F out/skep-0.2.0.pkg | grep -A3 scripts
 ```
 
 ## 4. Check it on the lab VM (per release, ADR 0012 answer 13)
 
 On a VM restored from its clean snapshot:
 
-1. `pkg install ./out/skep-0.1.0.pkg` (pulls in `edk2-bhyve`; `pkg add` needs it installed first): the account appears as `skep:409:409`
+1. `pkg install ./out/skep-0.2.0.pkg` (pulls in `edk2-bhyve`; `pkg add` needs it installed first): the account appears as `skep:409:409`
    (`id skep`), nothing in `rc.conf` changed (`sha256 /etc/rc.conf` before
    and after), no service started.
 2. Run it again with the account already present: no change.
