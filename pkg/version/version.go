@@ -14,7 +14,7 @@ import "runtime"
 // the linker needs them to be; nothing changes them at run time.
 var (
 	// Version is the Skep release version.
-	Version = "0.1.0-dev"
+	Version = "0.3.0-dev"
 	// Commit is the git commit the binary was built from.
 	Commit = "unknown"
 	// BuildDate is the UTC build timestamp in RFC 3339 format.

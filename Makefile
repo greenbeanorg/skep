@@ -1,6 +1,6 @@
 # Skep build targets. Run "make help" for a summary.
 
-VERSION    ?= 0.2.0
+VERSION    ?= 0.3.0-dev
 COMMIT     := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 

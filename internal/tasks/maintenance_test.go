@@ -60,7 +60,20 @@ func maintenanceEngine(t *testing.T, db *sql.DB, start bool) (*drainFixture, *br
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, typ := range []string{"test.ok", "vm.stop", "vm.force_stop", "container.stop", "vm.start", "vm.restart", "vm.create", "vm.delete",
+	// test.ok honours d.hold, as in newDrainFixture.
+	if err := e.Register(tasks.Definition{Type: "test.ok", Timeout: time.Minute,
+		Run: func(context.Context, tasks.Task, tasks.Reporter) (any, error) {
+			d.mu.Lock()
+			hold := d.hold
+			d.mu.Unlock()
+			if hold != nil {
+				<-hold
+			}
+			return nil, nil
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, typ := range []string{"vm.stop", "vm.force_stop", "container.stop", "vm.start", "vm.restart", "vm.create", "vm.delete",
 		"container.start", "container.restart", "container.create", "container.delete", "vm.snapshot.create", agent.TaskDiscoveryRefresh, retention.TaskType} {
 		if err := e.Register(tasks.Definition{Type: typ, Timeout: time.Minute,
 			Run: func(context.Context, tasks.Task, tasks.Reporter) (any, error) { return nil, nil }}); err != nil {
@@ -97,8 +110,33 @@ func TestMaintenanceAllowedList(t *testing.T) {
 func TestMaintenanceSubmit(t *testing.T) {
 	db := openDB(t, filepath.Join(t.TempDir(), "agent.db"))
 	d, _ := maintenanceEngine(t, db, true)
+	checkMaintenanceSubmit(t, d, func(tasks.Task) {})
+}
+
+// The regression check of the cancel in checkMaintenanceSubmit: the first
+// test.ok task is still running when the checks reach the cancel, the
+// order that failed once in local CI on 2026-12-05 with not_cancellable
+// ("a running test.ok task cannot be cancelled"). It ends three seconds later.
+func TestMaintenanceSubmitWithTheFirstTaskRunning(t *testing.T) {
+	db := openDB(t, filepath.Join(t.TempDir(), "agent.db"))
+	d, _ := maintenanceEngine(t, db, true)
+	hold := make(chan struct{})
+	d.mu.Lock()
+	d.hold = hold
+	d.mu.Unlock()
+	checkMaintenanceSubmit(t, d, func(first tasks.Task) {
+		d.wait(first.ID, models.TaskRunning)
+		time.AfterFunc(3*time.Second, func() { close(hold) })
+	})
+}
+
+// checkMaintenanceSubmit runs the checks of TestMaintenanceSubmit on d;
+// submitted is called with the first task once it is submitted.
+func checkMaintenanceSubmit(t *testing.T, d *drainFixture, submitted func(tasks.Task)) {
+	t.Helper()
 	ctx := context.Background()
 	first := d.submit(tasks.Request{Type: "test.ok", IdempotencyKey: "k-1"})
+	submitted(first)
 	m, err := d.engine.SetMaintenance(ctx, true, apiMaintenance)
 	if err != nil || !m.Enabled || m.ChangedBy != "skep-api" || m != d.engine.CurrentMaintenance(ctx) {
 		t.Fatalf("%+v %v", m, err)
@@ -142,8 +180,10 @@ func TestMaintenanceSubmit(t *testing.T) {
 	if again, created, err := d.engine.Submit(ctx, tasks.Request{Type: "test.ok", IdempotencyKey: "k-1", Actor: andy, PeerUID: peerUID}); err != nil || created || again.ID != first.ID {
 		t.Fatalf("replay: %+v %v %v", again, created, err)
 	}
-	// Cancelling is not affected.
-	if _, err := d.engine.Cancel(ctx, first.ID, tasks.CancelRequest{Actor: andy}); err != nil {
+	// Cancelling is not affected. test.ok is not cancellable while it
+	// runs, and the single worker may be running it at any moment after
+	// its submission, so the cancel waits until it has finished.
+	if err := cancelAfterItRan(d, first.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.engine.SetMaintenance(ctx, false, apiMaintenance); err != nil {
