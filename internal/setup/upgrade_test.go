@@ -1101,3 +1101,18 @@ func TestUpgradeRefusesANonDefaultDataDir(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The manual-upgrade link names the running release's tag, and main for
+// any build that is not a release (a -dev default, a +suffix).
+func TestUpgradeDocForLinksTheReleaseTag(t *testing.T) {
+	const base = "https://github.com/greenbeanorg/skep/blob/"
+	const tail = "/docs/installation/upgrading.md (\"Upgrading a host\", the general steps)"
+	for v, ref := range map[string]string{
+		"0.2.0": "v0.2.0", "1.10.3": "v1.10.3",
+		"0.3.0-dev": "main", "0.2.0+dirty": "main", "0.2.0+abc1234": "main", "": "main", "v0.2.0": "main", "0.2": "main",
+	} {
+		if got := upgradeDocFor(v); got != base+ref+tail {
+			t.Errorf("upgradeDocFor(%q) = %q, want ref %s", v, got, ref)
+		}
+	}
+}

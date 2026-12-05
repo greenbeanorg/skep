@@ -30,7 +30,7 @@ A useful report contains:
 
 - The Skep version, as printed by `skep-agent -version` (and
   `skep-api -version` if it differs), for example
-  `skep-agent 0.1.0 (commit ..., built ..., go... freebsd/amd64)`.
+  `skep-agent 0.2.0 (commit ..., built ..., go... freebsd/amd64)`.
 - The FreeBSD version, as printed by `freebsd-version -ku`, and whether the
   host is bare metal or a virtual machine.
 - The steps to reproduce the problem, starting from a fresh install where

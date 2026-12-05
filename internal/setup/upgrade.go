@@ -1110,7 +1110,20 @@ func inode(path string) (uint64, error) {
 
 // manualUpgradeDoc is the procedure for a host skep-setup upgrade does not
 // handle: a URL, since an installed host has no source tree to look in.
-const manualUpgradeDoc = "https://github.com/greenbeanorg/skep/blob/main/docs/installation/upgrading.md (\"Upgrading a host\", the general steps)"
+var manualUpgradeDoc = upgradeDocFor(version.Version)
+
+// releaseVersion matches a release version: no "-dev", no "+" suffix.
+var releaseVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// upgradeDocFor links the upgrade guide of release v at its tag, so the
+// steps match the installed build; any other version links main.
+func upgradeDocFor(v string) string {
+	ref := "main"
+	if releaseVersion.MatchString(v) {
+		ref = "v" + v
+	}
+	return "https://github.com/greenbeanorg/skep/blob/" + ref + "/docs/installation/upgrading.md (\"Upgrading a host\", the general steps)"
+}
 
 // defaultDataDirs refuses a service whose rc.conf data directory
 // (skep_agent_data_dir, skep_api_data_dir) is not the default: upgrade
