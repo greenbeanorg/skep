@@ -127,7 +127,7 @@ sha256 -r stage/usr/local/sbin/* stage/usr/local/bin/*   # compare with SHA256SU
 mkdir -p out
 pkg create -M +MANIFEST -p plist -r stage -o out
 pkg info -F out/skep-0.2.0.pkg          # name, version, ABI FreeBSD:15:amd64
-pkg info -l -F out/skep-0.2.0.pkg       # the ten files
+pkg info -l -F out/skep-0.2.0.pkg       # the twelve files
 pkg info -R -F out/skep-0.2.0.pkg | grep -A3 scripts
 ```
 

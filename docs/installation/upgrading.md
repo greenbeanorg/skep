@@ -1,7 +1,9 @@
 # Upgrading a host
 
 A host installed from the package (Milestone 10) is upgraded with
-`pkg upgrade skep` and then [`skep-setup upgrade`](skep-setup.md#upgrades),
+`pkg upgrade skep` (from a repository; a package you built yourself, as
+every 0.1 and 0.2 package is, with `pkg install -f ./skep-<version>.pkg`)
+and then [`skep-setup upgrade`](skep-setup.md#upgrades),
 which refuses while agent tasks are pending or running, drains the agent
 so no new task is accepted (with an agent of 0.1 it stops `skep_api`
 instead), waits up to `-wait` (60 s) for the tasks to finish, backs up both
@@ -47,6 +49,34 @@ is never resumed or re-run, and must be resubmitted. `skep-setup upgrade`
 refuses rather than do that unless given `-force`; by hand, check
 `skepctl tasks list --status pending` and `--status running` (or the
 Tasks page) first, and stop `skep_api` before the agent.
+
+## From 0.1 to 0.2
+
+Every 0.1 host is a single host, so this is the single-host path of
+[the users' section](#to-step-8c-1-or-later-main-the-unreleased-cluster-preview-the-users-move-into-the-cluster)
+below. Build the 0.2 package ([packaging](packaging.md); there is no
+repository and no release asset, so `pkg upgrade skep` finds nothing to
+do: "Your packages are up to date"), copy it to the host, and as root:
+
+```sh
+pkg install -f ./skep-0.2.0.pkg    # adds the skep-cluster account (UID/GID 410)
+skep-setup upgrade                 # asks you to type yes; without a terminal: skep-setup upgrade -yes
+```
+
+The 0.1 agent cannot be drained, so `skep_api` is stopped while tasks
+finish. Then the upgrade backs up both databases into
+`/var/db/skep/backup/0.1.0+<commit>-<time>/`, restarts the agent, runs
+`skep-cluster init` (a one-node cluster, no network port), adds
+`skep_cluster_enable="YES"`, starts `skep_cluster` and `skep_api`, imports
+the host's users into the cluster and ends with `upgraded to 0.2.0+...`,
+exit 0. The users keep their IDs and passwords, and their sessions stay.
+Check with `skep-cluster status` (one member, a leader, `Listener: none`)
+and `skep-api admin list --import-state` (`done`). Run on blazanov, a lab
+VM nested under KVM, on 2026-12-05
+([results](../../tests/integration/release/results/0.2-983b91f-20261205.md)).
+Running `skep-setup upgrade` again restarts the services and takes
+another backup, and changes nothing else. Going back to 0.1 is at the
+end of the users' section.
 
 ## To step 8f-1 or later: the drain and the cluster-store backup
 

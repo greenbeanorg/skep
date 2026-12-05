@@ -108,12 +108,14 @@ manual steps.
 
 ## Upgrading from 0.1
 
-Every 0.1 host is a single host. Build and install the 0.2 package as for
-0.1, then run `skep-setup upgrade`: it creates the host's one-node cluster
-(`skep-cluster init`), enables and starts `skep_cluster`, and imports the
-host's users into it. The 0.1 agent cannot be drained, so this upgrade
-stops `skep_api` instead
-([Upgrading a host](../../installation/upgrading.md),
+Every 0.1 host is a single host. Build the 0.2 package, install it with
+`pkg install -f ./skep-0.2.0.pkg` (there is no repository, so `pkg upgrade
+skep` finds nothing), then run `skep-setup upgrade` (`-yes` without a
+terminal): it creates the host's one-node cluster (`skep-cluster init`),
+enables and starts `skep_cluster`, and imports the host's users into it,
+with their IDs, passwords and sessions. The 0.1 agent cannot be drained,
+so this upgrade stops `skep_api` instead
+([From 0.1 to 0.2](../../installation/upgrading.md#from-01-to-02),
 [the users](../../installation/upgrading.md#to-step-8c-1-or-later-main-the-unreleased-cluster-preview-the-users-move-into-the-cluster),
 going back to 0.1 is described there too). Then join the hosts as the
 [cluster guide](../../administration/cluster.md) says.
@@ -153,6 +155,14 @@ made with pf on port 8444 or 8445 (leader or follower cut off, a key
 rotation and a removal during a cut, a minority write, a 2–2 split, all
 three cut off, one-way cuts); every case passed
 ([8gp-166e4aa-20261205.md](../../../tests/integration/cluster/results/8gp-166e4aa-20261205.md)).
+
+**The release check** ran on the 0.2.0 package itself (build
+`0.2.0+983b91f`, 2026-12-05): a fresh install on blazanov by the
+installation guide, the upgrade of the released 0.1 on blazanov by the
+upgrade guide, a rolling upgrade of the three-node lab cluster, and a new
+three-node cluster formed from the cluster guide, with a jail created on
+one node through another's API and read and deleted through the third's
+([0.2-983b91f-20261205.md](../../../tests/integration/release/results/0.2-983b91f-20261205.md)).
 
 ## What 0.2 does not do
 

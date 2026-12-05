@@ -49,6 +49,31 @@ says so when the variable is set.
 | `3` | refused: nothing was (or would be) done. `upgrade` also exits 3 for a failure before the agent's stop (for example a backup), after clearing the agent's drain, or with an older agent after starting `skep_api` again; its message says what was left |
 | `4` | **incomplete**: changes were made and the run failed or its result could not be verified. The message starts `incomplete:`. `upgrade`: the stop of `skep_api` or of `skep_agent` failed (it may have taken effect), the agent was stopped and did not come back as the new build (its start or its check failed), `skep_api` did not come up after the agent's restart, the agent did not answer on its socket within the wait, or its health was not `ok`; and from step 8c-2 `skep-cluster init` failed, the `skep_cluster_enable` line could not be added, `skep_cluster` did not come up with a leader, the import of the host's users did not finish, or (step 8f-1) the postponed backup of the cluster store failed (see [Upgrades](#upgrades)). `apply`: an action failed after earlier ones changed something, or the failed action may itself have changed something (a failed service stop always counts), or the administrator's creation failed after other changes or was killed or timed out. `rollback`: it failed after restoring or removing some files. `remove`: as `apply`. See [Failures part way](#failures-part-way) |
 
+## A fresh host from the package
+
+The whole path, as run on blazanov (a ZFS-root lab VM nested under KVM,
+RACCT off, one NIC) on 2026-12-05
+([results](../../tests/integration/release/results/0.2-983b91f-20261205.md)).
+Build the package first ([packaging](packaging.md)); then, as root:
+
+```sh
+pkg install ./skep-0.2.0.pkg                 # pulls edk2-bhyve; creates skep (409) and skep-cluster (410)
+skep-setup check -mgmt vtnet0 -pool zroot    # read-only; exit 1 lists what apply will do
+skep-setup plan  -mgmt vtnet0 -pool zroot -start -admin admin
+skep-setup apply -mgmt vtnet0 -pool zroot -start -admin admin   # asks yes (or -yes), then the password twice
+```
+
+Add the answers your host needs (`-create-bridge`/`-uplink` or `-bridge`
+for guest networking, `-no-racct` to leave RACCT off, see
+[The answers](#the-answers)). `apply` ends by listing the kernel modules it
+configured but did not load: reboot, or run the `kldload` line it prints.
+Then `skep-setup check` with the same answers shows the agent, the
+cluster (`1 member(s), leader known, health ok`) and the users
+(`not_needed`); `skep-cluster status` shows one member, a leader and
+`Listener: none`; and the administrator logs in at
+`https://<management address>:8443`. To join this host to a cluster, see
+[Joining hosts into a cluster](../administration/cluster.md).
+
 ## The answers
 
 | Flag | Meaning |
@@ -377,8 +402,8 @@ still runs, because the stop signal may have been delivered.
 ## Upgrades
 
 ```sh
-pkg upgrade skep
-skep-setup upgrade
+pkg upgrade skep                   # from a repository; a package file: pkg install -f ./skep-<version>.pkg
+skep-setup upgrade                 # asks you to type yes; without a terminal (a script, ssh): -yes
 ```
 
 `upgrade` refuses, changing nothing, unless the installed `skep-agent`,
