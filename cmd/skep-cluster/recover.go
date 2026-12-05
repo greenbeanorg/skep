@@ -42,12 +42,27 @@ func refuseUnfinished(dataDir string) error {
 	return nil
 }
 
-// refuseRunning refuses while the service's socket answers (D1, D15).
-func refuseRunning(ctx context.Context, socket, command string) error {
+// refuseRunning refuses while the service's socket answers (D1, D15);
+// rule is the sentence that says when the command is run.
+func refuseRunning(ctx context.Context, socket, rule string) error {
 	if _, err := localapi.NewClient(socket).Health(ctx); answers(err) {
-		return fmt.Errorf("skep_cluster is running: stop it on this host first (service skep_cluster stop); %s is run while its skep_cluster is stopped. Nothing was changed", command)
+		return fmt.Errorf("skep_cluster is running: stop it on this host first (service skep_cluster stop); %s. Nothing was changed", rule)
 	}
 	return nil
+}
+
+// stopDropped is decision A1 of 2026-12-04: dropped hosts that are a
+// majority of the old configuration elect a leader of it again.
+const stopDropped = "Before you start any kept host, stop skep_cluster on every dropped host and keep it stopped (sysrc skep_cluster_enable=NO), or power it off: dropped hosts that are a majority of the old cluster elect a leader of it again."
+
+// writeNotice writes line to syslog at daemon.notice; a failure is a
+// warning (D7).
+func writeNotice(e env, line string) {
+	if e.notice == nil {
+		fmt.Fprintf(e.stderr, "skep-cluster: warning: no syslog on this system; the line was not written\n")
+	} else if err := e.notice(termSafe(line)); err != nil {
+		fmt.Fprintf(e.stderr, "skep-cluster: warning: the syslog line was not written: %v\n", err)
+	}
 }
 
 // stageStrict runs a stage as the service account and decodes its one
@@ -158,6 +173,7 @@ func recoverHost(ctx context.Context, e env, keepArgs, dropArgs []string, check 
 	fmt.Fprintf(e.stdout, "Position: term %d index %d\n", info.Position.Term, info.Position.Index)
 	fmt.Fprintf(e.stdout, "Fingerprint: %s\n", fp)
 	if check {
+		fmt.Fprintln(e.stdout, stopDropped)
 		fmt.Fprintf(e.stdout, "Every kept host must print this fingerprint before any is started. Nothing was changed.\n")
 		return nil
 	}
@@ -166,11 +182,12 @@ func recoverHost(ctx context.Context, e env, keepArgs, dropArgs []string, check 
 	} else {
 		fmt.Fprintf(e.stdout, "Entries stored on this host and not yet committed become committed.\n")
 		fmt.Fprintf(e.stdout, "A dropped node must be gone for good, and must be wiped (\"skep-cluster leave --wipe\") before it returns: recovering both halves of a split makes two clusters.\n")
+		fmt.Fprintln(e.stdout, stopDropped)
 		if err := confirmClusterID(e, "Recover this cluster with the lists above?", info.ClusterID, confirm); err != nil {
 			return err
 		}
 	}
-	plan, err := json.Marshal(service.RecoverPlan{Keep: keep, Drop: drop, Fingerprint: fp, Operator: fmt.Sprintf("local:%d", e.euid)})
+	plan, err := json.Marshal(service.RecoverPlan{Keep: keep, Drop: drop, Fingerprint: fp, Operator: "root"})
 	if err != nil {
 		return err
 	}
@@ -178,13 +195,9 @@ func recoverHost(ctx context.Context, e env, keepArgs, dropArgs []string, check 
 	if _, err := stageStrict(ctx, e, acct, append([]string{"recover-started"}, base...), plan); err != nil {
 		return fmt.Errorf("%w; nothing was changed", err)
 	}
-	line := fmt.Sprintf("skep-cluster recover started: cluster=%s keep=%s drop=%s old_epoch=%d new_epoch=%d position=%d/%d fingerprint=%s operator=local:%d",
-		info.ClusterID, strings.Join(keep, ","), strings.Join(drop, ","), info.OldEpoch(), info.NewEpoch(), info.Position.Term, info.Position.Index, fp, e.euid)
-	if e.notice == nil {
-		fmt.Fprintf(e.stderr, "skep-cluster: warning: no syslog on this system; the line was not written\n")
-	} else if err := e.notice(termSafe(line)); err != nil {
-		fmt.Fprintf(e.stderr, "skep-cluster: warning: the syslog line was not written: %v\n", err)
-	}
+	line := fmt.Sprintf("skep-cluster recover started: cluster=%s keep=%s drop=%s old_epoch=%d new_epoch=%d position=%d/%d fingerprint=%s operator=root",
+		info.ClusterID, strings.Join(keep, ","), strings.Join(drop, ","), info.OldEpoch(), info.NewEpoch(), info.Position.Term, info.Position.Index, fp)
+	writeNotice(e, line)
 	if _, err := stageStrict(ctx, e, acct, append([]string{"recover"}, base...), plan); err != nil {
 		return fmt.Errorf("%w; skep_cluster refuses to start until recover, run again with the same lists, finishes", err)
 	}

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -131,6 +132,8 @@ var fingerprintRE = regexp.MustCompile(`(?m)^Fingerprint: ([0-9a-f]{4}-[0-9a-f]{
 // nothing; the command records recover.started, writes the syslog line,
 // asks for the cluster ID and recovers; the audit verifies.
 func TestRecoverCommand(t *testing.T) {
+	// F1 of the 8g-2 review fixes: the whole text, no repeated clause.
+	const recoverRunning = "skep_cluster is running: stop it on this host first (service skep_cluster stop); recover is run on every surviving host while its skep_cluster is stopped. Nothing was changed"
 	w := newWorld(t)
 	if err := w.init(0, "-address", "127.0.0.1"); err != nil {
 		t.Fatal(err)
@@ -145,7 +148,7 @@ func TestRecoverCommand(t *testing.T) {
 		args   []string
 		want   string
 	}{
-		"running":       {healthSocket(t), []string{"--keep", "smith", "--drop", "langrishe,star"}, "skep_cluster is running"},
+		"running":       {healthSocket(t), []string{"--keep", "smith", "--drop", "langrishe,star"}, recoverRunning},
 		"unknown":       {absent, []string{"--keep", "smith", "--drop", "langrishe,star,ghost"}, "\"ghost\" is not a member"},
 		"twice":         {absent, []string{"--keep", "smith,langrishe", "--drop", "langrishe,star"}, "named more than once"},
 		"missing":       {absent, []string{"--keep", "smith", "--drop", "langrishe"}, "star"},
@@ -182,6 +185,9 @@ func TestRecoverCommand(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), r.want) {
 			t.Fatalf("%s: %v", name, err)
 		}
+		if name == "running" && err.Error() != recoverRunning {
+			t.Fatalf("running: %q", err)
+		}
 		if treeHash(t, w.dataDir) != before {
 			t.Fatalf("%s: the refusal changed the data directory", name)
 		}
@@ -200,7 +206,7 @@ func TestRecoverCommand(t *testing.T) {
 	out := w.out.String()
 	fp := fingerprintRE.FindStringSubmatch(out)
 	if fp == nil || !regexp.MustCompile(`(?m)^Position: term \d+ index \d+$`).MatchString(out) || !strings.Contains(out, "langrishe") ||
-		!strings.Contains(out, "Epoch: 1, after the recover 2") {
+		!strings.Contains(out, "Epoch: 1, after the recover 2") || !strings.Contains(out, fp[0]+"\n"+stopDropped+"\n") {
 		t.Fatalf("-check: %q", out)
 	}
 	if treeHash(t, w.dataDir) != before || len(lines) != 0 {
@@ -218,7 +224,11 @@ func TestRecoverCommand(t *testing.T) {
 	if got := fingerprintRE.FindStringSubmatch(w.out.String()); got == nil || got[1] != fp[1] {
 		t.Fatalf("the fingerprint changed: %q", w.out.String())
 	}
-	if len(lines) != 1 || !strings.Contains(lines[0], "fingerprint="+fp[1]) || !strings.Contains(lines[0], "operator=local:0") {
+	// A1: the line is among the statements, before the cluster ID is asked.
+	if !strings.Contains(w.out.String(), "two clusters.\n"+stopDropped+"\n") {
+		t.Fatalf("statements: %q", w.out.String())
+	}
+	if len(lines) != 1 || !strings.Contains(lines[0], "fingerprint="+fp[1]) || !strings.HasSuffix(lines[0], " operator=root") {
 		t.Fatalf("syslog: %q", lines)
 	}
 	recs, _ := audit.ReadAll(audit.Dir(w.dataDir))
@@ -226,7 +236,7 @@ func TestRecoverCommand(t *testing.T) {
 	for _, r := range recs {
 		if r.Kind == audit.EventRecoverStarted || r.Kind == audit.EventRecovered {
 			kinds += r.Kind + " "
-			if r.Details["fingerprint"] != fp[1] {
+			if r.Details["fingerprint"] != fp[1] || r.Kind == audit.EventRecoverStarted && r.Details["operator"] != "root" {
 				t.Fatalf("%s: %+v", r.Kind, r)
 			}
 		}
@@ -343,26 +353,63 @@ func TestRestoreCommand(t *testing.T) {
 		args []string
 		want string
 	}{
-		"running":    {append([]string{"db", "restore", file, "-cluster-id", doc.ClusterID}, common(healthSocket(t))...), "skep_cluster is running"},
+		"running": {append([]string{"db", "restore", file, "-cluster-id", doc.ClusterID}, common(healthSocket(t))...),
+			"skep_cluster is running: stop it on this host first (service skep_cluster stop); db restore is run while its skep_cluster is stopped. Nothing was changed"},
 		"not member": {append([]string{"db", "restore", otherFile, "-cluster-id", doc.ClusterID}, common(absent)...), "is not a member in this backup"},
 		"changed":    {append([]string{"db", "restore", filepath.Join(changed, "c.json")}, common(absent)...), "refused"},
 		"bad sum":    {append([]string{"db", "restore", filepath.Join(badSum, "c.json")}, common(absent)...), "does not match"},
 		"in data":    {append([]string{"db", "restore", inData}, common(absent)...), "data directory"},
-		"wrong id":   {append([]string{"db", "restore", file, "-cluster-id", "7d1c2a9e-1b0f-4f3e-9a51-2c6b8e0d4f10"}, common(absent)...), "refused"},
+		"wrong id":   {append([]string{"db", "restore", file, "-cluster-id", "7d1c2a9e-1b0f-4f3e-9a51-2c6b8e0d4f10"}, common(absent)...), "refused: -cluster-id 7d1c2a9e-1b0f-4f3e-9a51-2c6b8e0d4f10 is not the backup's cluster ID " + doc.ClusterID + "; nothing was changed"},
 		"no file":    {append([]string{"db", "restore"}, common(absent)...), "no restore is under way"},
 	} {
 		w.out.Reset()
-		err := run(context.Background(), r.args, w.env(0))
-		if err == nil || !strings.Contains(err.Error(), r.want) {
-			t.Fatalf("%s: %v", name, err)
+		var lines []string
+		e := w.env(0)
+		e.notice = func(line string) error { lines = append(lines, line); return nil }
+		err := run(context.Background(), r.args, e)
+		if err == nil || !strings.Contains(err.Error(), r.want) || len(lines) != 0 {
+			t.Fatalf("%s: %v (syslog %q)", name, err, lines)
+		}
+		if (name == "running" || name == "wrong id") && err.Error() != r.want {
+			t.Fatalf("%s: %q", name, err)
 		}
 		if treeHash(t, w.dataDir) != before {
 			t.Fatalf("%s: the refusal changed the data directory", name)
 		}
 	}
 	w.out.Reset()
-	if err := run(context.Background(), append([]string{"db", "restore", file, "-cluster-id", doc.ClusterID}, common(absent)...), w.env(0)); err != nil {
+	// F3: one syslog line, after the confirmation, before anything changes;
+	// a failed write is a warning.
+	var lines []string
+	e := w.env(0)
+	e.notice = func(line string) error {
+		lines = append(lines, line)
+		if treeHash(t, w.dataDir) != before {
+			t.Error("the syslog line was written after the data directory changed")
+		}
+		return errors.New("syslog down")
+	}
+	if err := run(context.Background(), append([]string{"db", "restore", file, "-cluster-id", doc.ClusterID}, common(absent)...), e); err != nil {
 		t.Fatalf("restore: %v\n%s", err, w.out.String())
+	}
+	wantLine := fmt.Sprintf("skep-cluster db restore started: cluster=%s backup_node=%s applied_index=%d state_sha256=%s operator=root",
+		doc.ClusterID, doc.NodeName, doc.AppliedIndex, doc.StateSHA256)
+	if len(lines) != 1 || lines[0] != wantLine || !strings.Contains(w.errOut.String(), "the syslog line was not written: syslog down") {
+		t.Fatalf("syslog %q, want %q; stderr %q", lines, wantLine, w.errOut.String())
+	}
+	// F4: node.restored names the operator.
+	recs, _ := audit.ReadAll(audit.Dir(w.dataDir))
+	restored := 0
+	for _, r := range recs {
+		if r.Kind == audit.EventRestored {
+			restored++
+			if r.Details["operator"] != "root" {
+				t.Fatalf("node.restored: %+v", r.Details)
+			}
+		}
+	}
+	if restored != 1 {
+		t.Fatalf("%d node.restored records", restored)
 	}
 	out := w.out.String()
 	if !strings.Contains(out, "Restored: new cluster ID ") || !strings.Contains(out, "replaced.") || !strings.Contains(out, "1 users") && !strings.Contains(out, "2 members") {

@@ -55,7 +55,7 @@ func runRestore(ctx context.Context, args []string, e env) error {
 	if e.euid != 0 {
 		return errNeedsRoot("db restore")
 	}
-	if err := refuseRunning(ctx, *socket, "db restore"); err != nil {
+	if err := refuseRunning(ctx, *socket, "db restore is run while its skep_cluster is stopped"); err != nil {
 		return err
 	}
 	err := restoreHost(ctx, e, file, *clusterID, *configPath, *dataDir, *account)
@@ -99,7 +99,11 @@ func restoreHost(ctx context.Context, e env, file, confirm, configPath, dataDir,
 	if err != nil {
 		return err
 	}
-	if res.Restore != nil {
+	// The backup as the line names it: the document's, or an unfinished
+	// restore's marker's.
+	cid, node, index, hash := doc.ClusterID, doc.NodeName, doc.AppliedIndex, doc.StateSHA256
+	if m := res.Restore; m != nil {
+		cid, node, index, hash = m.ClusterID, m.BackupNode, m.AppliedIndex, m.StateSHA256
 		fmt.Fprintf(e.stdout, "A restore of the backup of cluster %s was begun and did not finish; finishing it (new cluster %s).\n",
 			termSafe(res.Restore.ClusterID), termSafe(res.Restore.NewClusterID))
 	} else {
@@ -108,10 +112,15 @@ func restoreHost(ctx context.Context, e env, file, confirm, configPath, dataDir,
 		fmt.Fprintf(e.stdout, "  - every session on this host ends (skep-api replaces its users with the backup's);\n")
 		fmt.Fprintf(e.stdout, "  - the present store is kept aside in %s/replaced.<UTC time> (it holds every password hash; removing it is yours);\n", dataDir)
 		fmt.Fprintf(e.stdout, "  - every other host is wiped (\"skep-cluster leave --wipe\") and joined again.\n")
+		if confirm != "" && confirm != doc.ClusterID {
+			return fmt.Errorf("refused: -cluster-id %s is not the backup's cluster ID %s; nothing was changed", termSafe(confirm), doc.ClusterID)
+		}
 		if err := confirmClusterID(e, "Restore this backup?", doc.ClusterID, confirm); err != nil {
 			return err
 		}
 	}
+	writeNotice(e, fmt.Sprintf("skep-cluster db restore started: cluster=%s backup_node=%s applied_index=%d state_sha256=%s operator=root",
+		cid, node, index, hash))
 	res, err = stageStrict(ctx, e, acct, append([]string{"restore"}, base...), raw)
 	if err != nil {
 		return fmt.Errorf("%w; if restore.json exists, skep_cluster refuses to start until \"skep-cluster db restore\", run again, finishes", err)

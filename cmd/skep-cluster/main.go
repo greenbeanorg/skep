@@ -146,8 +146,8 @@ type env struct {
 	apiNodeKey func(ctx context.Context, action string) ([]string, error)
 	// backupParent is the directory of the backup directories.
 	backupParent string
-	// notice writes one line to syslog at daemon.notice (recover's line,
-	// step 8g-2, D7).
+	// notice writes one line to syslog at daemon.notice (recover's and
+	// restore's lines, step 8g-2, D7).
 	notice func(line string) error
 }
 

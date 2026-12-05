@@ -194,7 +194,7 @@ func restoreStage(dataDir string, cfg clusterconf.Config, raw []byte, now time.T
 	}
 	details := map[string]string{"old_cluster_id": m.ClusterID, "new_cluster_id": m.NewClusterID, "backup_node": m.BackupNode,
 		"backup_taken_at": m.BackupTakenAt, "applied_index": strconv.FormatUint(m.AppliedIndex, 10),
-		"state_sha256": m.StateSHA256, "replaced": replaced}
+		"state_sha256": m.StateSHA256, "replaced": replaced, "operator": "root"}
 	if err := audit.WithLog(dataDir, func(l *audit.Log) error {
 		if l.LastMark(audit.EventRestored, f.Epoch, m.AppliedIndex) {
 			return nil

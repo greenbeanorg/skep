@@ -50,7 +50,7 @@ func runDB(ctx context.Context, args []string, e env) error {
 	flags.SetOutput(e.stderr)
 	var (
 		dir        = flags.String("dir", "", "backup directory, "+backupParent+"/<version>+<commit>-<UTC timestamp> (default: a new one)")
-		keep       = flags.Int("keep", backupdir.DefaultKeep, "how many backups to keep")
+		keep       = flags.Int("keep", 0, "keep the newest N backup directories, this one included, and delete the older ones (default: delete none)")
 		offline    = flags.Bool("offline", false, "read the store of a stopped skep_cluster; only on a node alone in its cluster")
 		configPath = flags.String("config", clusterconf.DefaultPath, "path to cluster.json")
 		dataDir    = flags.String("data-dir", clusterconf.DefaultDataDir, "data directory of the service")
@@ -66,8 +66,10 @@ func runDB(ctx context.Context, args []string, e env) error {
 	if e.euid != 0 {
 		return errNeedsRoot("db backup")
 	}
+	keepGiven := false
+	flags.Visit(func(f *flag.Flag) { keepGiven = keepGiven || f.Name == "keep" })
 	v := version.Get()
-	where := backupdir.Options{Parent: e.backupParent, Dir: *dir, Label: backupdir.Label(v.Version, v.Commit), Keep: *keep, Now: time.Now}
+	where := backupdir.Options{Parent: e.backupParent, Dir: *dir, Label: backupdir.Label(v.Version, v.Commit), Keep: *keep, KeepAll: !keepGiven, Now: time.Now}
 	err := takeBackup(ctx, e, where, *offline, *socket, *configPath, *dataDir, *account)
 	if rootErr := checkNoRootFiles(e, *dataDir); rootErr != nil {
 		// Exit 1, whatever the backup's own exit code was.
