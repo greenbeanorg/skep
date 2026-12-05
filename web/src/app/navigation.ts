@@ -50,8 +50,9 @@ export const NAV: NavGroup[] = [
         label: "Cluster",
         icon: ClusterIcon,
         planned: {
-          summary: "Cluster membership, quorum, and node roles.",
-          milestone: "Milestone 8, after the cluster technology is decided",
+          summary:
+            "The cluster is managed with skep-cluster on the hosts, skepctl cluster, and the API. A cluster page is planned.",
+          milestone: "A later release",
         },
       },
       { path: "/nodes", label: "Nodes", icon: NodeIcon, permission: PERMISSIONS.nodeRead },
