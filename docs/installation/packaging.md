@@ -51,6 +51,16 @@ make stage            # builds the web interface and the FreeBSD binaries first
 make stage-go
 ```
 
+**The package version** is the Makefile's `PKG_VERSION`: `VERSION` with
+every hyphen turned into a dot, because pkg's version syntax has no hyphen
+(and an underscore is its port-revision separator). A development build
+(`VERSION=0.3.0-dev`, the default on main) stages version `0.3.0.dev` and
+`pkg create` makes `skep-0.3.0.dev.pkg`; a release (`make stage
+VERSION=0.2.0`) stays `0.2.0`, `skep-0.2.0.pkg`. pkg orders `0.3.0.dev`
+after `0.2.0` and before `0.3.0`. The binaries keep `VERSION` itself:
+`skep-setup -version` prints `0.3.0-dev`. `PKG_VERSION` can be set on the
+command line like `VERSION`.
+
 This writes `dist/pkg/` (replaced on every run; the tool refuses a
 directory it did not make):
 

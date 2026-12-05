@@ -1,6 +1,12 @@
 # Skep build targets. Run "make help" for a summary.
 
 VERSION    ?= 0.3.0-dev
+# The package version: VERSION with every hyphen turned into a dot
+# (0.3.0-dev -> 0.3.0.dev; 0.3.0 stays 0.3.0). pkg's version syntax has no
+# hyphen, and an underscore is its port-revision separator, so a dot it is.
+# Only "stage" and "stage-go" use it; the binaries keep VERSION through
+# LDFLAGS, so "-version" still prints the development version.
+PKG_VERSION ?= $(subst -,.,$(VERSION))
 COMMIT     := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
@@ -59,10 +65,10 @@ build-freebsd-go: ## Cross-compile the FreeBSD amd64 binaries into bin/freebsd-a
 # and modes, in dist/pkg. pkg-create(8) needs FreeBSD, so the .pkg itself
 # is made on a FreeBSD 15 lab VM (docs/installation/packaging.md).
 stage: build-freebsd ## Build the FreeBSD binaries with the web interface, then stage the package in dist/pkg
-	$(GO) run ./scripts/pkgstage -bin $(BIN_DIR)/freebsd-amd64 -out dist/pkg -version $(VERSION)
+	$(GO) run ./scripts/pkgstage -bin $(BIN_DIR)/freebsd-amd64 -out dist/pkg -version $(PKG_VERSION)
 
 stage-go: build-freebsd-go ## As stage, without the web interface (no Node.js needed)
-	$(GO) run ./scripts/pkgstage -bin $(BIN_DIR)/freebsd-amd64 -out dist/pkg -version $(VERSION)
+	$(GO) run ./scripts/pkgstage -bin $(BIN_DIR)/freebsd-amd64 -out dist/pkg -version $(PKG_VERSION)
 
 # The test agent contains the test-only task types (build tag
 # skep_testtasks) and the rc.d integration test. Neither is ever installed
