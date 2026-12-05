@@ -16,6 +16,11 @@
 //	wipe.json                while "leave --wipe" runs (0600)
 //	node.key.next            the next key while the node rotates (0600)
 //	rotate.json              while the node rotates its key (0600)
+//	recover.json             while "skep-cluster recover" runs (0600; step 8g-2)
+//	restore.json             while "skep-cluster db restore" swaps the store (0600)
+//	state.restore/           the store a restore builds, before the swap (0700)
+//	replaced.<UTC time>/     the state/ a restore replaced (0700): it holds every
+//	                         password hash; no Skep command deletes it
 //	audit/                   the node's cluster audit (0700)
 //
 // Moving a one-node state aside is one rename of state/ to
@@ -51,6 +56,17 @@ const (
 	RemovedFile = "removed.json"
 	// RotateFile records this node's key rotation (step 8b-2b, D1).
 	RotateFile = "rotate.json"
+	// RecoverMarker is written first and removed last by "skep-cluster
+	// recover" (step 8g-2, D8); while it exists the service refuses to
+	// start.
+	RecoverMarker = "recover.json"
+	// RestoreMarker is written by "skep-cluster db restore" once
+	// RestoreDir is complete and removed last (D21).
+	RestoreMarker = "restore.json"
+	// RestoreDir is where a restore builds the new store (D20).
+	RestoreDir = "state.restore"
+	// ReplacedPrefix starts the name of the state/ a restore replaced.
+	ReplacedPrefix = "replaced."
 	// DirMode is the mode of StateDir and of a standalone directory.
 	DirMode fs.FileMode = 0o700
 )

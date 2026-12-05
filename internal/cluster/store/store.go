@@ -746,12 +746,21 @@ func ReadState(dir, nodeID string) (clusterstate.View, []Server, error) {
 // and removes its test file in snapshots/. For a node that is not alone it
 // returns the servers and ErrNotAlone.
 func ReadMachine(dir, nodeID string) (*clusterstate.Machine, []Server, error) {
+	m, servers, _, err := readOffline(dir, nodeID, true)
+	return m, servers, err
+}
+
+// readOffline opens the store read-only and returns the machine of the
+// latest snapshot and every stored entry, the latest Raft configuration and
+// the position of the last stored entry. With alone it refuses (ErrNotAlone)
+// a store whose configuration is not this node alone.
+func readOffline(dir, nodeID string, alone bool) (*clusterstate.Machine, []Server, Position, error) {
 	if !Exists(dir) {
-		return nil, nil, fmt.Errorf("%s: %w", dir, ErrNotInitialised)
+		return nil, nil, Position{}, fmt.Errorf("%s: %w", dir, ErrNotInitialised)
 	}
 	b, err := openBackendsMode(dir, true, true)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, Position{}, err
 	}
 	defer b.bolt.Close()
 	// The library writes the term it read back into its stable store,
@@ -759,20 +768,24 @@ func ReadMachine(dir, nodeID string) (*clusterstate.Machine, []Server, error) {
 	stable := raft.NewInmemStore()
 	term, err := b.bolt.GetUint64([]byte("CurrentTerm"))
 	if err != nil && !errors.Is(err, raftboltdb.ErrKeyNotFound) {
-		return nil, nil, err
+		return nil, nil, Position{}, err
 	}
 	if err := stable.SetUint64([]byte("CurrentTerm"), term); err != nil {
-		return nil, nil, err
+		return nil, nil, Position{}, err
 	}
 	servers, err := b.servers(nodeID, stable)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, Position{}, err
 	}
-	if !Alone(servers, nodeID) {
-		return nil, servers, fmt.Errorf("%w: the Raft configuration has %d servers", ErrNotAlone, len(servers))
+	if alone && !Alone(servers, nodeID) {
+		return nil, servers, Position{}, fmt.Errorf("%w: the Raft configuration has %d servers", ErrNotAlone, len(servers))
 	}
 	m, err := b.readMachine()
-	return m, servers, err
+	if err != nil {
+		return nil, servers, Position{}, err
+	}
+	pos, err := b.position()
+	return m, servers, pos, err
 }
 
 // ErrNotAlone is ReadMachine's refusal of a store whose Raft configuration

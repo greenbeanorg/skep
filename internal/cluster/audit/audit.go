@@ -96,6 +96,13 @@ const (
 	EventListenCleared  = "node.listen.cleared"
 	EventNoticeDropped  = "node.notice.dropped"
 	EventKeyRotation    = "node.key.rotation"
+	// EventRecoverStarted is recover's local event before anything
+	// changes; EventRecovered its keyed mark (it raises the key, never
+	// lowers it); EventRestored restore's reset mark (step 8g-2, D7, D8e,
+	// D21).
+	EventRecoverStarted = "recover.started"
+	EventRecovered      = "node.recovered"
+	EventRestored       = "node.restored"
 )
 
 // Outcomes of a log entry.
@@ -247,6 +254,8 @@ type Log struct {
 	seq     uint64
 	last    string
 	records uint64
+	// lastKind is the kind of the last record.
+	lastKind string
 	// highE, highI are the highest (epoch, index) since the last reset
 	// mark.
 	highE, highI uint64
@@ -390,7 +399,7 @@ func (l *Log) readEnd() error {
 	}
 	l.records = uint64(rep.Records)
 	if rep.Last != nil {
-		l.seq, l.last = rep.Last.Seq, rep.Last.Hash
+		l.seq, l.last, l.lastKind = rep.Last.Seq, rep.Last.Hash, rep.Last.Kind
 	}
 	l.highE, l.highI = rep.HighEpoch, rep.HighIndex
 	l.skipNode, l.skipOp = rep.SkipNode, rep.SkipOp
@@ -527,7 +536,7 @@ func (l *Log) append(r Record) error {
 		}
 		l.size += int64(len(b))
 	}
-	l.seq, l.last = r.Seq, r.Hash
+	l.seq, l.last, l.lastKind = r.Seq, r.Hash, r.Kind
 	l.records++
 	switch {
 	case resetKinds[r.Kind]:
@@ -580,7 +589,12 @@ var resetKinds = map[string]bool{
 	EventWipeFinished:   true,
 	EventJoinAbandoned:  true,
 	EventJoinMovedAside: true,
+	EventRestored:       true,
 }
+
+// keyMarks are the marks with a key that are not reset marks: the key
+// must be above the highest, and the mark raises it (step 8g-2, D8e).
+var keyMarks = map[string]bool{EventRecovered: true}
 
 // Mark writes a reset mark: kind is one of audit.started, node.init,
 // node.wipe.finished, node.join.abandoned (with the key to go on from, the
@@ -588,7 +602,7 @@ var resetKinds = map[string]bool{
 // must name the node, "node_id", and this join's member.join operation
 // ID, "join_op", which ends the skip).
 func (l *Log) Mark(kind string, epoch, index uint64, details map[string]string) error {
-	if !resetKinds[kind] {
+	if !resetKinds[kind] && !keyMarks[kind] {
 		return fmt.Errorf("audit: %s is not a reset mark", kind)
 	}
 	if kind == EventJoinMovedAside && (details["node_id"] == "" || details["join_op"] == "") {
@@ -596,7 +610,18 @@ func (l *Log) Mark(kind string, epoch, index uint64, details map[string]string) 
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if keyMarks[kind] && !after(epoch, index, l.highE, l.highI) {
+		return fmt.Errorf("audit: %s at (%d, %d) is not above (%d, %d)", kind, epoch, index, l.highE, l.highI)
+	}
 	return l.append(Record{Kind: kind, Epoch: epoch, Index: index, Details: details})
+}
+
+// LastMark reports whether the audit's last record is a mark of kind at
+// (epoch, index): a stage run again after a crash writes its mark once.
+func (l *Log) LastMark(kind string, epoch, index uint64) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.lastKind == kind && l.highE == epoch && l.highI == index
 }
 
 // Event writes a local event (no epoch, no index).

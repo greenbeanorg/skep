@@ -61,6 +61,10 @@ func runStageCmd(ctx context.Context, args []string, e env) error {
 		res = stageAbandon(*configPath, *dataDir, false)
 	case "abandon-check":
 		res = stageAbandon(*configPath, *dataDir, true)
+	case "recover-read", "recover-started", "recover":
+		res = stageRecover(e, args[0], *configPath, *dataDir)
+	case "restore-check", "restore":
+		res = stageRestore(e, args[0], *configPath, *dataDir)
 	case "backup-read":
 		// The document itself, not a stage result (D13 of step 8f-1).
 		d, err := stageBackupRead(e, *configPath, *dataDir)

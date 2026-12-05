@@ -133,6 +133,7 @@ func stageJoin(ctx context.Context, dataDir string, cfg clusterconf.Config, key 
 // StartRule is the start rule, before anything is opened (decisions D1 and
 // D2 of step 8b-2a):
 //   - a wipe marker: refuse, "leave --wipe" did not finish;
+//   - recover.json or restore.json (step 8g-2): refuse, it did not finish;
 //   - raft.db directly in the data directory (an earlier build's layout):
 //     refuse and name the paths to move;
 //   - join.json in phase "abandoning": refuse, "join --abandon" did not
@@ -149,6 +150,18 @@ func StartRule(dataDir string, log *slog.Logger) error {
 			err = fmt.Errorf("refusing to start: %s exists: \"skep-cluster leave --wipe\" did not finish; run it again as root", filepath.Join(dataDir, layout.WipeMarker))
 		}
 		return err
+	}
+	// Step 8g-2, D9 and D21: a recover or a restore that did not finish.
+	for _, f := range []struct{ name, why string }{
+		{layout.RecoverMarker, "recover did not finish; run it again with the same lists (\"skep-cluster recover\", as root)"},
+		{layout.RestoreMarker, "a restore did not finish; run \"skep-cluster db restore\" again as root"},
+	} {
+		if ok, err := layout.Exists(filepath.Join(dataDir, f.name)); err != nil || ok {
+			if err == nil {
+				err = fmt.Errorf("refusing to start: %s exists: %s", filepath.Join(dataDir, f.name), f.why)
+			}
+			return err
+		}
 	}
 	if err := layout.CheckOldLayout(dataDir); err != nil {
 		return fmt.Errorf("refusing to start: %w", err)

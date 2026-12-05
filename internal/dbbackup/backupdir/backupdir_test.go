@@ -109,3 +109,21 @@ func TestThreeFilesInOneDirectoryAndPruning(t *testing.T) {
 		}
 	}
 }
+
+// KeepAll prunes nothing and needs no Keep (skep-cluster db backup without
+// -keep, decision A2 of 2026-12-04).
+func TestKeepAllPrunesNothing(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "backup")
+	for i := range 5 {
+		o := opts(parent)
+		o.Keep, o.KeepAll = 0, true
+		o.Dir = filepath.Join(parent, fmt.Sprintf("0.1.0+x-2026120%dT120000Z", i+1))
+		r, err := File(o, "cluster-store.json", []byte("x"))
+		if err != nil || len(r.Pruned) != 0 {
+			t.Fatalf("round %d: %v %v", i, err, r.Pruned)
+		}
+	}
+	if dirs, _ := os.ReadDir(parent); len(dirs) != 5 {
+		t.Fatalf("%v", dirs)
+	}
+}

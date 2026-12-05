@@ -544,7 +544,11 @@ skep-cluster db backup             # -> /var/db/skep/backup/<build>-<time>/clust
 ```
 
 `skep-setup upgrade` takes the same copy, next to `agent.db` and `api.db`.
-The directory keeps the newest 3 backups (`-keep N`); `-dir DIR` writes
+The command deletes no backup unless you give `-keep N`: then it keeps
+the newest N backup directories in `/var/db/skep/backup`, this one
+included, and deletes the older ones, **also `skep-setup upgrade`'s**,
+which share the directory (a bare `db backup` deleted all but 3 until
+2026-12-04; the lab lost 39 upgrade backups that way). `-dir DIR` writes
 into a given directory directly inside `/var/db/skep/backup`. Nothing is
 overwritten, and taking a backup changes nothing in the cluster.
 
@@ -570,8 +574,255 @@ Exit codes: 0 written; 1 refused or failed; 3 the running service cannot
 hand out a backup now (an older build, or a stopped state machine); 4
 `skep_cluster` is not running.
 
-**There is no restore yet** (step 8g). The copy is for that step, and for
-disaster recovery by hand.
+The copy is restored with `skep-cluster db restore` (below).
+
+## When a majority is lost for good: skep-cluster recover
+
+A cluster without quorum commits nothing, not even the removal of the lost
+hosts. When the lost hosts are **known to be gone for good** (destroyed,
+reinstalled, never coming back), `skep-cluster recover` makes the
+survivors a cluster again. Never use it for a host that is only
+unreachable: if you recover both halves of a split, you make two clusters,
+and Skep cannot join them back together.
+
+The commands and output below are from the step 8g-2 lab (2026-12-04,
+build `0.1.0+2088e85`): a cluster of four voters, smith, langrishe, star
+and blazanov, lost star and blazanov; smith and langrishe survived.
+Without a terminal (over ssh, in a script) every command takes its
+`-cluster-id`.
+
+On **every surviving host**, as root, first stop the service and check:
+
+```
+# service skep_cluster stop
+# skep-cluster recover -check --keep smith.greenbean.org,langrishe.greenbean.org --drop star,blazanov.greenbean.org
+Cluster: ff712cb0-58a7-41ba-87cf-4bff6b1579d0
+Epoch: 2, after the recover 3
+NAME                             NODE ID                              STATE     LIST  GUESTS/RESERVATIONS
+star                             2a098aca-9d7a-4c10-9b79-3850c7acec79 member    drop  0/0
+langrishe.greenbean.org          4ae4a218-b2b0-477d-b8c5-f378cd84229b member    keep  0/0
+smith.greenbean.org              e8944569-ddf8-4830-8f99-4adee0a02d57 member    keep  0/0
+blazanov.greenbean.org           f556fe86-d9ae-4885-85bc-2a7f8f5988d3 member    drop  0/0
+Stored Raft configuration: e894… voter, 4ae4… voter, 2a09… voter, f556… voter
+Position: term 70 index 520
+Fingerprint: 4824-7573-b15c-5826
+Every kept host must print this fingerprint before any is started. Nothing was changed.
+```
+
+(Builds after `2088e85` print one more line after the fingerprint, the
+step about the dropped hosts below: "Before you start any kept host, stop
+skep_cluster on every dropped host and keep it stopped (sysrc
+skep_cluster_enable=NO), or power it off: dropped hosts that are a
+majority of the old cluster elect a leader of it again." The command
+without `-check` prints it before it asks for the cluster ID.)
+
+Every member is named once: in `--keep` the surviving hosts, in `--drop`
+the lost ones (a member's name or node ID). A host that was joining can
+only be dropped. `-check` prints the members with their guests and
+reservations, the position (the term and index of the last entry stored
+on this host) and a **fingerprint**, and changes nothing (in the lab the
+data directory's files and the hash of `state/raft.db` were the same
+before and after).
+
+Compare the fingerprint on every kept host. They must be equal before you
+go on: a different fingerprint means a different last stored entry or
+different lists. In the lab langrishe printed the same two lines as
+smith; the same check on langrishe with other lists (`--keep
+langrishe.greenbean.org --drop smith.greenbean.org,star,blazanov.greenbean.org`)
+printed `Fingerprint: dfdc-9d45-754c-a366`. Then, on each kept host:
+
+```
+# skep-cluster recover --keep smith.greenbean.org,langrishe.greenbean.org --drop star,blazanov.greenbean.org -cluster-id ff712cb0-58a7-41ba-87cf-4bff6b1579d0
+(the table, as with -check)
+Position: term 70 index 520
+Fingerprint: 4824-7573-b15c-5826
+Entries stored on this host and not yet committed become committed.
+A dropped node must be gone for good, and must be wiped ("skep-cluster leave --wipe") before it returns: recovering both halves of a split makes two clusters.
+Recovered: cluster ff712cb0-58a7-41ba-87cf-4bff6b1579d0, epoch 3, fingerprint 4824-7573-b15c-5826.
+Compare the fingerprint on every kept host, then start skep_cluster on each: service skep_cluster start
+```
+
+With a terminal and no `-cluster-id` it asks you to type the cluster ID.
+It writes `recover.started` to the cluster audit and a syslog line
+(`skep-cluster recover started: cluster=… keep=… drop=… old_epoch=2
+new_epoch=3 position=70/520 fingerprint=4824-7573-b15c-5826
+operator=root`; the lab's build wrote `operator=local:0`), and recovers:
+the kept hosts become the only voters, entries stored on this host and
+not yet committed become committed, and the membership epoch goes up by
+one. It never starts the service.
+
+**Before you start any kept host, stop every dropped host's
+`skep_cluster` and keep it stopped**, on each dropped host that still
+runs:
+
+```
+# service skep_cluster stop
+# sysrc skep_cluster_enable=NO
+```
+
+or power the host off. A dropped host is wiped (`skep-cluster leave
+--wipe`) before its `skep_cluster` runs again. Dropped hosts that are a
+majority of the old Raft configuration, started on their old state, elect
+a leader of the old cluster again under the same cluster ID, and nothing
+warns on their side (lab case C6, 2026-12-04: langrishe and star elected
+star, whose health said `ok`). Skep has no fencing of the dropped hosts
+yet.
+
+When every kept host has finished, and every dropped host is stopped or
+off, start the kept hosts:
+
+```
+# service skep_cluster start
+# skep-cluster status
+...
+Raft:          leader, term 71, commit 526, last 526
+Epoch:         3
+Members (2):
+  langrishe.greenbean.org  4ae4…  member, voter  10.79.20.82:8444  sha256:895a…
+  smith.greenbean.org      e894…  member, voter  10.79.20.81:8444  sha256:c322…
+Health:        ok
+```
+
+In the lab the two kept hosts had a leader, and the dropped hosts were
+removed, 7.6 s after the start commands.
+
+**Afterwards.** The leader removes each dropped host that owns no guests
+and no name reservations by itself (cluster audit: `member.removing`,
+actor `system`, operation `dropped:<node ID>:<epoch>`, then
+`member.removed`). A dropped host that owns some is named by the health
+check `dropped` of `skep-cluster status` (not by `skep-api`'s health). In
+the lab, after smith was recovered alone with star dropped:
+
+```
+Health:        degraded
+  dropped: degraded: star was dropped by a recover or restore and owns 1 guests and 0 name reservations: run "skep-cluster remove --forget-guests star" as root on a member. Until then a join's promotion and a key rotation wait for it
+```
+
+Remove it on a member once you know what happens to its guests (without
+a terminal, `-forget-count` confirms the number of entries it forgets):
+
+```
+# skep-cluster remove --forget-guests -forget-count 1 star
+```
+
+**A dropped host that comes back** is refused by the kept hosts: they
+log `node … is not a server in the Raft configuration` (or, after its
+removal, `the client key is not pinned in the cluster membership`). Wipe
+it and join it again (sections 1 to 3):
+
+```
+# skep-cluster leave --wipe -cluster-id ff712cb0-58a7-41ba-87cf-4bff6b1579d0
+# skep-cluster join-request -address 10.79.20.83
+```
+
+**Dropped hosts that come back together can form the old cluster.** In
+the lab smith was recovered alone, and langrishe and star (two of the
+three voters of the old configuration) were then started on their old
+state: they elected star leader of the old cluster at the old epoch, with
+the same cluster ID, and star's health said `ok`. smith refused both.
+Nothing tells you this happened: never start a dropped host before it is
+wiped.
+
+**If recover stops halfway** (a crash, a power loss), `recover.json`
+stays in `/var/db/skep/cluster`. The service refuses to start ("recover did
+not finish; run it again with the same lists"), and so do `init`, `join`,
+`listen`, `key rotate`, `leave --wipe` and `db restore`. Run the same
+`recover` command again: it finishes with the same fingerprint.
+
+Refusals change nothing: with the service running ("skep_cluster is
+running: stop it on this host first …"), a member in neither list ("star
+(2a09…) is in neither list: every member is named, in --keep or in
+--drop; nothing was changed"), a wrong `-cluster-id` ("refused:
+-cluster-id … is not this node's cluster …; nothing was changed"). Exit
+code 0 recovered (or `-check` passed); 1 refused or failed.
+
+## Restoring the cluster store: skep-cluster db restore
+
+A restore is disaster recovery, not an undo: it makes **a new cluster**
+from a backup, on one host, and every other host joins it again. Restoring
+on one member of a running cluster is never right.
+
+On the host you restore on (a member in the backup; its key may be new,
+for a reinstalled host), as root, with every host's service stopped. From
+the step 8g-2 lab, on smith (the backup was taken there with
+`skep-cluster db backup -keep 50`):
+
+```
+# service skep_cluster stop
+# skep-cluster db restore /var/db/skep/backup/0.1.0+2088e85-20261204T233017Z/cluster-store.json -cluster-id ff712cb0-58a7-41ba-87cf-4bff6b1579d0
+Backup /var/db/skep/backup/0.1.0+2088e85-20261204T233017Z/cluster-store.json:
+  cluster ff712cb0-58a7-41ba-87cf-4bff6b1579d0, taken on smith.greenbean.org (build 0.1.0+2088e85) at 2026-12-04T23:30:17Z, applied index 537
+  3 members, 1 users, 1 guests, 0 name reservations
+This restores the backup on this host (smith.greenbean.org):
+  - the cluster gets a new cluster ID, and this host is its only voter;
+  - every session on this host ends (skep-api replaces its users with the backup's);
+  - the present store is kept aside in /var/db/skep/cluster/replaced.<UTC time> (it holds every password hash; removing it is yours);
+  - every other host is wiped ("skep-cluster leave --wipe") and joined again.
+Restored: new cluster ID a9d16d68-7a6c-472e-ace4-73cc86259509 (the backup's was ff712cb0-58a7-41ba-87cf-4bff6b1579d0), applied index 537.
+The store it replaced is /var/db/skep/cluster/replaced.20261204T233217Z: it holds every password hash; no Skep command deletes it.
+Start skep_cluster: service skep_cluster start. Then wipe and join every other host.
+```
+
+The command checks the file (and its `.sha256` next to it, when there is
+one, and the state's own hash), prints the backup's cluster, host, time,
+applied index and counts, and asks you to type **the backup's** cluster ID
+(or `-cluster-id ID`). Then:
+
+- the cluster gets a new cluster ID and the epoch goes up by one; this host
+  is its only voter, with its present key;
+- pending admissions are dropped;
+- the present store is kept in `/var/db/skep/cluster/replaced.<UTC time>/`
+  (`0700`, the `skep-cluster` account's).
+  **It holds every password hash, and no Skep command deletes it** (not
+  `leave --wipe` either): remove it yourself when you no longer need it.
+
+Then start the service:
+
+```
+# service skep_cluster start
+```
+
+In the lab smith was the leader of `a9d16d68…` at epoch 4 (the backup's 3
+plus one) 2.8 s after the start; the leader had removed langrishe (it
+owned nothing in the backup) 4.0 s after it, and `dropped` named star (it
+owned a jail in the backup); `skep-cluster remove --forget-guests
+-forget-count 1 star` removed it. `skep-api` on this host sees the new
+cluster ID and replaces its users with the backup's: every session ends
+(the lab's earlier session was refused 0.6 s after the start), and users
+log in with the passwords they had in the backup (a user created after
+the backup is gone). `skep-api`'s health check `node_forwarding` was `ok`
+at its first read, 1.7 s after the start (the backup holds this node's
+API pin).
+
+On each other host, wipe it with the cluster ID it still has (the old
+one) and join it again (sections 1 to 3), here langrishe; its guests join
+with it:
+
+```
+# skep-cluster leave --wipe -cluster-id ff712cb0-58a7-41ba-87cf-4bff6b1579d0
+# skep-cluster join-request -address 10.79.20.82
+(on smith) # skep-cluster admit skep-join-request:1:…
+# skep-cluster join -cluster-id a9d16d68-7a6c-472e-ace4-73cc86259509 skep-admission:1:…
+```
+
+Refusals change nothing: the service running; a host that is not a member
+in the backup ("this host (node ID f556…) is not a member in this backup of
+cluster ff712cb0…: a backup is restored only onto a node that is a member
+in it; nothing was changed"); a changed state ("the backup's state does not
+match its state_sha256; nothing was changed"); a wrong `-cluster-id`
+("refused: -cluster-id … is not the backup's cluster ID …; nothing was
+changed"). Exit code 0 restored; 1 refused or failed.
+
+After the confirmation, before it changes anything, the command writes
+a syslog line at `daemon.notice` (`skep-cluster db restore started:
+cluster=<the backup's cluster ID> backup_node=<the host it was taken on>
+applied_index=… state_sha256=… operator=root`; a failed write is a
+warning), and the cluster audit's `node.restored` names the operator,
+`root`.
+
+**If restore stops halfway**, `restore.json` stays; the service refuses to
+start ("restore did not finish"). Run `skep-cluster db restore` again,
+without FILE, to finish it.
 
 ## Reading the cluster audit
 

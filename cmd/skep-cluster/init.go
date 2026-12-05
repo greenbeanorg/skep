@@ -223,6 +223,9 @@ func dataDirInUse(dataDir string, hasStore bool) error {
 		return p, ok, err
 	}
 	const unchanged = " Nothing was changed"
+	if err := refuseUnfinished(dataDir); err != nil {
+		return err
+	}
 	if p, ok, err := at(layout.WipeMarker); err != nil || ok {
 		if err == nil {
 			err = fmt.Errorf("%s exists: \"skep-cluster leave --wipe\" did not finish; run it again as root to end it.%s", p, unchanged)

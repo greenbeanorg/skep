@@ -62,6 +62,9 @@ func runKey(ctx context.Context, args []string, e env) error {
 	if e.euid != 0 {
 		return errNeedsRoot("key rotate")
 	}
+	if err := refuseUnfinished(*dataDir); err != nil {
+		return err
+	}
 	client := localapi.NewClient(*socket)
 	if *api {
 		err := rotateAPIKey(ctx, e, client, *wait)

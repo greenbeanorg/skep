@@ -7,6 +7,7 @@ package clustertest
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/greenbeanorg/skep/internal/apidb"
 	"github.com/greenbeanorg/skep/internal/cluster/audit"
+	"github.com/greenbeanorg/skep/internal/cluster/clusterbackup"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterconf"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
 	"github.com/greenbeanorg/skep/internal/cluster/layout"
@@ -196,6 +198,40 @@ func (n *Node) start(first bool) error {
 	}
 	n.mu.Unlock()
 	return nil
+}
+
+// Backup stops the node, takes its backup as "db backup -offline" does,
+// and starts it again (step 8g-2).
+func (n *Node) Backup(tb testing.TB) []byte {
+	tb.Helper()
+	n.Stop()
+	m, _, err := store.ReadMachine(layout.State(n.Dir), n.cfg.NodeID)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	doc, err := clusterbackup.New(m, n.cfg.NodeID, n.cfg.NodeName, time.Now())
+	if err != nil {
+		tb.Fatal(err)
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	n.Restart(tb)
+	return raw
+}
+
+// Restore stops the node, restores raw as "skep-cluster db restore" does
+// (a new cluster ID), and starts it again (step 8g-2).
+func (n *Node) Restore(tb testing.TB, raw []byte) {
+	tb.Helper()
+	n.Stop()
+	m, err := service.Restore(n.Dir, n.cfg, raw, time.Now())
+	if err != nil {
+		tb.Fatal(err)
+	}
+	n.ClusterID = m.NewClusterID
+	n.Restart(tb)
 }
 
 // Users is skep-api's user stack on a node: the read copy in db (kept by

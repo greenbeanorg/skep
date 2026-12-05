@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/cluster/layout"
 	"github.com/greenbeanorg/skep/internal/cluster/localapi"
 	"github.com/greenbeanorg/skep/internal/cluster/store"
+	"github.com/greenbeanorg/skep/internal/dbbackup/backupdir"
 	"github.com/greenbeanorg/skep/pkg/models"
 )
 
@@ -159,6 +161,44 @@ func TestBackupCommand(t *testing.T) {
 	if err := w.backup(0, backupService(t, 200, body), "-dir", filepath.Join(w.parent(), "0.1.0+x-20991201T120000Z"), "-keep", "1"); err != nil ||
 		strings.Count(w.out.String(), "removed the old backup") != 2 || len(w.backups()) != 3 {
 		t.Fatalf("%v\n%s", err, w.out.String())
+	}
+}
+
+// F5 of the 8g-2 review fixes (decision A2 of 2026-12-04): without -keep
+// nothing is deleted, also not skep-setup upgrade's backups, which share
+// the directory; -keep 0 is still refused (TestBackupCommandRefusals).
+func TestBackupWithoutKeepDeletesNothing(t *testing.T) {
+	w := newWorld(t)
+	_, body := goodDocument(t)
+	earlier := []string{"0.1.0+2088e85-20261101T000000Z", "0.1.0+2088e85-20261102T000000Z", "0.1.0+a5bef51-20261103T000000Z"}
+	for _, d := range earlier {
+		p := filepath.Join(w.parent(), d)
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(p, backupdir.Marker), nil, 0o600)
+	}
+	// One like skep-setup upgrade's: the agent's and API's databases.
+	os.WriteFile(filepath.Join(w.parent(), earlier[2], "agent.db"), []byte("x"), 0o600)
+	for i := 0; i < 2; i++ {
+		if err := w.backup(0, backupService(t, 200, body), "-dir", filepath.Join(w.parent(), fmt.Sprintf("0.1.0+x-2099120%dT120000Z", i+1))); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(w.out.String(), "removed") {
+			t.Fatalf("printed %q", w.out.String())
+		}
+	}
+	for _, d := range earlier {
+		if _, err := os.Stat(filepath.Join(w.parent(), d, backupdir.Marker)); err != nil {
+			t.Fatalf("%s: %v", d, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(w.parent(), earlier[2], "agent.db")); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(w.parent())
+	if len(entries) != 5 {
+		t.Fatalf("%d backup directories", len(entries))
 	}
 }
 

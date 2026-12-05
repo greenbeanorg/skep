@@ -50,13 +50,16 @@ type Options struct {
 	Label string
 	// Keep is how many backup directories to keep, this one included.
 	Keep int
-	Now  func() time.Time
+	// KeepAll prunes nothing; Keep is then not used (skep-cluster db
+	// backup without -keep, decision A2 of 2026-12-04).
+	KeepAll bool
+	Now     func() time.Time
 }
 
 // Path checks o and returns the backup directory's path. It creates
 // nothing.
 func (o Options) Path() (string, error) {
-	if o.Keep < 1 {
+	if o.Keep < 1 && !o.KeepAll {
 		return "", errors.New("keep must be at least 1")
 	}
 	dir := o.Dir
@@ -107,6 +110,9 @@ func WriteSum(file, sum string) error {
 func (o Options) Finish(dir string) ([]string, error) {
 	if err := os.WriteFile(filepath.Join(dir, Marker), nil, 0o600); err != nil {
 		return nil, err
+	}
+	if o.KeepAll {
+		return nil, nil
 	}
 	return Prune(o.Parent, o.Keep)
 }

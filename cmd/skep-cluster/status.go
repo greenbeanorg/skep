@@ -98,6 +98,7 @@ func runStatus(ctx context.Context, args []string, e env) error {
 	}
 	fmt.Fprintf(e.stdout, "Build:         %s\n", termSafe(st.Build))
 	fmt.Fprintf(e.stdout, "Feature level: %d (this build supports up to %d)\n", st.FeatureLevel, st.MaxFeatureLevel)
+	fmt.Fprintf(e.stdout, "Epoch:         %d\n", st.Epoch)
 	fmt.Fprintf(e.stdout, "Members (%d):\n", len(st.Members))
 	for _, m := range st.Members {
 		addr := m.Address
