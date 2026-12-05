@@ -639,6 +639,27 @@ func (s *Service) Health(context.Context) models.Health {
 	}
 	h.Record("key_refused", false, problem)
 
+	// Members dropped by a recover or a restore (step 8g-2, D13).
+	problem = ""
+	var servers []store.Server
+	if view.Epoch > 1 {
+		servers, _ = st.Servers()
+	}
+	if servers != nil {
+		for _, m := range droppedMembers(view, servers, s.cfg.NodeID) {
+			if g, r := s.machine.GuestsOwnedBy(m.ID); g+r > 0 {
+				problem = appendProblem(problem, fmt.Sprintf("%s was dropped by a recover or restore and owns %d guests and %d name reservations: "+
+					"run \"skep-cluster remove --forget-guests %s\" as root on a member", m.Name, g, r, m.Name))
+			} else {
+				problem = appendProblem(problem, fmt.Sprintf("%s was dropped by a recover or restore; the leader is removing it", m.Name))
+			}
+		}
+	}
+	if problem != "" {
+		problem += ". Until then a join's promotion and a key rotation wait for it"
+	}
+	h.Record("dropped", false, problem)
+
 	// Key rotations in progress and what each waits for (D1 of step
 	// 8b-2b), on every member.
 	problem = ""
@@ -741,6 +762,7 @@ func (s *Service) Status(context.Context) localapi.Status {
 		Build:               v.Version + "+" + v.Commit,
 		FeatureLevel:        view.FeatureLevel,
 		MaxFeatureLevel:     s.machine.MaxFeatureLevel(),
+		Epoch:               view.Epoch,
 	}
 	if servers, err := st.Servers(); err == nil {
 		out.Servers = servers

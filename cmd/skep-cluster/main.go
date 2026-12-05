@@ -21,6 +21,8 @@
 //	skep-cluster key rotate --abort          abort this node's key rotation (root)
 //	skep-cluster key rotate --api [-wait D]  replace skep-api's node-to-node key (root)
 //	skep-cluster db backup [-dir DIR] [-keep N] [-offline]  back up the cluster store (root)
+//	skep-cluster db restore FILE             restore a backup: a new cluster of this host alone (root)
+//	skep-cluster recover --keep N --drop N   recover a cluster that lost its quorum for good (root)
 //	skep-cluster audit verify [-dir DIR]     verify this node's cluster audit (root)
 //	skep-cluster feature-level show          show the cluster's feature level and every member's (root)
 //	skep-cluster feature-level raise N       raise the cluster's feature level (root)
@@ -41,6 +43,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/syslog"
 	"net"
 	"net/netip"
 	"os"
@@ -143,6 +146,9 @@ type env struct {
 	apiNodeKey func(ctx context.Context, action string) ([]string, error)
 	// backupParent is the directory of the backup directories.
 	backupParent string
+	// notice writes one line to syslog at daemon.notice (recover's and
+	// restore's lines, step 8g-2, D7).
+	notice func(line string) error
 }
 
 func realEnv() env {
@@ -201,6 +207,14 @@ func realEnv() env {
 		},
 		apiNodeKey:   hostNodeKey,
 		backupParent: backupParent,
+		notice: func(line string) error {
+			w, err := syslog.New(syslog.LOG_DAEMON|syslog.LOG_NOTICE, "skep-cluster")
+			if err != nil {
+				return err
+			}
+			defer w.Close()
+			return w.Notice(line)
+		},
 	}
 }
 
@@ -357,6 +371,8 @@ func run(ctx context.Context, args []string, e env) error {
 			return runRemove(ctx, args[1:], e)
 		case "leave":
 			return runLeave(ctx, args[1:], e)
+		case "recover":
+			return runRecover(ctx, args[1:], e)
 		case stageCommand:
 			return runStageCmd(ctx, args[1:], e)
 		case "status":
@@ -406,6 +422,9 @@ const usage = `usage:
   skep-cluster key rotate --abort                              abort it, while this node still uses its old key (root)
   skep-cluster key rotate --api [-wait D]                      replace skep-api's node-to-node key (root, on a member)
   skep-cluster db backup [-dir DIR] [-keep N] [-offline]       back up the cluster store under /var/db/skep/backup (root)
+  skep-cluster db restore [FILE] [-cluster-id ID]              restore a backup: a new cluster ID, this host alone; skep_cluster stopped (root)
+  skep-cluster recover --keep NODE,... --drop NODE,... [-check] [-cluster-id ID]
+                                                               recover a cluster that lost its quorum for good; skep_cluster stopped (root)
   skep-cluster audit verify [-dir DIR]                         verify this node's cluster audit (root, read-only)
   skep-cluster feature-level show                              the cluster's feature level, this build's and every member's (root, read-only)
   skep-cluster feature-level raise [-cluster-id ID] N          raise the cluster's feature level; cannot be undone (root, on a member)

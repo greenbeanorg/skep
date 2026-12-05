@@ -38,6 +38,9 @@ func runListen(ctx context.Context, args []string, e env) error {
 	if e.euid != 0 {
 		return errNeedsRoot("listen")
 	}
+	if err := refuseUnfinished(*dataDir); err != nil {
+		return err
+	}
 	if *none {
 		if *address != "" || *noRestart {
 			return errors.New("listen -none takes no -address and no -no-restart")

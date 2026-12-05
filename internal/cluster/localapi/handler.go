@@ -225,6 +225,9 @@ type Status struct {
 	// the peer status answer does not carry them.
 	FeatureLevel    int `json:"feature_level"`
 	MaxFeatureLevel int `json:"max_feature_level"`
+	// Epoch is the cluster's membership epoch, raised by a recover or a
+	// restore (step 8g-2, D26); only on the local socket.
+	Epoch uint64 `json:"epoch"`
 }
 
 // StateMachineStatus is the state machine's part of Status.

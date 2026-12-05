@@ -694,7 +694,8 @@ ended), `key_refused` (every member that answers refuses this node's key,
 three rounds in a row, warning), `key_rotation` (what a rotation waits
 for, warning), `clock` (offsets over 5 s warning, over 15 s critical),
 `joining` (this node's own join: critical when it was refused after an
-unknown outcome), and on a removed node only `removed` (critical). `skep-api`'s health does not include it yet.
+unknown outcome), `dropped` (step 8g-2: members dropped by a recover or
+restore that the leader is removing or that own guests, warning), and on a removed node only `removed` (critical). `skep-api`'s health does not include it yet.
 
 ## hashicorp/raft v1.8.0: facts the design relies on
 
@@ -1292,6 +1293,68 @@ peer operation `supports` stays for 8f-2 leaders.
 quorum, never forwarded, audited `cluster.feature_level.raise`). Commands:
 `skep-cluster feature-level show|raise`, `skep-cluster status` (one line),
 `skepctl cluster feature-level [show]|raise`.
+
+## Step 8g-2: recover and restore (ADR 0013 amendment 14)
+
+**`skep-cluster recover`** (`cmd/skep-cluster/recover.go`) is root's part:
+the socket probe (a running service refuses), the D10 marker check (lstat
+only), the terminal, the syslog line, and three stages run as the
+`skep-cluster` account: `recover-read` (`service.ReadRecoverInfo`),
+`recover-started` (`service.RecoverStarted`, the audit event) and
+`recover` (`service.Recover`, the plan on the standard input). The read is
+`store.ReadRecover`: an offline replay of the snapshot and every stored
+log entry, committed or not, that also returns the **position**
+(`store.Position`, the last stored entry's term and index) and the stored
+Raft configuration. `service.RecoverLists` applies D3 and
+`service.RecoverFingerprint` D4.
+
+**The stage** (`service.recoverStage`) writes `recover.json`, then calls
+`store.Recover`: `raft.RecoverCluster` with the kept members as voters and
+an FSM adapter (`recoverFSM`) whose `Snapshot` runs the transform
+(`Machine.Recovered`: epoch + 1, dropped joining members become `member`)
+before it serializes, so the library's recovery snapshot holds the
+transformed state; a stalled replay refuses. Then `membership.json`
+(`Machine.Membership`, written with `membership.Writer`, which takes the
+higher epoch), the audit mark `node.recovered` and the removal of the
+marker. A rerun with the same lists after a crash at any point gives the
+same state and one mark (`audit.LastMark`); `StartRule` refuses while the
+marker exists. The transforms live only in `clusterstate/recover.go`; no
+entry type reaches them (a test parses the package to check).
+
+**The audit.** `node.recovered` is a key mark (`keyMarks`): it raises the
+key to (new epoch, position index) and is refused at or below the highest
+key, so the first start after a recover writes no `snapshot.installed`.
+`node.restored` is a reset mark (`resetKinds`) at (backup epoch + 1,
+applied index): another cluster's indices may go below the old key.
+`recover.started` is an event (no key).
+
+**The leader** (`leader.go`, `proposeDropped`) runs after the ghost sweep:
+`droppedMembers` lists members in state `member` that are not in the Raft
+configuration, only at epoch 2 or above; for each that owns no guest and
+no reservation, and for which `Machine.Refusal` (a dry run on a clone of
+the state) finds nothing, it proposes `member.removing` version 1 with
+operation ID `dropped:<id>:<epoch>`. The others are named by the health
+check `dropped` (not critical).
+
+**`skep-cluster db restore`** (`cmd/skep-cluster/restore.go`): root reads
+FILE (`readRegular`: `O_NOFOLLOW|O_NONBLOCK`, a regular file, at most
+`clusterbackup.MaxDocument`; never under the data directory; the
+`.sha256` checked when present) and sends the bytes to the stages
+`restore-check` (`service.RestoreCheck`) and `restore`
+(`service.Restore`). The stage parses the document once, builds
+`state.restore/` (`store.WriteRestored`: a file snapshot at the applied
+index, term 1, this node alone; an empty `raft.db`; `membership.json`)
+from the transformed state (`Machine.Restored`: new cluster ID, epoch + 1,
+this host's present pin and address, no pending), then swaps with
+`restore.json` as the marker: `state/` to `replaced.<UTC time>/`,
+`state.restore/` to `state/`, an fsync of the data directory after each
+step, the mark, the marker removed. `leave --wipe` removes only the
+files it names, so `replaced.*` stays (tested). Fact 4 of the facts file shows the restored store elects
+itself and writes its first entry above the applied index, so an
+operation ID from before the backup stays a duplicate.
+
+**Status** carries the epoch (`localapi.Status.Epoch`, printed as
+`Epoch:`); the peer status answer is unchanged.
 
 ## Step 8d-1: the guest inventory
 

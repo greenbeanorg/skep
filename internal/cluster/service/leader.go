@@ -164,6 +164,9 @@ func (s *Service) leaderRound(ctx context.Context) bool {
 	if s.ghostSweep(view, servers) {
 		return true
 	}
+	if s.proposeDropped(view, servers) {
+		return true
+	}
 	if s.continueRemovals(ctx, view, servers) {
 		return true
 	}
@@ -206,6 +209,55 @@ func (s *Service) ghostSweep(view clusterstate.View, servers []store.Server) boo
 		return true
 	}
 	return false
+}
+
+// proposeDropped is the dropped-member step (step 8g-2, D12), only in a
+// cluster whose epoch is above 1 (one that was recovered or restored): for
+// a member in state member that is not this node and not a server of the
+// committed configuration, that owns no guest and no reservation, and whose
+// removal the apply rule of member.removing version 1 would accept now, it
+// proposes that entry, actor system, with an operation ID every leader of
+// this epoch shares. continueRemovals finishes it. A member that owns
+// guests or reservations is left to "remove --forget-guests" (health names
+// it).
+func (s *Service) proposeDropped(view clusterstate.View, servers []store.Server) bool {
+	if view.Epoch <= 1 {
+		return false
+	}
+	for _, m := range droppedMembers(view, servers, s.cfg.NodeID) {
+		if g, r := s.machine.GuestsOwnedBy(m.ID); g+r > 0 {
+			continue
+		}
+		e, err := clusterstate.NewEntry(clusterstate.TypeMemberRemoving, "dropped:"+m.ID+":"+strconv.FormatUint(view.Epoch, 10),
+			clusterstate.ActorSystem, s.cfg.NodeID, clusterstate.MemberRemoving{NodeID: m.ID, ForgetGuests: []string{}})
+		if err != nil || s.machine.Refusal(e) != nil {
+			continue
+		}
+		if _, err := s.getStore().Apply(e); err != nil {
+			s.log.Warn("leader: proposing the removal of a dropped member failed; retrying", "node_id", m.ID, "error", err)
+			return true
+		}
+		s.log.Info("cluster membership: a member dropped by a recover or restore is being removed", "event", "dropped member removing",
+			"node_id", m.ID, "name", m.Name, "actor", clusterstate.ActorSystem, "origin", s.cfg.NodeID, "epoch", view.Epoch)
+		return true
+	}
+	return false
+}
+
+// droppedMembers are the members in state member, other than self, that
+// are not servers of the given configuration, in a cluster whose epoch is
+// above 1 (D12, D13).
+func droppedMembers(view clusterstate.View, servers []store.Server, self string) []clusterstate.Member {
+	if view.Epoch <= 1 {
+		return nil
+	}
+	var out []clusterstate.Member
+	for _, m := range view.Members {
+		if _, ok := findServer(servers, m.ID); m.State == clusterstate.StateMember && m.ID != self && !ok {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // handoverTarget picks the voter a leader hands the leadership to before
