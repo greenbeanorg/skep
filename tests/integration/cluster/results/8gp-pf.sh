@@ -9,7 +9,10 @@
 # P9 adds oneway HOST PEER: one rule only, blocking the SYN packets (flags S/SA) of new TCP
 # connections HOST opens to PEER's port 8444, outbound on HOST; nothing else is matched (PEER can
 # still open connections to HOST, and established connections are not touched).
-# Usage: 8gp-pf.sh info HOST | block HOST PORT [PEER...] | oneway HOST PEER | unblock HOST
+# P9b adds cut HOST PEER: the oneway rule without flags, so every packet HOST sends to PEER's port
+# 8444 is dropped, on connections already open too (pf was disabled, so they hold no state);
+# connections PEER opens to HOST (HOST's port 8444 as the source) are not matched.
+# Usage: 8gp-pf.sh info HOST | block HOST PORT [PEER...] | oneway HOST PEER | cut HOST PEER | unblock HOST
 set -u
 on() { ssh -o BatchMode=yes -o ConnectTimeout=10 aba@$1 "$2"; }
 A=skep8gp
@@ -18,9 +21,9 @@ case "$x" in 10.79.20.81|10.79.20.82|10.79.20.83) ;; *) echo "pf only on smith (
 case $act in
 info)
 	on $x "kldstat | grep -w pf || echo 'pf module not loaded'; sudo pfctl -s info 2>&1 | head -1; echo 'main rules:'; sudo pfctl -s rules 2>&1; echo 'anchor $A:'; sudo pfctl -a $A -s rules 2>&1; echo 'timer:'; sudo cat /var/run/$A-pf.pid 2>&1; echo 'timer sleeps (pid ppid):'; ps -ax -o pid,ppid,args | awk '\$3==\"sleep\" && \$4==\"600\"'" ;;
-block|oneway)
-	if [ "$act" = oneway ]; then
-		peers=${3:-}; [ $# = 3 ] || { echo "oneway HOST PEER"; exit 2; }
+block|oneway|cut)
+	if [ "$act" != block ]; then
+		peers=${3:-}; [ $# = 3 ] || { echo "$act HOST PEER"; exit 2; }
 	else
 		p=${3:-}
 		case "$p" in 8444|8445) ;; *) echo "port 8444 or 8445 only"; exit 2;; esac
@@ -31,6 +34,8 @@ block|oneway)
 	pl=$(echo $peers | sed 's/ /, /g')
 	if [ "$act" = oneway ]; then
 		rules="block drop out quick proto tcp from $x to $peers port 8444 flags S/SA"
+	elif [ "$act" = cut ]; then
+		rules="block drop out quick proto tcp from $x to $peers port 8444"
 	else
 		rules="block drop quick proto tcp from $x to { $pl } port $p
 block drop quick proto tcp from $x port $p to { $pl }
@@ -49,5 +54,5 @@ unblock)
 		if t=\$(sudo cat /var/run/$A-pf.pid 2>/dev/null); then s=\$(pgrep -P \$t sleep); sudo kill \$t; [ -n \"\$s\" ] && sudo kill \$s; sudo rm -f /var/run/$A-pf.pid; echo \"timer sh \$t and sleep \$s stopped\"; else echo 'no timer pid file'; fi
 		sleep 1; echo 'timer sleeps left (pid ppid):'; ps -ax -o pid,ppid,args | awk '\$3==\"sleep\" && \$4==\"600\"'; ps -ax -o pid,command | grep '[p]fctl -d; pfctl -a' || echo 'no timer sh left'
 		sudo pfctl -s info | head -1; echo 'main:'; sudo pfctl -s rules; echo 'anchor:'; sudo pfctl -a $A -s rules" ;;
-*) sed -n 2,9p "$0"; exit 2 ;;
+*) sed -n 2,13p "$0"; exit 2 ;;
 esac
