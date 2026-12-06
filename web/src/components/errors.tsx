@@ -9,6 +9,13 @@ export function describeError(error: ApiError): { title: string; text: string } 
   if (error.isAgentUnavailable) {
     return { title: "The host agent is not reachable", text: "skep-api answers, but skep-agent does not." };
   }
+  if (error.code === "no_quorum") {
+    const quorum = describeNoQuorum(error);
+    if (quorum) return quorum;
+  }
+  if (error.code === "cluster_refused") {
+    return { title: "The cluster refused", text: `${error.message}. Nothing was written.` };
+  }
   switch (error.status) {
     case 403:
       return error.code === "forbidden" && error.details?.permission !== undefined
@@ -25,6 +32,42 @@ export function describeError(error: ApiError): { title: string; text: string } 
     return { title: "The service is not available", text: error.message };
   }
   return { title: "The request failed", text: error.message };
+}
+
+/**
+ * The refusals of a node without quorum and of a degraded session (web run
+ * W1, D5, D8), in plain words. Buttons stay enabled; the refusal is shown
+ * here, wherever an error is shown.
+ */
+function describeNoQuorum(error: ApiError): { title: string; text: string } | undefined {
+  const reason = error.details?.reason;
+  const outcome = error.details?.outcome;
+  if (reason === "degraded_session") {
+    return {
+      title: "Refused: this session was opened without quorum",
+      text:
+        "A session opened while the cluster had no quorum may only read, run power actions and cancel tasks. " +
+        "Nothing was written. Log in again once the cluster has quorum.",
+    };
+  }
+  if (reason === "no_quorum") {
+    return {
+      title: "Refused: this node has no quorum",
+      text:
+        "Without quorum only reading, power actions and task cancellation are served. Nothing was written. " +
+        "Try again once the cluster has quorum.",
+    };
+  }
+  if (outcome === "unknown") {
+    return {
+      title: "The outcome is unknown",
+      text: `${error.message}. It was not repeated: look at the current state before you try again.`,
+    };
+  }
+  if (outcome === "not_written") {
+    return { title: "Nothing was written", text: error.message };
+  }
+  return undefined;
 }
 
 /** Shows an API error. With `stale`, it sits above data that is still shown. */
