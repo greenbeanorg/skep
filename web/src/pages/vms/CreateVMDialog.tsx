@@ -84,7 +84,7 @@ export function CreateVMDialog({ onClose, onCreated }: { onClose: () => void; on
     <Dialog
       open
       onClose={onClose}
-      title={label ? `Create VM on ${label}` : "Create a virtual machine"}
+      title={label ? `Create a virtual machine on ${label}` : "Create a virtual machine"}
       description="A bhyve guest with UEFI firmware, a disk on ZFS, and a serial console. Disks and network interfaces are fixed once it is created."
     >
       <form onSubmit={submit} className="space-y-4" noValidate>

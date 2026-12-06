@@ -76,7 +76,7 @@ so a reload or a shared link keeps it and the back button undoes it;
 nothing is kept in the browser. Lists are never merged across nodes. A
 guest's page always works, whatever is selected: it names the node that
 owns the guest. Creating a VM or a jail creates it on the selected node,
-and the dialog says which ("Create jail on star"). When the chosen node
+and the dialog says which ("Create a container on star"). When the chosen node
 cannot answer (it cannot be reached, has not caught up, its clock is too
 far off, or it runs another build), or no member has the name in the
 address, the page says so in plain words, naming the node, with a button

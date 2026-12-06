@@ -43,11 +43,11 @@ test("a cluster of one: the node with nothing to choose, the Nodes page, the dia
   // The create dialogs name the node they create on.
   await page.goto("/vms");
   await page.getByRole("button", { name: "Create VM" }).click();
-  await expect(page.getByRole("dialog").getByRole("heading", { name: `Create VM on ${c.node_name}` })).toBeVisible();
+  await expect(page.getByRole("dialog").getByRole("heading", { name: `Create a virtual machine on ${c.node_name}` })).toBeVisible();
   await page.keyboard.press("Escape");
   await page.goto("/containers");
   await page.getByRole("button", { name: "Create container" }).click();
-  await expect(page.getByRole("dialog").getByRole("heading", { name: `Create jail on ${c.node_name}` })).toBeVisible();
+  await expect(page.getByRole("dialog").getByRole("heading", { name: `Create a container on ${c.node_name}` })).toBeVisible();
   await page.keyboard.press("Escape");
   expect(errors).toEqual([]);
 });

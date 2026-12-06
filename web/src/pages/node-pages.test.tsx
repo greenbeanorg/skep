@@ -152,7 +152,7 @@ describe("a create on the selected node (D7)", () => {
     const stop = renderApp("/containers?node=star");
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Create container" }));
-    expect(await screen.findByRole("heading", { name: "Create jail on star" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Create a container on star" })).toBeInTheDocument();
     await screen.findByText(/Packages:/);
     await user.type(screen.getByLabelText("Name"), "w2lab");
     await user.click(screen.getByRole("button", { name: "Create" }));
@@ -172,7 +172,7 @@ describe("a create on the selected node (D7)", () => {
     const user = userEvent.setup();
     await waitFor(() => expect(screen.getByTestId("node-selector")).toBeInTheDocument());
     await user.click(await screen.findByRole("button", { name: "Create container" }));
-    expect(await screen.findByRole("heading", { name: "Create jail on smith" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Create a container on smith" })).toBeInTheDocument();
     expect(paths(calls).filter((k) => k.includes("node="))).toEqual([]);
     stop();
   });

@@ -181,7 +181,7 @@ test("N3: with star selected, one jail created, started, stopped and deleted fro
   await page.goto("/containers?node=star");
   await page.getByRole("button", { name: "Create container" }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog.getByRole("heading", { name: "Create jail on star" })).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Create a container on star" })).toBeVisible();
   const option = dialog.getByLabel("Template").locator("option", { hasText: TEMPLATE });
   await expect(option).toHaveCount(1);
   await dialog.getByLabel("Template").selectOption((await option.getAttribute("value")) ?? "");

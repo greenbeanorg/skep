@@ -112,7 +112,7 @@ export function CreateContainerDialog({ onClose, onCreated }: { onClose: () => v
       open
       onClose={onClose}
       className="max-w-2xl"
-      title={label ? `Create jail on ${label}` : "Create a container"}
+      title={label ? `Create a container on ${label}` : "Create a container"}
       description="A FreeBSD jail with its own network stack, cloned from a template. Nothing in the form becomes a command on the host."
     >
       <form onSubmit={submit} className="space-y-4" noValidate>
