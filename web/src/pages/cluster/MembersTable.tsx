@@ -43,6 +43,17 @@ function ClockCell({ cluster, member }: { cluster: Cluster; member: ClusterMembe
 }
 
 /**
+ * The members in name order: a plain, case-insensitive comparison, ties by
+ * node ID, so the order does not change between refreshes. A sorted copy;
+ * the view is not changed.
+ */
+export function byName(members: readonly ClusterMember[]): ClusterMember[] {
+  const key = (s: string) => s.toLowerCase();
+  const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  return [...members].sort((a, b) => cmp(key(a.name), key(b.name)) || cmp(a.id, b.id));
+}
+
+/**
  * The members (web run W1, D2): name with the leader mark, state, voter,
  * maintenance and since when, address, clock offset, and the key pins in an
  * expandable row (they are not secret). The maintenance buttons are shown
@@ -83,7 +94,7 @@ export function MembersTable({
         </TableRow>
       </TableHeader>
       <TableBody>
-        {cluster.members.map((m) => {
+        {byName(cluster.members).map((m) => {
           const isLeader = cluster.leader_id !== undefined && cluster.leader_id === m.id;
           const expanded = open.has(m.id);
           return (

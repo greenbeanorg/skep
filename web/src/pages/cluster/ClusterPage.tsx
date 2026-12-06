@@ -63,9 +63,8 @@ function StateNotices({ cluster }: { cluster: Cluster }) {
       {isClusterOfOne(cluster) ? (
         <Notice tone="info" title="A cluster of one" className="mb-4" data-testid="state-single">
           <p>
-            This host is a cluster of one: no other host has joined it. To add one, run{" "}
-            <code className="font-mono">skep-cluster join-request</code> on the new host and{" "}
-            <code className="font-mono">skepctl cluster admit REQUEST</code> here.
+            This host is a cluster of one: no other host has joined it. To add one, follow "Joining hosts into a cluster,
+            and removing them" in the cluster guide, from "Before you start" to "3. On the new host: join".
           </p>
         </Notice>
       ) : null}
@@ -82,7 +81,9 @@ function Summary({ cluster }: { cluster: Cluster }) {
           <CardTitle>Cluster</CardTitle>
           <CardDescription>As {cluster.node_name} sees it</CardDescription>
         </div>
-        <HealthBadge status={cluster.health.status} />
+        <span data-testid="health-badge">
+          <HealthBadge status={cluster.health.status} />
+        </span>
       </CardHeader>
       <CardContent>
         <Facts>
@@ -101,9 +102,6 @@ function Summary({ cluster }: { cluster: Cluster }) {
           </Fact>
           <Fact label="Build" mono>
             {cluster.build}
-          </Fact>
-          <Fact label="Health">
-            <span data-testid="health">{cluster.health.status}</span>
           </Fact>
         </Facts>
         {failing.length > 0 ? (
@@ -284,7 +282,7 @@ export function ClusterPage() {
         <Notice tone="bad" title="skep-cluster does not answer on this node" className="mb-4" data-testid="state-unreadable">
           <p>
             skep-api cannot read the cluster's status from skep-cluster on this node, so this page cannot show the
-            cluster. Nothing was written. Check the skep_cluster service on the host.
+            cluster. Check the skep_cluster service on the host.
             {data ? " Showing the last data received." : ""}
           </p>
           <p className="mt-1 font-mono text-xs text-muted-foreground">{cluster.error.message}</p>

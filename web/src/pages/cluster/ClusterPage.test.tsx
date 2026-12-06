@@ -33,6 +33,10 @@ describe("ClusterPage: the view (D2)", () => {
     expect(screen.getByText(/this build supports up to 1/)).toBeInTheDocument();
     expect(screen.getByText("0.3.0-dev+abc1234")).toBeInTheDocument();
     expect(screen.getByTestId("leader")).toHaveTextContent("smith");
+    // The health once, in the badge (F10).
+    expect(screen.getByTestId("health-badge")).toHaveTextContent("healthy");
+    expect(screen.queryByText("Health")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("health")).not.toBeInTheDocument();
     expect(within(screen.getByTestId("member-smith")).getByTestId("leader-mark")).toBeInTheDocument();
     expect(within(screen.getByTestId("member-star")).queryByTestId("leader-mark")).not.toBeInTheDocument();
     for (const id of ["state-no-leader", "state-joining", "state-removed", "state-stopped", "state-unreadable", "state-single", "failing-checks"]) {
@@ -43,6 +47,28 @@ describe("ClusterPage: the view (D2)", () => {
     expect(screen.getByTestId("commands")).toHaveTextContent("skepctl cluster withdraw");
     expect(screen.getByTestId("commands")).toHaveTextContent("skepctl cluster remove");
     expect(screen.getByTestId("commands")).toHaveTextContent("skepctl cluster feature-level raise");
+  });
+
+  it("lists the members by name, case-insensitively, ties by node ID, whatever order the view gives (F11)", async () => {
+    const TWIN = "44444444-4444-4444-8444-444444444444";
+    fakeApi(
+      view({
+        members: [
+          member({ id: STAR, name: "star", address: "10.79.20.83:8444" }),
+          member({ id: TWIN, name: "Langrishe", address: "10.79.20.85:8444" }),
+          member(),
+          member({ id: LANGRISHE, name: "langrishe", address: "10.79.20.82:8444" }),
+          member({ id: "55555555-5555-4555-8555-555555555555", name: "Blazanov", address: "10.79.20.84:8444" }),
+        ],
+      }),
+    );
+    renderPage(<ClusterPage />);
+    await screen.findByTestId("member-star");
+    const rows = screen.getAllByTestId(/^member-/).map((r) => r.getAttribute("data-testid"));
+    expect(rows).toEqual(["member-Blazanov", "member-langrishe", "member-Langrishe", "member-smith", "member-star"]);
+    // The leader mark and "(this node)" stay with smith.
+    expect(within(screen.getByTestId("member-smith")).getByTestId("leader-mark")).toBeInTheDocument();
+    expect(within(screen.getByTestId("member-smith")).getByText("(this node)")).toBeInTheDocument();
   });
 
   it("names a leader that is not in the membership by its ID", async () => {
@@ -186,13 +212,19 @@ describe("ClusterPage: every state has its text (D3)", () => {
     renderPage(<ClusterPage />);
     const n = await screen.findByTestId("state-unreadable");
     expect(n).toHaveTextContent("skep-cluster does not answer on this node");
-    expect(n).toHaveTextContent("Nothing was written");
+    // It is a read: nothing about writing (F5).
+    expect(n).not.toHaveTextContent("Nothing was written");
   });
 
   it("a single host that is a cluster of one", async () => {
     fakeApi(view({ members: [member({ address: "" })], clocks: [] }));
     renderPage(<ClusterPage />);
-    expect(await screen.findByTestId("state-single")).toHaveTextContent("cluster of one");
+    const n = await screen.findByTestId("state-single");
+    expect(n).toHaveTextContent("cluster of one");
+    // The guide's procedure by its title, not two commands that are not all of it (F4).
+    expect(n).toHaveTextContent('"Joining hosts into a cluster, and removing them" in the cluster guide');
+    expect(n).not.toHaveTextContent("join-request");
+    expect(n).not.toHaveTextContent("cluster admit");
   });
 });
 
