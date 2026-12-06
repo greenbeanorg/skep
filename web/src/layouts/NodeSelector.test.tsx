@@ -3,7 +3,8 @@ import { useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { resetQuorum } from "@/app/quorum";
-import { cluster, fakeApi, member, renderShell, SELF, STAR } from "@/pages/cluster/testing";
+import { ClusterPage } from "@/pages/cluster/ClusterPage";
+import { cluster, fakeApi, LANGRISHE, member, renderShell, SELF, STAR } from "@/pages/cluster/testing";
 
 afterEach(() => {
   resetQuorum();
@@ -132,6 +133,33 @@ describe("the node selector (web run W2, D1)", () => {
     const { stop } = renderShell(<div data-testid="page" />, "/vms");
     await screen.findByTestId("node-selector");
     expect(calls.filter((c) => c.key.includes("node="))).toEqual([]);
+    stop();
+  });
+});
+
+describe("the node selector's order (web run W2 fix, F1)", () => {
+  it("F1: the selector and the members table give the same order for names that differ only in case", async () => {
+    const members = [
+      member({ id: STAR, name: "star" }),
+      member(),
+      member({ id: LANGRISHE, name: "Star" }),
+      member({ id: "55555555-5555-4555-8555-555555555555", name: "Langrishe" }),
+      member({ id: "00000000-0000-4000-8000-000000000000", name: "bullock" }),
+    ];
+    fakeApi({
+      "GET /api/v1/cluster": { status: 200, body: cluster({ members }) },
+      "GET /api/v1/cluster/guests": { status: 200, body: { cluster_id: "c", guests_index: 1, items: [] } },
+    });
+    const { stop, container } = renderShell(<ClusterPage />, "/cluster");
+    const select = (await screen.findByTestId("node-selector")) as HTMLSelectElement;
+    await screen.findByTestId("member-Langrishe");
+    const inSelector = Array.from(select.options).map((o) => o.value);
+    const inTable = Array.from(container.querySelectorAll('tr[data-testid^="member-"]')).map((r) =>
+      r.getAttribute("data-testid")!.slice("member-".length),
+    );
+    // Case-insensitive, ties by node ID: Star (2222…) before star (3333…).
+    expect(inSelector).toEqual(["bullock", "Langrishe", "smith", "Star", "star"]);
+    expect(inTable).toEqual(inSelector);
     stop();
   });
 });

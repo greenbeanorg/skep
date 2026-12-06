@@ -6,7 +6,7 @@ import { api } from "@/api/client";
 import { SessionProvider, useSession } from "@/app/session";
 import { SystemProvider, useSystem } from "@/app/system";
 
-import { isNodePage, membersByName, nodePath, NodeLink, NodeSelectionProvider, selectedIn, selectionTarget, useClusterNodes, useNodeQuery } from "./node";
+import { isNodePage, nodePath, NodeLink, NodeSelectionProvider, selectedIn, selectionTarget, useClusterNodes, useNodeQuery } from "./node";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -53,11 +53,6 @@ describe("the address parameter (web run W2, D2)", () => {
     expect(selectionTarget("/containers/abc")).toBe("/containers");
     expect(selectionTarget("/users")).toBe("/");
     expect(selectionTarget("/cluster")).toBe("/");
-  });
-
-  it("orders the members by name", () => {
-    const m = (name: string) => ({ id: name, name, state: "member", address: "", pin: "", voter: true, maintenance: false });
-    expect(membersByName([m("star"), m("langrishe"), m("smith")]).map((x) => x.name)).toEqual(["langrishe", "smith", "star"]);
   });
 });
 

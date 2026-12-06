@@ -12,6 +12,7 @@ import { PERMISSIONS, type Cluster, type ClusterMember, type Task } from "@/api/
 import { NodeScopeContext, useNodeScope, type NodeScope } from "@/app/nodescope";
 import { useSession } from "@/app/session";
 import { SYSTEM_REFRESH_MS, useHomeSystem } from "@/app/system";
+import { membersByName } from "@/lib/members";
 
 /**
  * The node pages (D3): their address keeps the selection, and the links
@@ -63,16 +64,11 @@ export function selectionTarget(pathname: string): string {
   return isNodePage(pathname) ? pathname : "/";
 }
 
-/** The members in name order (D1). */
-export function membersByName(members: ClusterMember[]): ClusterMember[] {
-  return [...members].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-}
-
 /** What the shell knows about the cluster's nodes. */
 export interface ClusterNodes {
   /** GET /cluster; undefined when the role cannot read it (system:read). */
   cluster: Query<Cluster> | undefined;
-  /** The members in name order; empty while unknown. */
+  /** The members in name order (membersByName, D1); empty while unknown. */
   members: ClusterMember[];
   /** The node logged in to: its ID (from GET /system) and member name (from GET /cluster). */
   homeId: string | undefined;
