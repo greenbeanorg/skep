@@ -11,6 +11,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, type ReactNode } from "react";
 
 import { api, listen, type ApiError } from "@/api/client";
+import { resetQuorum } from "@/app/quorum";
 import type { Permission, SessionInfo, SessionResponse, User } from "@/api/types";
 
 /** Why the login page is shown, when it is not the first visit. */
@@ -149,6 +150,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (username: string, password: string) => {
     const res = await api.login({ username, password });
+    resetQuorum();
     dispatch({ type: "authenticated", response: res, at: Date.now() });
   }, []);
 
@@ -160,6 +162,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       // logout is the thing that counts; a failed one shows the login
       // page here and the session ends by itself later.
       dispatch({ type: "anonymous", reason: "logged_out" });
+      resetQuorum();
       tellOtherTabs();
     }
   }, [tellOtherTabs]);

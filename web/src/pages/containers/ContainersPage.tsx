@@ -7,6 +7,7 @@ import { PERMISSIONS, type Container } from "@/api/types";
 import { useSession } from "@/app/session";
 import { useSystem } from "@/app/system";
 import { ErrorNotice, PageHeader, RefreshButton } from "@/components/page";
+import { DuplicateNameBadge, useFlaggedIds } from "@/components/flagged";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -29,6 +30,7 @@ export function addressing(c: Container): string {
 }
 
 export function ContainersPage() {
+  const flagged = useFlaggedIds("container");
   const { can } = useSession();
   const system = useSystem();
   const navigate = useNavigate();
@@ -82,6 +84,7 @@ export function ContainersPage() {
                       <Link to={`/containers/${c.id}`} className="font-medium hover:underline">
                         {c.name}
                       </Link>
+                      {flagged.has(c.id) ? <DuplicateNameBadge /> : null}
                       {c.hostname !== c.name ? <div className="text-xs text-muted-foreground">{c.hostname}</div> : null}
                     </TableCell>
                     <TableCell className="space-x-1.5">

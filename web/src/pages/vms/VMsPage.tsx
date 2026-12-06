@@ -7,6 +7,7 @@ import { PERMISSIONS } from "@/api/types";
 import { useSession } from "@/app/session";
 import { useSystem } from "@/app/system";
 import { ErrorNotice, PageHeader, RefreshButton } from "@/components/page";
+import { DuplicateNameBadge, useFlaggedIds } from "@/components/flagged";
 import { VMStateBadge } from "@/components/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,6 +24,7 @@ export function VMsPage() {
   const system = useSystem();
   const navigate = useNavigate();
   const list = useQuery("vms", (o) => api.vms(o), { refreshMs: 3_000 });
+  const flagged = useFlaggedIds("vm");
   const [creating, setCreating] = useState(false);
   const bhyve = system.data?.bhyve;
   const items = list.data?.items ?? [];
@@ -82,6 +84,7 @@ export function VMsPage() {
                       <Link to={`/vms/${vm.id}`} className="font-medium hover:underline">
                         {vm.name}
                       </Link>
+                      {flagged.has(vm.id) ? <DuplicateNameBadge /> : null}
                     </TableCell>
                     <TableCell className="space-x-1.5">
                       <VMStateBadge state={vm.observed.state} />

@@ -977,8 +977,12 @@ you repeat it. A client that sends an `Idempotency-Key` can repeat safely.
 - Release a name reservation of a live member by hand, rename a guest, or
   remove a member that owns guests through the API (`--forget-guests` is
   root's command on a member).
-- Admit, remove, or set maintenance through the web interface (`skepctl`
-  and the API can).
+- Admit, withdraw, remove, or raise the feature level through the web
+  interface (`skepctl` and the API can; the cluster page names the
+  commands). Maintenance can be set there ("In the web interface" below).
+- See or act on another member's guests, lists or pages from the web
+  interface: it shows the node you log in to (the cluster page lists the
+  whole guest inventory; a node switcher is planned).
 - Set or clear maintenance as root on the host.
 - Join a host into a cluster whose feature level is above 1 (no build has
   such a level yet).
@@ -1182,6 +1186,51 @@ skepctl cluster maintenance on|off wu      # see "Maintenance mode"
   `cluster.admit.withdraw`, `cluster.member.remove`, with the node name,
   node ID, operation ID, and on failure the error code and outcome), and
   in every node's cluster audit with the actor `user:NAME`.
+
+## In the web interface
+
+The **Cluster** section (`system:read`) shows the cluster as the node
+you are logged in to sees it, refreshed every 10 s:
+
+- the cluster ID, the leader (by name; by node ID when the leader is
+  not in the membership this node knows), the epoch, the feature level
+  and the highest this build supports, the build, and the health with
+  every failing check named;
+- the members, in name order: state, voter, a leader mark, maintenance and since when,
+  address, the clock offset from this node (a warning above 5 s,
+  critical above 15 s, the note when it is unknown), and the key pins
+  (`pin`, `next_pin`, `api_pin`) in an expandable row;
+- pending admissions with their expiry, what removals and key rotations
+  wait for, and the members that have not applied the last removal;
+- the cluster's guests (with `vm:read` and `container:read`): kind,
+  name, owning node, `present` or `creating`, and a **duplicate name**
+  badge for a flagged guest (also on the VM and container pages). Only
+  the guests the node you are on owns link to their pages.
+
+Each state of the node has its own text: no leader known, joining
+(phase and message), removed (when and how), the state machine stopped
+at an index, `skep-cluster` not answering (`503 no_quorum`), and a
+single host that is a cluster of one. The dashboard has a small cluster
+card.
+
+With `cluster:manage` the page sets and clears **maintenance** on a
+member, behind a confirmation that names the node. The request is sent
+once per click and never repeated: after an unknown outcome the page
+says so and reads the view again; a `409 cluster_refused` shows the
+cluster's reason; a `503 no_quorum` says nothing was written. Admit,
+withdraw, remove and the feature-level raise stay with `skepctl
+cluster` (the page names the commands).
+
+Two banners appear on every page: one while your session was opened
+without quorum (degraded, with its end time; log in again once the
+cluster has quorum), and one while the latest answer of `skep-api` said
+its node has no quorum (`Skep-Quorum: none`); that one goes with the
+first answer without it. No button is disabled for them: a refused
+change is shown as refused, with nothing written.
+
+`GET /api/v1/cluster` gives `leader_id`, `leader_name` and `epoch` for
+this (since 0.3); `skepctl cluster show` prints the leader's name and
+the epoch.
 
 ## Users in a cluster (step 8c-1)
 

@@ -4,6 +4,7 @@ import { Link, NavLink, Outlet, useLocation } from "react-router";
 import { PageBoundary } from "@/components/page-boundary";
 
 import { useConnectivity } from "@/app/connectivity";
+import { useNoQuorum } from "@/app/quorum";
 import { visibleNav } from "@/app/navigation";
 import { sessionWarning, useIdentity, useSession, type SessionWarning } from "@/app/session";
 import { useSystem } from "@/app/system";
@@ -230,6 +231,43 @@ function ConnectivityBanner() {
   );
 }
 
+/**
+ * The degraded-session banner (web run W1, D6): shown on every page while
+ * the session was opened without quorum.
+ */
+export function DegradedSessionBanner() {
+  const { session } = useIdentity();
+  if (!session.degraded) return null;
+  return (
+    <div role="status" data-testid="degraded-banner" className="flex items-start gap-2 border-b border-warn/40 bg-warn-soft px-4 py-2 text-sm">
+      <WarningIcon className="mt-0.5 size-4 shrink-0 text-warn" />
+      <span>
+        <span className="font-medium">You logged in while the cluster had no quorum.</span> This session may only read,
+        run power actions and cancel tasks. It ends at {formatDateTime(session.expires_at)}. Log in again once the cluster
+        has quorum.
+      </span>
+    </div>
+  );
+}
+
+/**
+ * The no-quorum banner (web run W1, D7): shown while the latest answer to an
+ * authenticated request carried Skep-Quorum: none.
+ */
+export function NoQuorumBanner() {
+  const none = useNoQuorum();
+  if (!none) return null;
+  return (
+    <div role="alert" data-testid="no-quorum-banner" className="flex items-start gap-2 border-b border-bad/40 bg-bad-soft px-4 py-2 text-sm">
+      <WarningIcon className="mt-0.5 size-4 shrink-0 text-bad" />
+      <span>
+        <span className="font-medium text-bad">This node has no quorum.</span> Only reading, logging in and out, power
+        actions and task cancellation are served; any other change is refused and nothing is written.
+      </span>
+    </div>
+  );
+}
+
 function describeWarning(w: SessionWarning, expiresAt: string): { text: string; extend: boolean } {
   const minutes = Math.max(1, Math.ceil(w.remainingMs / 60_000));
   if (w.kind === "idle") {
@@ -307,6 +345,8 @@ export function AppShell() {
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar onMenu={() => setMenuOpen(true)} />
         <ConnectivityBanner />
+        <DegradedSessionBanner />
+        <NoQuorumBanner />
         <SessionNotice />
         <main className="flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6">

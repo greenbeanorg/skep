@@ -45,16 +45,7 @@ export const NAV: NavGroup[] = [
     label: "Overview",
     items: [
       { path: "/", label: "Dashboard", icon: DashboardIcon, permission: PERMISSIONS.systemRead },
-      {
-        path: "/cluster",
-        label: "Cluster",
-        icon: ClusterIcon,
-        planned: {
-          summary:
-            "The cluster is managed with skep-cluster on the hosts, skepctl cluster, and the API. A cluster page is planned.",
-          milestone: "A later release",
-        },
-      },
+      { path: "/cluster", label: "Cluster", icon: ClusterIcon, permission: PERMISSIONS.systemRead },
       { path: "/nodes", label: "Nodes", icon: NodeIcon, permission: PERMISSIONS.nodeRead },
     ],
   },

@@ -268,6 +268,9 @@ type View struct {
 	// this node's build's highest (step 8g-1, D10, D11).
 	FeatureLevel    int `json:"feature_level"`
 	MaxFeatureLevel int `json:"max_feature_level"`
+	// Epoch is the cluster's membership epoch (step 8g-2, D26), as the
+	// local socket's status carries it (web run W1, D1).
+	Epoch uint64 `json:"epoch"`
 }
 
 // Client calls the member operations, the status and the health on

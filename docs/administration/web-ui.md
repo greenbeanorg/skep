@@ -68,7 +68,8 @@ show no data.
 
 | Section | Content |
 |---|---|
-| Dashboard | The node, its platform and version, uptime, every health check (degraded ones highlighted), capabilities, the five newest tasks |
+| Dashboard | The node, its platform and version, uptime, every health check (degraded ones highlighted), capabilities, the five newest tasks, a cluster card (health, members, leader, members in maintenance) |
+| Cluster | The cluster as this node sees it: members, leader, epoch, feature level, health, clocks, pins, pending admissions, removals and rotations under way, the guest inventory with a duplicate-name badge, and maintenance on and off with `cluster:manage`. Admit, withdraw, remove and the feature-level raise are `skepctl cluster` commands. See [the cluster guide](cluster.md#in-the-web-interface) |
 | Nodes | The one node: processor, memory, bhyve, QEMU, OpenZFS pools, discovery warnings |
 | Virtual machines | The VM list (state, drift, provisioning); create (one disk, install media, one NIC); a VM's details, power actions, media attach and detach, delete, its serial console, and its snapshots (take, roll back, delete, clone, with the note that a clone is the same guest). See [Virtual machines](virtual-machines.md) |
 | Containers | The jail list (state, template, addressing); create from a built template (name, hostname, NICs with DHCP or a static IPv4 address and gateway, nameservers when no NIC uses DHCP, root's SSH key (only for a template with `has_sshd`), the System V IPC and lock-memory options, the limits); a jail's details, start, stop, restart, edit (a stopped jail, `container:write`: hostname, options, and limits at any time; before the first start also NICs, nameservers, and the SSH key; after it only each NIC's bridge), delete, the task's progress and its error with a hint, the console log, its limits, its current use from `/metrics`, and its snapshots (take, roll back with the confirmation to destroy newer ones, delete) and clones. Each limit says what it does on FreeBSD: memory is soft (a resident-memory target, not a cap), CPU is approximate, the file-table limit counts descriptor-table slots, locked memory is what `mlock` may lock. Without RACCT (`containers.rctl` false in `GET /system`) the page says so and the RCTL limits are disabled. A clone of a jail with a static address asks for new addressing; one that has started cannot be cloned, and the page says why. See [Jails](jails.md) |
@@ -113,6 +114,12 @@ itself, but those refreshes do not count as activity: they carry the
 and does not count as use. An unattended page therefore logs itself out.
 Two minutes before the idle timeout a notice offers "Stay logged in"; five
 minutes before the absolute limit it says the session cannot be extended.
+
+In a cluster, a session opened while the node had no quorum is degraded:
+a banner says so on every page, with its end (at most one hour), and
+that it may only read, run power actions and cancel tasks. Another
+banner shows while `skep-api` answers that its node has no quorum. See
+[the cluster guide](cluster.md#in-the-web-interface).
 
 When the session has ended, for whatever reason (timeout, a password or
 role change, an administrator disabling the account, a logout in another

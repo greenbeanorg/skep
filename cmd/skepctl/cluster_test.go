@@ -21,7 +21,7 @@ func TestClusterCommands(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), "skepctl")
 	login(t, s, stateDir, "andy")
 	out, _, err := skepctl(stateDir, nil, "", "cluster", "show")
-	if err != nil || !strings.Contains(out, "Members (1):") || !strings.Contains(out, "voter") {
+	if err != nil || !strings.Contains(out, "Members (1):") || !strings.Contains(out, "voter") || !strings.Contains(out, "Epoch ") || strings.Contains(out, "no leader known") {
 		t.Fatalf("show: %v\n%s", err, out)
 	}
 	// Step 8d-1, D35: the guest inventory of the real one-node cluster.
@@ -151,5 +151,29 @@ func TestClusterPrintCleans(t *testing.T) {
 	printCluster(&b, models.Cluster{ClusterID: "c\x1b[2J", NodeName: "n\u202e", Members: []models.ClusterMember{{Name: "a\nb", Maintenance: true}}})
 	if strings.ContainsAny(b.String(), "\x1b\u202e") || strings.Contains(b.String(), "a\nb") {
 		t.Fatalf("%q", b.String())
+	}
+}
+
+// Web run W1, D1: show names the leader and prints the epoch.
+func TestClusterPrintLeaderAndEpoch(t *testing.T) {
+	for _, c := range []struct {
+		cluster models.Cluster
+		want    string
+	}{
+		{models.Cluster{LeaderKnown: true, LeaderID: "n2", LeaderName: "star", Epoch: 3, FeatureLevel: 1, MaxFeatureLevel: 1, Build: "0.3.0-dev+x"},
+			"leader star, health"},
+		{models.Cluster{LeaderKnown: true, LeaderID: "n9", Epoch: 3}, "leader n9 (not in the membership this node knows)"},
+		{models.Cluster{Epoch: 3}, "no leader known"},
+	} {
+		var b strings.Builder
+		printCluster(&b, c.cluster)
+		if !strings.Contains(b.String(), c.want) || !strings.Contains(b.String(), "Epoch 3, feature level ") {
+			t.Errorf("want %q:\n%s", c.want, b.String())
+		}
+	}
+	var b strings.Builder
+	printCluster(&b, models.Cluster{LeaderName: "star", Epoch: 2, FeatureLevel: 1, MaxFeatureLevel: 1, Build: "0.3.0-dev+x"})
+	if !strings.Contains(b.String(), "Epoch 2, feature level 1 (this node's build supports up to 1), build 0.3.0-dev+x\n") {
+		t.Errorf("epoch line:\n%s", b.String())
 	}
 }

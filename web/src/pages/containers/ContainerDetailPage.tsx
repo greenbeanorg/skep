@@ -8,6 +8,7 @@ import { useSession } from "@/app/session";
 import { useSystem } from "@/app/system";
 import { InlineError } from "@/components/errors";
 import { ErrorNotice, Fact, Facts, LoadingCards, PageHeader, RefreshButton } from "@/components/page";
+import { DuplicateNameBadge, useFlaggedIds } from "@/components/flagged";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -50,6 +51,7 @@ export function powerActions(c: Container): ContainerActionName[] {
 }
 
 export function ContainerDetailPage() {
+  const flagged = useFlaggedIds("container");
   const { id = "" } = useParams();
   const { can } = useSession();
   const system = useSystem();
@@ -102,6 +104,7 @@ export function ContainerDetailPage() {
         title={c.name}
         description={
           <span className="flex flex-wrap items-center gap-2">
+            {flagged.has(c.id) ? <DuplicateNameBadge /> : null}
             <ContainerStateBadge state={c.state} />
             {!c.provisioned ? <Badge tone="info">provisioning</Badge> : null}
             {c.desired_state === "running" && c.state === "stopped" ? <Badge tone="warn">should be running</Badge> : null}

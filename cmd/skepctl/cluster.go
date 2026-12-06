@@ -136,10 +136,16 @@ func printCluster(w io.Writer, c models.Cluster) {
 		return
 	}
 	leader := "no leader known"
-	if c.LeaderKnown {
+	switch {
+	case c.LeaderName != "":
+		leader = "leader " + clean(c.LeaderName)
+	case c.LeaderID != "":
+		leader = "leader " + clean(c.LeaderID) + " (not in the membership this node knows)"
+	case c.LeaderKnown:
 		leader = "leader known"
 	}
 	fmt.Fprintf(w, "Cluster %s, seen from %s (%s): %s, health %s\n", clean(c.ClusterID), clean(c.NodeName), clean(c.NodeID), leader, clean(c.Health.Status))
+	fmt.Fprintf(w, "Epoch %d, feature level %d (this node's build supports up to %d), build %s\n", c.Epoch, c.FeatureLevel, c.MaxFeatureLevel, clean(c.Build))
 	if c.StateMachineStoppedAt > 0 {
 		fmt.Fprintf(w, "The state machine is STOPPED at log index %d.\n", c.StateMachineStoppedAt)
 	}
