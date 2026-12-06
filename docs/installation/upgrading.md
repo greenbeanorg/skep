@@ -180,14 +180,21 @@ step 8f-1 it drains an agent that can be drained instead), backs up both
 databases (and, from step 8f-1, the cluster store), restarts `skep_agent`, runs `skep-cluster init` on a host that has
 no cluster yet (a one-node cluster, no network port), adds
 `skep_cluster_enable="YES"` where the line is missing (with a journal of
-command `upgrade`), restarts `skep_cluster` and waits for its leader,
-starts `skep_api`, and, **on a node that is alone in its cluster**, runs
+command `upgrade`), restarts `skep_cluster` and waits for its leader and
+then, within the same 60 s, for a settled status (a cluster ID, an
+up-to-date state machine and this node in the member list) before it
+prints the `skep_cluster:` line, starts `skep_api`, and, **on a node that is alone in its cluster**, runs
 `skep-api admin import-users` (never with `--yes`) and checks that the
 import state is `done`. A failure from the init on is exit 4: `skep_api`
 is started again, the message says what to check, and running `skep-setup
 upgrade` again is safe. Meanwhile, without `skep_cluster`, an enabled
 administrator can still log in with a degraded session of at most an
-hour; everyone else gets `503 no_quorum`.
+hour; everyone else gets `503 no_quorum`. Two outcomes do not stop the
+upgrade but end it with exit 4 after every step has run: a status that
+had a leader but had not settled when the 60 s ended, and a settled
+status whose health is `unavailable` (the failing checks are printed by
+name). Upgrade need not run again for either: check `skep-cluster status`
+([skep-setup](skep-setup.md) lists the texts).
 
 **In a cluster of several nodes** `skep-setup upgrade` does not import:
 it prints the steps and exits 0. Do it by hand:
