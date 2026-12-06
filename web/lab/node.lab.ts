@@ -185,9 +185,9 @@ test("N3: with star selected, one jail created, started, stopped and deleted fro
   const option = dialog.getByLabel("Template").locator("option", { hasText: TEMPLATE });
   await expect(option).toHaveCount(1);
   await dialog.getByLabel("Template").selectOption((await option.getAttribute("value")) ?? "");
-  await dialog.getByLabel("Name").fill(name);
+  await dialog.getByLabel("Name", { exact: true }).fill(name);
   const posted = page.waitForRequest((r) => r.method() === "POST" && new URL(r.url()).pathname === "/api/v1/containers");
-  await dialog.getByRole("button", { name: "Create" }).click();
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
   const post = await posted;
   expect(new URL(post.url()).searchParams.get("node")).toBe("star");
   await expect(page).toHaveURL((u) => u.pathname.startsWith("/containers/") && u.searchParams.get("node") === "star");
