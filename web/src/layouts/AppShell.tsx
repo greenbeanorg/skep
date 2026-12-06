@@ -188,14 +188,20 @@ function NodeSelector({ hostname }: { hostname: string | undefined }) {
     return <span className="truncate text-sm font-medium">{hostname ?? "this node"}</span>;
   }
   const value = selected ?? homeName ?? "";
-  const unknown = selected !== undefined && !members.some((m) => m.name === selected);
+  const chosen = members.find((m) => m.name === value);
+  const unknown = selected !== undefined && chosen === undefined;
+  // The whole name is shown (web run W2 fix, F6): the closed selector is
+  // wide enough for a 40-character name with its marks; a longer one, or a
+  // narrow window, cuts it, and the title still has the full text.
+  const shown = unknown ? `${selected} (not a member)` : chosen ? memberLabel(chosen, homeName) : value;
   return (
     <Select
       aria-label="Node"
       data-testid="node-selector"
+      title={shown}
       value={value}
       onChange={(e) => select(e.target.value)}
-      className="h-8 w-auto max-w-56 py-0 text-sm font-medium"
+      className="h-8 w-auto max-w-[30rem] min-w-0 py-0 text-sm font-medium"
     >
       {unknown ? <option value={selected}>{selected} (not a member)</option> : null}
       {members.map((m) => (
@@ -211,10 +217,18 @@ function TopBar({ onMenu }: { onMenu: () => void }) {
   const { theme, setChoice } = useTheme();
   // The selected node's system document (web run W2, D3).
   const system = useSystem();
-  const { members } = useClusterNodes();
+  const { members, selected, homeName } = useClusterNodes();
   const at = useNodePath();
   const sys = system.data;
   const health = sys?.health;
+  // With two or more members, the host name follows the selector only when
+  // it differs from the selected member's name, compared without case (web
+  // run W2 fix, F7): the name is not said twice.
+  const shownMember = selected ?? homeName;
+  const showHostname =
+    sys !== undefined &&
+    members.length >= 2 &&
+    (shownMember === undefined || sys.hostname.toLowerCase() !== shownMember.toLowerCase());
 
   return (
     <header className="flex h-14 shrink-0 items-center gap-3 border-b bg-surface px-4">
@@ -224,7 +238,7 @@ function TopBar({ onMenu }: { onMenu: () => void }) {
 
       <div className="flex min-w-0 items-center gap-2.5" data-testid="top-node">
         <NodeSelector hostname={sys?.hostname} />
-        {sys && members.length >= 2 ? (
+        {sys && showHostname ? (
           <span className="truncate text-sm" data-testid="top-hostname">
             {sys.hostname}
           </span>

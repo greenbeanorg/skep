@@ -137,7 +137,7 @@ describe("the node selector (web run W2, D1)", () => {
   });
 });
 
-describe("the node selector's order (web run W2 fix, F1)", () => {
+describe("the node selector's order, width and title, and the top bar's host name (web run W2 fix)", () => {
   it("F1: the selector and the members table give the same order for names that differ only in case", async () => {
     const members = [
       member({ id: STAR, name: "star" }),
@@ -160,6 +160,68 @@ describe("the node selector's order (web run W2 fix, F1)", () => {
     // Case-insensitive, ties by node ID: Star (2222…) before star (3333…).
     expect(inSelector).toEqual(["bullock", "Langrishe", "smith", "Star", "star"]);
     expect(inTable).toEqual(inSelector);
+    stop();
+  });
+
+  it("F6: the selector's title is the shown text, whole, also for a long name", async () => {
+    const long = "a-member-whose-name-is-longer-than-forty-characters.greenbean.org";
+    fakeApi({
+      "GET /api/v1/cluster": {
+        status: 200,
+        body: cluster({ members: [member(), member({ id: STAR, name: long, maintenance: true })] }),
+      },
+      ["GET /api/v1/system?node=" + encodeURIComponent(long)]: STAR_SYSTEM,
+    });
+    const { stop } = renderShell(<Address />, "/vms");
+    const select = (await screen.findByTestId("node-selector")) as HTMLSelectElement;
+    expect(select).toHaveAttribute("title", "smith (this node)");
+    expect(select.className).toContain("max-w-[30rem]");
+    fireEvent.change(select, { target: { value: long } });
+    await waitFor(() => expect(select).toHaveAttribute("title", `${long} (maintenance)`));
+    stop();
+  });
+
+  it("F6: an unknown node's title says it is not a member", async () => {
+    fakeApi({ "GET /api/v1/cluster": { status: 200, body: cluster() } });
+    const { stop } = renderShell(<Address />, "/?node=nosuchnode");
+    const select = await screen.findByTestId("node-selector");
+    await waitFor(() => expect(select).toHaveAttribute("title", "nosuchnode (not a member)"));
+    stop();
+  });
+
+  it("F7: a host name equal to the member's name (without case) is not said twice; the build stays", async () => {
+    fakeApi({
+      "GET /api/v1/cluster": { status: 200, body: cluster() },
+      "GET /api/v1/system?node=star": { status: 200, body: { ...STAR_SYSTEM.body, hostname: "Star" } },
+    });
+    const { stop } = renderShell(<Address />, "/vms");
+    const select = (await screen.findByTestId("node-selector")) as HTMLSelectElement;
+    // smith's host name is "smith", its member name too.
+    await waitFor(() => expect(screen.getByTestId("top-build")).toHaveTextContent("FreeBSD 15.1"));
+    expect(screen.queryByTestId("top-hostname")).not.toBeInTheDocument();
+    expect(within(screen.getByTestId("top-node")).queryAllByText("smith")).toHaveLength(0);
+    fireEvent.change(select, { target: { value: "star" } });
+    await waitFor(() => expect(screen.getByTestId("top-build")).toHaveTextContent("0.3.0-dev+abc1234"));
+    expect(screen.queryByTestId("top-hostname")).not.toBeInTheDocument();
+    stop();
+  });
+
+  it("F7: a host name that differs from the member's name is shown after the selector", async () => {
+    fakeApi({ "GET /api/v1/cluster": { status: 200, body: cluster() }, "GET /api/v1/system?node=star": STAR_SYSTEM });
+    const { stop } = renderShell(<Address />, "/vms?node=star");
+    await screen.findByTestId("node-selector");
+    await waitFor(() => expect(screen.getByTestId("top-hostname")).toHaveTextContent("star.lab"));
+    expect(screen.getByTestId("top-build")).toHaveTextContent("0.3.0-dev+abc1234");
+    stop();
+  });
+
+  it("F7: a single host's top bar is unchanged: the host name once, no selector", async () => {
+    fakeApi({ "GET /api/v1/cluster": { status: 200, body: cluster({ members: [member()], clocks: [] }) } });
+    const { stop } = renderShell(<div data-testid="page" />);
+    await screen.findByTestId("page");
+    await waitFor(() => expect(within(screen.getByTestId("top-node")).getAllByText("smith")).toHaveLength(1));
+    expect(screen.queryByTestId("top-hostname")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("node-selector")).not.toBeInTheDocument();
     stop();
   });
 });

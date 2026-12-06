@@ -65,8 +65,13 @@ certificate from your own CA (`tls.cert_file` and `tls.key_file` in
 The twelve sections of the product are in the navigation.
 
 **The node selector.** In a cluster, the top bar has a selector with
-every member, in name order, marked when it is joining, being removed or
-in maintenance; it starts on the node you are logged in to. Choosing
+every member, in name order (without case, ties by node ID, as on the
+Cluster and Nodes pages), marked when it is joining, being removed or
+in maintenance; it starts on the node you are logged in to. It shows a
+member's whole name up to at least 40 characters with its marks; a
+longer name, or a narrow window, is cut, and hovering shows it whole.
+After it the top bar shows the node's host name, only when it differs
+from the member's name, then its operating system and build. Choosing
 another member shows that node in the Dashboard (the node's part; the
 cluster card stays this node's view), Virtual machines, Containers,
 Storage and Tasks, and in the top bar's node line and health badge: the

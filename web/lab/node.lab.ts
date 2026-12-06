@@ -107,6 +107,38 @@ test.afterAll(async () => {
   await context?.close();
 });
 
+/**
+ * The selector's options against the room the closed selector gives its
+ * text (web run W2 fix, F6): each option's text width, measured in the
+ * selector's font, and the selector's inner width less a native arrow's
+ * allowance. A text wider than the room would be cut.
+ */
+async function selectorFit(page: Page): Promise<{ text: string; width: number; room: number }[]> {
+  return page.getByTestId("node-selector").evaluate((el) => {
+    const s = el as HTMLSelectElement;
+    const cs = getComputedStyle(s);
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    ctx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    const arrow = cs.appearance === "none" ? 0 : 20;
+    const room = s.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - arrow;
+    return Array.from(s.options).map((o) => ({ text: o.text, width: Math.ceil(ctx.measureText(o.text).width), room }));
+  });
+}
+
+/** The host name the dashboard shows, from its facts. */
+function dashboardHostname(page: Page) {
+  return page.locator("main dt", { hasText: /^Hostname$/ }).locator("xpath=following-sibling::dd[1]");
+}
+
+/**
+ * The top bar's host name after the selector (web run W2 fix, F7): shown
+ * only when it differs from the selected member's name, without case.
+ */
+async function expectTopHostname(page: Page, member: string, host: string) {
+  if (host.toLowerCase() === member.toLowerCase()) await expect(page.getByTestId("top-hostname")).toHaveCount(0);
+  else await expect(page.getByTestId("top-hostname")).toHaveText(host);
+}
+
 /** GET on smith with the node parameter; the status and the Skep-Node header. */
 async function readOn(node: string, p: string): Promise<{ status: number; servedBy: string; body: unknown }> {
   const res = await page.request.get(`/api/v1${p}${p.includes("?") ? "&" : "?"}node=${encodeURIComponent(node)}`);
@@ -122,6 +154,22 @@ test("N1: the selector lists three members in name order; star in the address, t
   expect(values).toEqual([nameOf("langrishe"), nameOf("smith"), nameOf("star")]);
   await expect(select).toHaveValue(nameOf("smith"));
 
+  // F6: the shown text is not cut, for each of the three names, at this
+  // window's width; the title is the shown text.
+  const viewport = page.viewportSize();
+  const fit = await selectorFit(page);
+  note("N1 selector fit (text width / room, px)", `window ${viewport?.width}x${viewport?.height}\n${fit.map((f) => `${f.text}: ${f.width} / ${f.room}`).join("\n")}`);
+  for (const f of fit) expect(f.width, `"${f.text}" fits the closed selector`).toBeLessThanOrEqual(f.room);
+  const smithLabel = await select.evaluate((el) => (el as HTMLSelectElement).selectedOptions[0]?.text ?? "");
+  await expect(select).toHaveAttribute("title", smithLabel);
+
+  // F7: the selected node read from the selector; smith's host name after
+  // it only when it differs from the member name.
+  const smithHost = ssh(HOSTS.smith, ["hostname"]).trim();
+  await expectTopHostname(page, await select.inputValue(), smithHost);
+  await expect(page.getByTestId("top-build")).toBeVisible();
+  await page.locator("header").screenshot({ path: path.join(OUT, "N1-topbar-smith.png") });
+
   const starHost = ssh(HOSTS.star, ["hostname"]).trim();
   const forwarded: { url: string; node: string }[] = [];
   page.on("response", (r) => {
@@ -129,12 +177,17 @@ test("N1: the selector lists three members in name order; star in the address, t
   });
   await select.selectOption("star");
   await expect(page).toHaveURL((u) => u.pathname === "/" && u.searchParams.get("node") === "star");
-  await expect(page.getByTestId("top-hostname")).toHaveText(starHost);
+  // F7: the selected node from the selector, star's host name from the
+  // dashboard (star's name and host name are the same, so the top bar
+  // says it once).
+  await expect(select).toHaveValue("star");
+  await expect(select).toHaveAttribute("title", "star");
+  await expect(dashboardHostname(page)).toHaveText(starHost);
+  await expectTopHostname(page, "star", starHost);
   const sys = (await readOn("star", "/system")).body as System;
   const build = `${sys.skep.version}+${sys.skep.commit}`;
   await expect(page.getByTestId("top-build")).toContainText(build);
-  // The dashboard's facts: the host name follows its label.
-  await expect(page.locator("main dt", { hasText: /^Hostname$/ }).locator("xpath=following-sibling::dd[1]")).toHaveText(starHost);
+  await page.locator("header").screenshot({ path: path.join(OUT, "N1-topbar-star.png") });
   await expect(page.locator("main").getByText(`(${sys.skep.commit})`).first()).toBeVisible();
   expect(forwarded.length, "forwarded answers seen").toBeGreaterThan(0);
   for (const f of forwarded) expect(f.node, f.url).toBe(idOf("star"));
@@ -143,14 +196,15 @@ test("N1: the selector lists three members in name order; star in the address, t
   await page.reload();
   await expect(page).toHaveURL((u) => u.searchParams.get("node") === "star");
   await expect(page.getByTestId("node-selector")).toHaveValue("star");
-  await expect(page.getByTestId("top-hostname")).toHaveText(starHost);
+  await expect(dashboardHostname(page)).toHaveText(starHost);
+  await expectTopHostname(page, "star", starHost);
 
   await page.goBack();
   await expect(page).toHaveURL((u) => u.pathname === "/" && !u.searchParams.has("node"));
   await expect(page.getByTestId("node-selector")).toHaveValue(nameOf("smith"));
   note(
     "N1 seen",
-    `options ${values.join(", ")}; star: address node=star, top bar ${starHost} ${build}; ${forwarded.length} forwarded answers, all Skep-Node ${idOf("star")}; reload kept star; back returned to smith`,
+    `options ${values.join(", ")}; none cut at ${viewport?.width} px; smith: host name ${smithHost} ${smithHost.toLowerCase() === nameOf("smith").toLowerCase() ? "not repeated" : "shown"}; star: address node=star, selector star, dashboard ${starHost}, top bar ${build}; ${forwarded.length} forwarded answers, all Skep-Node ${idOf("star")}; reload kept star; back returned to smith`,
   );
 });
 
@@ -323,7 +377,8 @@ test("N5: skep_api stopped on star: node_unreachable naming star, the button; th
   }
   const after = Math.round((Date.now() - startedAt) / 1000);
   await page.goto("/?node=star");
-  await expect(page.getByTestId("top-hostname")).toHaveText(ssh(HOSTS.star, ["hostname"]).trim(), { timeout: 60_000 });
+  // star's host name from the dashboard (the top bar does not repeat it, F7).
+  await expect(dashboardHostname(page)).toHaveText(ssh(HOSTS.star, ["hostname"]).trim(), { timeout: 60_000 });
   await expect(page.getByText("star cannot be reached")).toHaveCount(0);
   await shot(page, "N5-back");
   note("N5 seen", `the unreachable text and the button; the Nodes page row with the reason, the other two with builds; star answered ${after} s after the start`);
