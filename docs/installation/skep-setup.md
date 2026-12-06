@@ -484,7 +484,9 @@ it:
    cluster's log, and until then its status shows no cluster ID, no
    members and a health of `unavailable`. Only then it prints the line
    `skep_cluster: cluster <ID>, <n> member(s), leader known, health <status>`.
-   The health is not waited for. Two outcomes are reported at the end
+   A health of `unavailable` is read again every second for up to 5 s
+   (within the 60 s) before it counts, and the first settled status with
+   another health is the one printed. Two outcomes are reported at the end
    while the remaining steps still run, and the upgrade ends with exit 4
    saying that it need not run again and to check `skep-cluster status`:
    - a leader, but no settled status when the 60 s end: the line as it

@@ -192,8 +192,8 @@ administrator can still log in with a degraded session of at most an
 hour; everyone else gets `503 no_quorum`. Two outcomes do not stop the
 upgrade but end it with exit 4 after every step has run: a status that
 had a leader but had not settled when the 60 s ended, and a settled
-status whose health is `unavailable` (the failing checks are printed by
-name). Upgrade need not run again for either: check `skep-cluster status`
+status whose health stays `unavailable` for 5 s (the failing checks are
+printed by name). Upgrade need not run again for either: check `skep-cluster status`
 ([skep-setup](skep-setup.md) lists the texts).
 
 **In a cluster of several nodes** `skep-setup upgrade` does not import:
