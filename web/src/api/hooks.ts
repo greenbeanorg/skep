@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { ApiError, toApiError, type ReadOptions } from "./client";
+import { api, ApiError, toApiError, type ReadOptions } from "./client";
+import type { Cluster, ClusterGuestList } from "./types";
 
 export interface Query<T> {
   /** The latest successful result. Kept while a refresh is in flight or fails. */
@@ -127,4 +128,25 @@ export function useQuery<T>(
     loading: key !== null && !(current && state.settled),
     reload,
   };
+}
+
+/**
+ * How often the cluster page and the dashboard's cluster card refresh, as
+ * background requests (web run W1, D11).
+ */
+export const CLUSTER_REFRESH_MS = 10_000;
+
+/** GET /cluster, refreshed every 10 s in the background. Null key: off. */
+export function useCluster(enabled = true): Query<Cluster> {
+  return useQuery(enabled ? "cluster" : null, (o) => api.cluster(o), { refreshMs: CLUSTER_REFRESH_MS });
+}
+
+/**
+ * GET /cluster/guests. With refresh, every 10 s in the background (the
+ * cluster page); without, once (the VM and container pages' badge, D9).
+ */
+export function useClusterGuests(enabled = true, refresh = false): Query<ClusterGuestList> {
+  return useQuery(enabled ? "cluster-guests" : null, (o) => api.clusterGuests(o), {
+    refreshMs: refresh ? CLUSTER_REFRESH_MS : undefined,
+  });
 }

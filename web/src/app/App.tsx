@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router";
 
 import { PERMISSIONS } from "@/api/types";
 import { connectConnectivity } from "@/app/connectivity";
+import { connectQuorum } from "@/app/quorum";
 import { NAV_ITEMS } from "@/app/navigation";
 import { SessionProvider, useSession } from "@/app/session";
 import { SystemProvider } from "@/app/system";
@@ -155,6 +156,7 @@ function Routed() {
 
 export function App() {
   useEffect(() => connectConnectivity(), []);
+  useEffect(() => connectQuorum(), []);
   return (
     <ThemeProvider>
       <SessionProvider>

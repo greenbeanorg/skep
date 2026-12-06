@@ -51,12 +51,21 @@ import type {
   ContainerUpdate,
   Template,
   TemplateList,
+  Cluster,
+  ClusterGuestList,
+  ClusterMaintenance,
 } from "./types";
 
 export const API_PREFIX = "/api/v1";
 
 /** The header that marks a request the interface made by itself. */
 export const BACKGROUND_HEADER = "X-Skep-Background";
+
+/**
+ * The header skep-api sets, to "none", on every answer to an authenticated
+ * request while its node has no quorum (step 8d-1, D32).
+ */
+export const QUORUM_HEADER = "Skep-Quorum";
 
 /** Client-side error codes, next to the API's. */
 export const CODE_NETWORK = "network_error";
@@ -144,6 +153,12 @@ export interface ClientEvents {
   onOutcome: (outcome: Outcome) => void;
   /** A request the user caused was sent, for the idle warning. */
   onUserRequest: (at: number) => void;
+  /**
+   * An answer to an authenticated request arrived: whether it carried
+   * Skep-Quorum: none. Not reported for the login, for a 401, or when
+   * skep-api could not be reached (web run W1, D7).
+   */
+  onQuorum: (none: boolean) => void;
 }
 
 export type Outcome = "ok" | "agent_unavailable" | "unreachable";
@@ -182,6 +197,12 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     listeners.onOutcome?.("unreachable");
     throw new ApiError(0, CODE_NETWORK, "skep-api cannot be reached.");
+  }
+
+  // The login is not an authenticated request and a 401 is no answer
+  // about the node: neither says anything about the quorum.
+  if (path !== "/auth/login" && resp.status !== 401) {
+    listeners.onQuorum?.(resp.headers.get(QUORUM_HEADER)?.trim().toLowerCase() === "none");
   }
 
   let body: unknown;
@@ -354,6 +375,13 @@ export const api = {
     request<Task>(`/containers/${enc(id)}/snapshots/${enc(snapId)}`, { method: "DELETE" }),
   cloneContainer: (id: string, req: ContainerClone) =>
     request<ContainerCreated>(`/containers/${enc(id)}/clone`, { method: "POST", body: req }),
+
+  // The cluster as this node sees it (web run W1). Maintenance takes no
+  // body; it is sent once per call and never repeated here (D5).
+  cluster: (o: ReadOptions = {}) => request<Cluster>("/cluster", o),
+  clusterGuests: (o: ReadOptions = {}) => request<ClusterGuestList>("/cluster/guests", o),
+  setMaintenance: (name: string, on: boolean) =>
+    request<ClusterMaintenance>(`/cluster/members/${enc(name)}/maintenance`, { method: on ? "POST" : "DELETE" }),
 };
 
 /**

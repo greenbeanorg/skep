@@ -96,6 +96,14 @@ export type ContainerClone = Schemas["ContainerClone"];
 export type ContainerConsoleLog = Schemas["ContainerConsoleLog"];
 export type ContainerCapabilities = Schemas["ContainerCapabilities"];
 
+export type Cluster = Schemas["Cluster"];
+export type ClusterMember = Cluster["members"][number];
+export type ClusterPending = Cluster["pending_admissions"][number];
+export type ClusterClock = NonNullable<Cluster["clocks"]>[number];
+export type ClusterGuestList = Schemas["ClusterGuestList"];
+export type ClusterGuest = ClusterGuestList["items"][number];
+export type ClusterMaintenance = Schemas["ClusterMaintenance"];
+
 export type ErrorResponse = Schemas["ErrorResponse"];
 export type ErrorCode = ErrorResponse["error"]["code"];
 
@@ -131,6 +139,7 @@ export const PERMISSIONS = {
   containerDelete: "container:delete",
   containerPower: "container:power",
   containerSnapshot: "container:snapshot",
+  clusterManage: "cluster:manage",
   all: "*",
 } as const;
 

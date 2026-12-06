@@ -154,3 +154,47 @@ describe("paths", () => {
     expect(fn).toHaveBeenCalledWith("/api/v1/tasks/a%2Fb", expect.anything());
   });
 });
+
+describe("the quorum header (web run W1, D7)", () => {
+  it("reports Skep-Quorum: none on answers, refusals included, and its absence", async () => {
+    const onQuorum = vi.fn();
+    const stop = listen({ onQuorum });
+    respond(200, {}, { "Skep-Quorum": "none" });
+    await request("/system", { background: true });
+    expect(onQuorum).toHaveBeenLastCalledWith(true);
+    respond(503, { error: { code: "no_quorum", message: "m", details: { reason: "no_quorum", outcome: "not_written" } } }, {
+      "Skep-Quorum": "none",
+    });
+    await expect(request("/cluster/members/star/maintenance", { method: "POST" })).rejects.toBeInstanceOf(ApiError);
+    expect(onQuorum).toHaveBeenLastCalledWith(true);
+    respond(200, {});
+    await request("/system");
+    expect(onQuorum).toHaveBeenLastCalledWith(false);
+    expect(onQuorum).toHaveBeenCalledTimes(3);
+    stop();
+  });
+
+  it("says nothing for the login, a 401, or an unreachable API", async () => {
+    const onQuorum = vi.fn();
+    const stop = listen({ onQuorum });
+    respond(200, { user: {} }, { "Skep-Quorum": "none" });
+    await api.login({ username: "a", password: "b" });
+    respond(401, { error: { code: "unauthenticated", message: "m" } });
+    await expect(request("/system")).rejects.toBeInstanceOf(ApiError);
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("down"))));
+    await expect(request("/system")).rejects.toBeInstanceOf(ApiError);
+    expect(onQuorum).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("the maintenance call is one POST or DELETE without a body, never repeated", async () => {
+    const fn = respond(503, { error: { code: "no_quorum", message: "m", details: { outcome: "unknown" } } });
+    await expect(api.setMaintenance("star", true)).rejects.toBeInstanceOf(ApiError);
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(fn).toHaveBeenLastCalledWith("/api/v1/cluster/members/star/maintenance", expect.objectContaining({ method: "POST" }));
+    expect(lastInit(fn).body).toBeUndefined();
+    respond(200, { name: "star", maintenance: false });
+    await api.setMaintenance("star", false);
+    expect(lastInit(vi.mocked(fetch) as unknown as ReturnType<typeof vi.fn>).method).toBe("DELETE");
+  });
+});
