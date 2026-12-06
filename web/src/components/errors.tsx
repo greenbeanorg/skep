@@ -42,6 +42,14 @@ export function describeError(error: ApiError): { title: string; text: string } 
 function describeNoQuorum(error: ApiError): { title: string; text: string } | undefined {
   const reason = error.details?.reason;
   const outcome = error.details?.outcome;
+  // The outcome comes first: whatever the reason, an unknown outcome is
+  // never shown as "nothing was written".
+  if (outcome === "unknown") {
+    return {
+      title: "The outcome is unknown",
+      text: `${error.message}. It was not repeated: look at the current state before you try again.`,
+    };
+  }
   if (reason === "degraded_session") {
     return {
       title: "Refused: this session was opened without quorum",
@@ -56,12 +64,6 @@ function describeNoQuorum(error: ApiError): { title: string; text: string } | un
       text:
         "Without quorum only reading, power actions and task cancellation are served. Nothing was written. " +
         "Try again once the cluster has quorum.",
-    };
-  }
-  if (outcome === "unknown") {
-    return {
-      title: "The outcome is unknown",
-      text: `${error.message}. It was not repeated: look at the current state before you try again.`,
     };
   }
   if (outcome === "not_written") {
