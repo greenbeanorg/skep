@@ -2,7 +2,8 @@ import { useState } from "react";
 import { Link } from "react-router";
 
 import { api, toApiError, type ApiError } from "@/api/client";
-import { useQuery } from "@/api/hooks";
+import { useNodeQuery } from "@/app/node";
+import { useNodeScope } from "@/app/nodescope";
 import { TASK_STATUSES, type Task, type TaskStatus } from "@/api/types";
 import { ErrorNotice, PageHeader, RefreshButton } from "@/components/page";
 import { TaskStatusBadge } from "@/components/status";
@@ -18,15 +19,15 @@ const PAGE_SIZE = 50;
 type Filter = TaskStatus | "all";
 
 interface Older {
-  /** The filter these pages belong to. Pages of another filter are ignored. */
-  filter: Filter;
+  /** The filter and node these pages belong to. Pages of another are ignored. */
+  filter: string;
   items: Task[];
   cursor: string | undefined;
   loading: boolean;
   error: ApiError | undefined;
 }
 
-function noOlder(filter: Filter): Older {
+function noOlder(filter: string): Older {
   return { filter, items: [], cursor: undefined, loading: false, error: undefined };
 }
 
@@ -36,11 +37,14 @@ export function TasksPage() {
 
   // The first page refreshes by itself. Older pages are appended on demand
   // and are not refreshed: finished tasks do not change.
-  const first = useQuery(`tasks:${filter}`, (o) => api.tasks({ status, limit: PAGE_SIZE }, o), {
+  const { node } = useNodeScope();
+  const first = useNodeQuery(`tasks:${filter}`, (o) => api.tasks({ status, limit: PAGE_SIZE }, o), {
     refreshMs: 5_000,
   });
-  const [olderState, setOlder] = useState<Older>(() => noOlder("all"));
-  const older = olderState.filter === filter ? olderState : noOlder(filter);
+  // Older pages belong to one filter on one node (web run W2).
+  const listKey = `${filter}@${node ?? ""}`;
+  const [olderState, setOlder] = useState<Older>(() => noOlder(listKey));
+  const older = olderState.filter === listKey ? olderState : noOlder(listKey);
 
   const firstItems = first.data?.items ?? [];
   const seen = new Set(firstItems.map((t) => t.id));
@@ -49,10 +53,10 @@ export function TasksPage() {
 
   const loadMore = () => {
     if (!nextCursor || older.loading) return;
-    const forFilter = filter;
+    const forFilter = listKey;
     setOlder({ ...older, loading: true, error: undefined });
     api
-      .tasks({ status, limit: PAGE_SIZE, cursor: nextCursor })
+      .tasks({ status, limit: PAGE_SIZE, cursor: nextCursor }, { node })
       .then((page) => {
         // A page that arrives after the filter changed belongs to a list
         // that is no longer shown.

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 
 import { api, toApiError, type ApiError } from "@/api/client";
-import { useQuery } from "@/api/hooks";
+import { useNodeQuery } from "@/app/node";
 import { PERMISSIONS, type ContainerCreate, type ContainerCreated, type ContainerOptions } from "@/api/types";
 import { useSession } from "@/app/session";
 import { useSystem } from "@/app/system";
@@ -46,7 +46,7 @@ export function CreateContainerDialog({ onClose, onCreated }: { onClose: () => v
   const { can } = useSession();
   const system = useSystem();
   const mayListTemplates = can(PERMISSIONS.storageRead);
-  const templates = useQuery(mayListTemplates ? "storage:templates" : null, (o) => api.templates(o));
+  const templates = useNodeQuery(mayListTemplates ? "storage:templates" : null, (o) => api.templates(o));
   const bridges = system.data?.bhyve?.bridges ?? [];
   const caps = system.data?.containers;
 

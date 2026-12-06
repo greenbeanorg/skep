@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 
 import { api } from "@/api/client";
-import { useQuery } from "@/api/hooks";
+import { useNodeQuery } from "@/app/node";
 import { PERMISSIONS, type Container } from "@/api/types";
 import { useSession } from "@/app/session";
 import { useSystem } from "@/app/system";
@@ -34,7 +34,7 @@ export function ContainersPage() {
   const { can } = useSession();
   const system = useSystem();
   const navigate = useNavigate();
-  const list = useQuery("containers", (o) => api.containers(o), { refreshMs: 3_000 });
+  const list = useNodeQuery("containers", (o) => api.containers(o), { refreshMs: 3_000 });
   const [creating, setCreating] = useState(false);
   const caps = system.data?.containers;
   const items = list.data?.items ?? [];

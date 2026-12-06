@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 
 import { api } from "@/api/client";
-import { useQuery } from "@/api/hooks";
+import { useNodeQuery } from "@/app/node";
 import { PERMISSIONS } from "@/api/types";
 import { useSession } from "@/app/session";
 import { useSystem } from "@/app/system";
@@ -23,7 +23,7 @@ export function VMsPage() {
   const { can } = useSession();
   const system = useSystem();
   const navigate = useNavigate();
-  const list = useQuery("vms", (o) => api.vms(o), { refreshMs: 3_000 });
+  const list = useNodeQuery("vms", (o) => api.vms(o), { refreshMs: 3_000 });
   const flagged = useFlaggedIds("vm");
   const [creating, setCreating] = useState(false);
   const bhyve = system.data?.bhyve;

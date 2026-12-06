@@ -1,7 +1,7 @@
 import { Link } from "react-router";
 
 import { api } from "@/api/client";
-import { useQuery } from "@/api/hooks";
+import { useNodeQuery } from "@/app/node";
 import { PERMISSIONS, type Capability } from "@/api/types";
 import { useSession } from "@/app/session";
 import { useSystem } from "@/app/system";
@@ -29,7 +29,7 @@ export function DashboardPage() {
   const { can } = useSession();
   const system = useSystem();
   const canReadTasks = can(PERMISSIONS.taskRead);
-  const tasks = useQuery(canReadTasks ? "tasks:recent" : null, (o) => api.tasks({ limit: 5 }, o), {
+  const tasks = useNodeQuery(canReadTasks ? "tasks:recent" : null, (o) => api.tasks({ limit: 5 }, o), {
     refreshMs: 10_000,
   });
 

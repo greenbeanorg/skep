@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { Link } from "react-router";
 
 import { api } from "@/api/client";
-import { useQuery } from "@/api/hooks";
+import { useQueryAt, useTaskNode } from "@/app/node";
 import type { Task } from "@/api/types";
 import { TaskStatusBadge } from "@/components/status";
 import { TaskErrorDetails } from "@/components/task-error-details";
@@ -17,7 +17,9 @@ const DONE = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
  * error code, message, and a hint when it did not succeed.
  */
 export function TaskLine({ task, onDone }: { task: Task; onDone?: () => void }) {
-  const live = useQuery(`task:${task.id}`, (o) => api.task(task.id, o), { refreshMs: 1_000 });
+  // The task is read on the node that runs it (web run W2, D6).
+  const at = useTaskNode(task);
+  const live = useQueryAt(at.node, `task:${task.id}`, (o) => api.task(task.id, o), { refreshMs: 1_000 });
   const t = live.data ?? task;
   const done = DONE.has(t.status);
   const last = live.data?.events?.at(-1);

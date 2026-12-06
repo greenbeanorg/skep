@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "react-router";
 
 import { api, toApiError, type ApiError } from "@/api/client";
 import { useQuery } from "@/api/hooks";
+import { useNodeQuery, useQueryAt, useTaskNode } from "@/app/node";
 import { PERMISSIONS, type Task, type VM, type VMActionName } from "@/api/types";
 import { useSession } from "@/app/session";
 import { InlineError } from "@/components/errors";
@@ -65,7 +66,10 @@ export function VMDetailPage() {
   // read stopped while its stop task is still running (the task ends
   // after its last observation), and the agent refuses another write on
   // the VM with resource_busy until then: media changes wait for it.
-  const live = useQuery(task ? `task:${task.id}` : null, (o) => api.task(task?.id ?? "", o), { refreshMs: 1_000 });
+  const taskAt = useTaskNode(task);
+  const live = useQueryAt(taskAt.node, task ? `task:${task.id}` : null, (o) => api.task(task?.id ?? "", o), {
+    refreshMs: 1_000,
+  });
   const lastTask = live.data ?? task;
   const taskActive = lastTask?.status === "pending" || lastTask?.status === "running";
 
@@ -324,7 +328,7 @@ function MediaCard({
   onChange: (fn: () => Promise<Task>) => void;
 }) {
   const attached = vm.disks.filter((d) => d.bus === "ahci-cd").map((d) => d.media ?? "");
-  const media = useQuery(canEdit ? "storage:media" : null, (o) => api.media(o));
+  const media = useNodeQuery(canEdit ? "storage:media" : null, (o) => api.media(o));
   const [choice, setChoice] = useState("");
   const options = (media.data?.items ?? []).filter((m) => !attached.includes(m.name));
   return (

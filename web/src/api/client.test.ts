@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { api, ApiError, auditPath, BACKGROUND_HEADER, listen, request, tasksPath } from "./client";
+import { api, ApiError, auditPath, BACKGROUND_HEADER, listen, request, tasksPath, withNode } from "./client";
 
 function respond(status: number, body: unknown, headers: Record<string, string> = {}): ReturnType<typeof vi.fn> {
   const fn = vi.fn(
@@ -196,5 +196,213 @@ describe("the quorum header (web run W1, D7)", () => {
     respond(200, { name: "star", maintenance: false });
     await api.setMaintenance("star", false);
     expect(lastInit(vi.mocked(fetch) as unknown as ReturnType<typeof vi.fn>).method).toBe("DELETE");
+  });
+});
+
+// Web run W2, D4 and V2: the one place that adds the node parameter. Every
+// call of the client is in this table, with whether its route takes the
+// node parameter (internal/api: scope node and forwardable). A call whose
+// route does not take it never sends one, even when handed one.
+describe("the node parameter", () => {
+  const id = "0123456789abcdef0123456789abcdef";
+  const snap = "fedcba9876543210fedcba9876543210";
+  type Row = { takesNode: boolean; method: string; path: string; call: (node?: string) => Promise<unknown> };
+  const opts = (node?: string) => ({ node }) as never;
+  const TABLE: Record<keyof typeof api, Row> = {
+    session: { takesNode: false, method: "GET", path: "/auth/session", call: (n) => api.session(opts(n)) },
+    login: { takesNode: false, method: "POST", path: "/auth/login", call: () => api.login({ username: "a", password: "b" }) },
+    logout: { takesNode: false, method: "POST", path: "/auth/logout", call: () => api.logout() },
+    changePassword: {
+      takesNode: false,
+      method: "PUT",
+      path: "/auth/password",
+      call: () => api.changePassword({ current_password: "a", new_password: "b" }),
+    },
+    system: { takesNode: true, method: "GET", path: "/system", call: (n) => api.system({ node: n }) },
+    hardware: { takesNode: false, method: "GET", path: `/nodes/${id}/hardware`, call: (n) => api.hardware(id, opts(n)) },
+    tasks: { takesNode: true, method: "GET", path: "/tasks?limit=5", call: (n) => api.tasks({ limit: 5 }, { node: n }) },
+    task: { takesNode: true, method: "GET", path: `/tasks/${id}`, call: (n) => api.task(id, { node: n }) },
+    cancelTask: { takesNode: true, method: "POST", path: `/tasks/${id}/cancel`, call: (n) => api.cancelTask(id, n) },
+    users: { takesNode: false, method: "GET", path: "/users", call: (n) => api.users(opts(n)) },
+    user: { takesNode: false, method: "GET", path: `/users/${id}`, call: (n) => api.user(id, opts(n)) },
+    createUser: {
+      takesNode: false,
+      method: "POST",
+      path: "/users",
+      call: () => api.createUser({ username: "u", password: "p", role: "viewer" }),
+    },
+    updateUser: { takesNode: false, method: "PUT", path: `/users/${id}`, call: () => api.updateUser(id, {}) },
+    deleteUser: { takesNode: false, method: "DELETE", path: `/users/${id}`, call: () => api.deleteUser(id) },
+    roles: { takesNode: false, method: "GET", path: "/roles", call: (n) => api.roles(opts(n)) },
+    audit: { takesNode: false, method: "GET", path: "/audit?limit=50", call: (n) => api.audit({ limit: 50 }, opts(n)) },
+    vms: { takesNode: true, method: "GET", path: "/vms?limit=200", call: (n) => api.vms({ node: n }) },
+    vm: { takesNode: false, method: "GET", path: `/vms/${id}`, call: (n) => api.vm(id, opts(n)) },
+    vmServed: { takesNode: false, method: "GET", path: `/vms/${id}`, call: (n) => api.vmServed(id, opts(n)) },
+    createVM: { takesNode: true, method: "POST", path: "/vms", call: (n) => api.createVM({} as never, n) },
+    updateVM: { takesNode: false, method: "PUT", path: `/vms/${id}`, call: () => api.updateVM(id, {} as never) },
+    deleteVM: { takesNode: false, method: "DELETE", path: `/vms/${id}`, call: () => api.deleteVM(id) },
+    vmAction: { takesNode: false, method: "POST", path: `/vms/${id}/actions`, call: () => api.vmAction(id, "start") },
+    storagePools: { takesNode: true, method: "GET", path: "/storage/pools", call: (n) => api.storagePools({ node: n }) },
+    media: { takesNode: true, method: "GET", path: "/storage/media", call: (n) => api.media({ node: n }) },
+    snapshots: { takesNode: false, method: "GET", path: `/vms/${id}/snapshots`, call: (n) => api.snapshots(id, opts(n)) },
+    createSnapshot: {
+      takesNode: false,
+      method: "POST",
+      path: `/vms/${id}/snapshots`,
+      call: () => api.createSnapshot(id, {} as never),
+    },
+    rollbackSnapshot: {
+      takesNode: false,
+      method: "POST",
+      path: `/vms/${id}/snapshots/${snap}/rollback`,
+      call: () => api.rollbackSnapshot(id, snap, {} as never),
+    },
+    deleteSnapshot: {
+      takesNode: false,
+      method: "DELETE",
+      path: `/vms/${id}/snapshots/${snap}`,
+      call: () => api.deleteSnapshot(id, snap),
+    },
+    cloneVM: { takesNode: false, method: "POST", path: `/vms/${id}/clone`, call: () => api.cloneVM(id, {} as never) },
+    datasets: {
+      takesNode: true,
+      method: "GET",
+      path: "/storage/datasets?pool=tank",
+      call: (n) => api.datasets({ pool: "tank" }, { node: n }),
+    },
+    metrics: { takesNode: true, method: "GET", path: "/metrics", call: (n) => api.metrics({ node: n }) },
+    templates: { takesNode: true, method: "GET", path: "/storage/templates?limit=200", call: (n) => api.templates({ node: n }) },
+    template: { takesNode: true, method: "GET", path: `/storage/templates/${id}`, call: (n) => api.template(id, { node: n }) },
+    containers: { takesNode: true, method: "GET", path: "/containers?limit=200", call: (n) => api.containers({ node: n }) },
+    container: { takesNode: false, method: "GET", path: `/containers/${id}`, call: (n) => api.container(id, opts(n)) },
+    containerServed: {
+      takesNode: false,
+      method: "GET",
+      path: `/containers/${id}`,
+      call: (n) => api.containerServed(id, opts(n)),
+    },
+    createContainer: { takesNode: true, method: "POST", path: "/containers", call: (n) => api.createContainer({} as never, n) },
+    updateContainer: {
+      takesNode: false,
+      method: "PUT",
+      path: `/containers/${id}`,
+      call: () => api.updateContainer(id, {} as never),
+    },
+    deleteContainer: { takesNode: false, method: "DELETE", path: `/containers/${id}`, call: () => api.deleteContainer(id) },
+    containerAction: {
+      takesNode: false,
+      method: "POST",
+      path: `/containers/${id}/actions`,
+      call: () => api.containerAction(id, "start"),
+    },
+    containerConsoleLog: {
+      takesNode: false,
+      method: "GET",
+      path: `/containers/${id}/console-log`,
+      call: (n) => api.containerConsoleLog(id, opts(n)),
+    },
+    containerSnapshots: {
+      takesNode: false,
+      method: "GET",
+      path: `/containers/${id}/snapshots`,
+      call: (n) => api.containerSnapshots(id, opts(n)),
+    },
+    createContainerSnapshot: {
+      takesNode: false,
+      method: "POST",
+      path: `/containers/${id}/snapshots`,
+      call: () => api.createContainerSnapshot(id, {} as never),
+    },
+    rollbackContainerSnapshot: {
+      takesNode: false,
+      method: "POST",
+      path: `/containers/${id}/snapshots/${snap}/rollback`,
+      call: () => api.rollbackContainerSnapshot(id, snap, {} as never),
+    },
+    deleteContainerSnapshot: {
+      takesNode: false,
+      method: "DELETE",
+      path: `/containers/${id}/snapshots/${snap}`,
+      call: () => api.deleteContainerSnapshot(id, snap),
+    },
+    cloneContainer: {
+      takesNode: false,
+      method: "POST",
+      path: `/containers/${id}/clone`,
+      call: () => api.cloneContainer(id, {} as never),
+    },
+    cluster: { takesNode: false, method: "GET", path: "/cluster", call: (n) => api.cluster(opts(n)) },
+    clusterGuests: { takesNode: false, method: "GET", path: "/cluster/guests", call: (n) => api.clusterGuests(opts(n)) },
+    setMaintenance: {
+      takesNode: false,
+      method: "POST",
+      path: "/cluster/members/star/maintenance",
+      call: () => api.setMaintenance("star", true),
+    },
+  };
+
+  it("lists every call of the client", () => {
+    expect(Object.keys(TABLE).sort()).toEqual(Object.keys(api).sort());
+  });
+
+  it.each(Object.entries(TABLE))("%s: no node, no parameter; a node only where the route takes it", async (_name, row) => {
+    const fn = respond(200, {});
+    await row.call(undefined);
+    expect(fn.mock.calls.at(-1)?.[0]).toBe(`/api/v1${row.path}`);
+    expect(lastInit(fn).method).toBe(row.method);
+    await row.call("star");
+    const sep = row.path.includes("?") ? "&" : "?";
+    expect(fn.mock.calls.at(-1)?.[0]).toBe(row.takesNode ? `/api/v1${row.path}${sep}node=star` : `/api/v1${row.path}`);
+  });
+
+  it("no route outside the node's own takes it", () => {
+    const takes = Object.entries(TABLE)
+      .filter(([, r]) => r.takesNode)
+      .map(([n]) => n)
+      .sort();
+    expect(takes).toEqual(
+      [
+        "cancelTask",
+        "containers",
+        "createContainer",
+        "createVM",
+        "datasets",
+        "media",
+        "metrics",
+        "storagePools",
+        "system",
+        "task",
+        "tasks",
+        "template",
+        "templates",
+        "vms",
+      ].sort(),
+    );
+  });
+
+  it("encodes the node and keeps the other parameters", () => {
+    expect(withNode("/system", undefined)).toBe("/system");
+    expect(withNode("/system", "")).toBe("/system");
+    expect(withNode("/system", "star")).toBe("/system?node=star");
+    expect(withNode("/vms?limit=200", "a b&c")).toBe("/vms?limit=200&node=a%20b%26c");
+  });
+
+  it("an error remembers the node and the method it was sent with", async () => {
+    respond(503, {
+      error: { code: "node_unreachable", message: "x", details: { node_id: "n2", node_name: "star", outcome: "not_written" } },
+    });
+    const err = (await api.createContainer({} as never, "star").catch((e: unknown) => e)) as ApiError;
+    expect(err.node).toBe("star");
+    expect(err.method).toBe("POST");
+    const plain = (await api.cluster().catch((e: unknown) => e)) as ApiError;
+    expect(plain.node).toBeUndefined();
+    expect(plain.method).toBe("GET");
+  });
+
+  it("a guest's own GET reports the node that served it", async () => {
+    respond(200, { id }, { "Skep-Node": "node-star" });
+    await expect(api.containerServed(id)).resolves.toEqual({ body: { id }, servedBy: "node-star" });
+    respond(200, { id });
+    await expect(api.vmServed(id)).resolves.toEqual({ body: { id }, servedBy: undefined });
   });
 });

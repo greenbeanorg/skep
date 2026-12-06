@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router";
 
 import { api, toApiError, type ApiError } from "@/api/client";
-import { useQuery } from "@/api/hooks";
+import { useNodeQuery } from "@/app/node";
+import { useNodeScope } from "@/app/nodescope";
 import { PERMISSIONS, type Dataset, type DatasetOwner, type PoolMetrics, type StoragePool, type VMMetrics } from "@/api/types";
 import { useSession } from "@/app/session";
 import { InlineError } from "@/components/errors";
@@ -170,12 +171,15 @@ function Inventory({ pools }: { pools: string[] }) {
   const [error, setError] = useState<ApiError | undefined>();
   const [loading, setLoading] = useState(true);
   const [generation, setGeneration] = useState(0);
+  // The node whose inventory this is (web run W2): another selection reads
+  // it again from the start.
+  const { node } = useNodeScope();
 
   const load = async (next?: string) => {
     setLoading(true);
     setError(undefined);
     try {
-      const page = await api.datasets({ pool: pool || undefined, cursor: next });
+      const page = await api.datasets({ pool: pool || undefined, cursor: next }, { node });
       setItems((old) => (next ? [...old, ...page.items] : page.items));
       setCursor(page.next_cursor);
       setUnavailable(page.unavailable_pools ?? []);
@@ -188,7 +192,7 @@ function Inventory({ pools }: { pools: string[] }) {
 
   useEffect(() => {
     void load();
-  }, [pool, generation]);
+  }, [pool, generation, node]);
 
   return (
     <Card>
@@ -285,8 +289,8 @@ function Inventory({ pools }: { pools: string[] }) {
 export function StoragePage() {
   const { can } = useSession();
   const canMetrics = can(PERMISSIONS.systemRead) && can(PERMISSIONS.vmRead) && can(PERMISSIONS.storageRead);
-  const pools = useQuery("storage:pools", (o) => api.storagePools(o), { refreshMs: 30_000 });
-  const metrics = useQuery(canMetrics ? "metrics" : null, (o) => api.metrics(o), { refreshMs: 30_000 });
+  const pools = useNodeQuery("storage:pools", (o) => api.storagePools(o), { refreshMs: 30_000 });
+  const metrics = useNodeQuery(canMetrics ? "metrics" : null, (o) => api.metrics(o), { refreshMs: 30_000 });
   const reload = () => {
     pools.reload();
     metrics.reload();

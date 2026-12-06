@@ -6,6 +6,7 @@ import { PageBoundary } from "@/components/page-boundary";
 import { useConnectivity } from "@/app/connectivity";
 import { useNoQuorum } from "@/app/quorum";
 import { visibleNav } from "@/app/navigation";
+import { NodeSelectionProvider } from "@/app/node";
 import { sessionWarning, useIdentity, useSession, type SessionWarning } from "@/app/session";
 import { useSystem } from "@/app/system";
 import { useTheme } from "@/app/theme";
@@ -323,39 +324,41 @@ export function AppShell() {
   }, [menuOpen]);
 
   return (
-    <div className="flex h-dvh overflow-hidden">
-      <aside className="hidden w-60 shrink-0 border-r bg-sidebar lg:block">
-        <Sidebar onNavigate={() => undefined} />
-      </aside>
+    <NodeSelectionProvider>
+      <div className="flex h-dvh overflow-hidden">
+        <aside className="hidden w-60 shrink-0 border-r bg-sidebar lg:block">
+          <Sidebar onNavigate={() => undefined} />
+        </aside>
 
-      {menuOpen ? (
-        <div className="fixed inset-0 z-40 lg:hidden">
-          <button
-            type="button"
-            className="absolute inset-0 bg-black/40"
-            aria-label="Close navigation"
-            onClick={() => setMenuOpen(false)}
-          />
-          <aside className="relative h-full w-64 border-r bg-sidebar shadow-xl">
-            <Sidebar onNavigate={() => setMenuOpen(false)} />
-          </aside>
-        </div>
-      ) : null}
-
-      <div className="flex min-w-0 flex-1 flex-col">
-        <TopBar onMenu={() => setMenuOpen(true)} />
-        <ConnectivityBanner />
-        <DegradedSessionBanner />
-        <NoQuorumBanner />
-        <SessionNotice />
-        <main className="flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6">
-            <PageBoundary resetKey={location.pathname}>
-              <Outlet />
-            </PageBoundary>
+        {menuOpen ? (
+          <div className="fixed inset-0 z-40 lg:hidden">
+            <button
+              type="button"
+              className="absolute inset-0 bg-black/40"
+              aria-label="Close navigation"
+              onClick={() => setMenuOpen(false)}
+            />
+            <aside className="relative h-full w-64 border-r bg-sidebar shadow-xl">
+              <Sidebar onNavigate={() => setMenuOpen(false)} />
+            </aside>
           </div>
-        </main>
+        ) : null}
+
+        <div className="flex min-w-0 flex-1 flex-col">
+          <TopBar onMenu={() => setMenuOpen(true)} />
+          <ConnectivityBanner />
+          <DegradedSessionBanner />
+          <NoQuorumBanner />
+          <SessionNotice />
+          <main className="flex-1 overflow-y-auto">
+            <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6">
+              <PageBoundary resetKey={location.pathname}>
+                <Outlet />
+              </PageBoundary>
+            </div>
+          </main>
+        </div>
       </div>
-    </div>
+    </NodeSelectionProvider>
   );
 }

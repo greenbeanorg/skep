@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 
 import { api, toApiError, type ApiError } from "@/api/client";
-import { useQuery } from "@/api/hooks";
+import { useNodeQuery } from "@/app/node";
 import type { VMCreate, VMCreated } from "@/api/types";
 import { useSystem } from "@/app/system";
 import { InlineError } from "@/components/errors";
@@ -23,8 +23,8 @@ const MIN_DISK = 16 << 20;
  */
 export function CreateVMDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (c: VMCreated) => void }) {
   const system = useSystem();
-  const pools = useQuery("storage:pools", (o) => api.storagePools(o));
-  const media = useQuery("storage:media", (o) => api.media(o));
+  const pools = useNodeQuery("storage:pools", (o) => api.storagePools(o));
+  const media = useNodeQuery("storage:media", (o) => api.media(o));
   const bridges = system.data?.bhyve?.bridges ?? [];
   const maxCPUs = system.data?.bhyve?.max_vcpus_per_vm || 1;
 
