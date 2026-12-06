@@ -1,12 +1,12 @@
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+import { ADMIN, ADMIN_STATE, ensureViewer, EXPIRING, VIEWER_STATE } from "./auth";
 
 // The browser tests ADR 0008 asks for: log in, the dashboard renders, a
 // viewer cannot see Users, cancel a task, log out, an expired session
 // returns to the login page and back, and the CSP produces no violations.
-// Every page is also photographed in both themes, for review.
-
-const ADMIN = { username: "andy", password: process.env.SKEP_E2E_PASSWORD ?? "correct horse battery staple" };
-const VIEWER = { username: "vera", password: "viewer passphrase for tests" };
+// Every page is also photographed in both themes, for review. The tests
+// that are not about the login reuse the run's shared logins (e2e/auth.ts).
 
 /** Collects CSP violations and console errors for the lifetime of a page. */
 function watch(page: Page): { violations: string[]; errors: string[] } {
@@ -33,37 +33,6 @@ async function login(page: Page, who: { username: string; password: string }) {
   await page.getByLabel("Username").fill(who.username);
   await page.getByLabel("Password").fill(who.password);
   await page.getByRole("button", { name: "Log in" }).click();
-}
-
-async function loginAPI(request: APIRequestContext, who: { username: string; password: string }) {
-  const res = await request.post("/api/v1/auth/login", {
-    data: { username: who.username, password: who.password },
-    headers: { Origin: new URL(test.info().project.use.baseURL ?? "https://127.0.0.1:8443").origin },
-  });
-  expect(res.status(), await res.text()).toBe(200);
-}
-
-/** Ensures the viewer exists (idempotent), using the request context's admin cookie. */
-async function ensureViewer(request: APIRequestContext) {
-  const origin = new URL(test.info().project.use.baseURL ?? "https://127.0.0.1:8443").origin;
-  const users = await request.get("/api/v1/users");
-  expect(users.status()).toBe(200);
-  const existing = ((await users.json()) as { items: { id: string; username: string; disabled: boolean }[] }).items.find(
-    (u) => u.username === VIEWER.username,
-  );
-  if (existing) {
-    if (existing.disabled) {
-      const res = await request.put(`/api/v1/users/${existing.id}`, { data: { disabled: false }, headers: { Origin: origin } });
-      expect(res.status()).toBe(200);
-    }
-    return existing.id;
-  }
-  const res = await request.post("/api/v1/users", {
-    data: { username: VIEWER.username, display_name: "Vera Viewer", password: VIEWER.password, role: "viewer" },
-    headers: { Origin: origin },
-  });
-  expect(res.status(), await res.text()).toBe(201);
-  return ((await res.json()) as { id: string }).id;
 }
 
 async function shoot(page: Page, name: string) {
@@ -197,15 +166,13 @@ test("login, dashboard, every page in both themes, logout", async ({ page }) => 
   expect(errors, "console errors").toEqual([]);
 });
 
-test("a viewer does not see Users and cannot open it", async ({ browser, request }) => {
-  await loginAPI(request, ADMIN);
-  await ensureViewer(request);
-
-  const context = await browser.newContext();
+test("a viewer does not see Users and cannot open it", async ({ browser, playwright, baseURL }) => {
+  // The shared logins: the administrator's for the API, the viewer's for the page.
+  const request = await playwright.request.newContext({ baseURL, storageState: ADMIN_STATE });
+  const context = await browser.newContext({ storageState: VIEWER_STATE });
   const page = await context.newPage();
   const { violations } = watch(page);
   await page.goto("/users");
-  await login(page, VIEWER);
   // Not allowed, at the same address.
   await expect(page.getByText("Your role does not allow this")).toBeVisible();
   expect(new URL(page.url()).pathname).toBe("/users");
@@ -240,17 +207,19 @@ test("a viewer does not see Users and cannot open it", async ({ browser, request
   await context.close();
   const del = await request.delete(`/api/v1/vms/${vm.id}`, { headers: { Origin: origin } });
   expect([202, 409]).toContain(del.status());
+  await request.dispose();
 });
 
-test("an expired session returns to the login page and back to the same address", async ({ browser, request }) => {
-  await loginAPI(request, ADMIN);
-  const viewerID = await ensureViewer(request);
+test("an expired session returns to the login page and back to the same address", async ({ browser, playwright, baseURL }) => {
+  // Its own viewer, so that disabling it ends no shared session; its own logins, which are what it tests.
+  const request = await playwright.request.newContext({ baseURL, storageState: ADMIN_STATE });
   const origin = new URL(test.info().project.use.baseURL ?? "https://127.0.0.1:8443").origin;
+  const viewerID = await ensureViewer(request, origin, EXPIRING, "Evan Expiring");
 
   const context = await browser.newContext();
   const page = await context.newPage();
   await page.goto("/tasks");
-  await login(page, VIEWER);
+  await login(page, EXPIRING);
   await expect(page.getByRole("heading", { name: "Tasks" })).toBeVisible();
 
   // The administrator disables the viewer: every session of the viewer
@@ -263,160 +232,162 @@ test("an expired session returns to the login page and back to the same address"
 
   res = await request.put(`/api/v1/users/${viewerID}`, { data: { disabled: false }, headers: { Origin: origin } });
   expect(res.status()).toBe(200);
-  await login(page, VIEWER);
+  await login(page, EXPIRING);
   await expect(page.getByRole("heading", { name: "Tasks" })).toBeVisible();
   expect(new URL(page.url()).pathname).toBe("/tasks");
   await context.close();
+  await request.dispose();
 });
 
-test("an administrator cancels the running task", async ({ page }) => {
-  const { violations } = watch(page);
-  await page.goto("/tasks");
-  await login(page, ADMIN);
-  await page.getByRole("link", { name: /test\.sleep/ }).first().click();
-  await expect(page.getByRole("heading", { name: "test.sleep" })).toBeVisible();
-  await page.getByRole("button", { name: "Cancel task" }).click();
-  const dialog = page.getByRole("dialog");
-  await expect(dialog.getByRole("heading", { name: /Cancel test\.sleep/ })).toBeVisible();
-  await shoot(page, "task-cancel");
-  await dialog.getByRole("button", { name: "Cancel task" }).click();
-  await expect(page.getByText("cancelled", { exact: true }).first()).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByRole("button", { name: "Cancel task" })).toHaveCount(0);
+test.describe("as the administrator", () => {
+  test.use({ storageState: ADMIN_STATE });
 
-  // The access audit log names the actor.
-  await page.goto("/users/audit");
-  await expect(page.getByText("task.cancel").first()).toBeVisible();
-  expect(violations).toEqual([]);
-});
+  test("an administrator cancels the running task", async ({ page }) => {
+    const { violations } = watch(page);
+    await page.goto("/tasks");
+    await page.getByRole("link", { name: /test\.sleep/ }).first().click();
+    await expect(page.getByRole("heading", { name: "test.sleep" })).toBeVisible();
+    await page.getByRole("button", { name: "Cancel task" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByRole("heading", { name: /Cancel test\.sleep/ })).toBeVisible();
+    await shoot(page, "task-cancel");
+    await dialog.getByRole("button", { name: "Cancel task" }).click();
+    await expect(page.getByText("cancelled", { exact: true }).first()).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole("button", { name: "Cancel task" })).toHaveCount(0);
 
-test("an administrator creates a VM, starts it, types in its console, stops and deletes it", async ({ page }) => {
-  const { violations, errors } = watch(page);
-  await page.goto("/vms");
-  await login(page, ADMIN);
-  await expect(page.getByRole("heading", { name: "Virtual machines" })).toBeVisible();
-  await expect(page.getByText("Simulated host")).toBeVisible();
-
-  await page.getByRole("button", { name: "Create VM" }).click();
-  const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("Name").fill("e2e-vm");
-  await dialog.getByLabel("Memory").fill("512M");
-  await dialog.getByLabel("Disk size").fill("2G");
-  await dialog.getByLabel("Install media").selectOption("test-install.iso");
-  await shoot(page, "vm-create");
-  await dialog.getByRole("button", { name: "Create" }).click();
-
-  // The detail page of the new VM.
-  await expect(page.getByRole("heading", { name: "e2e-vm" })).toBeVisible();
-  await expect(page.getByText("test-install.iso")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Start" })).toBeVisible({ timeout: 15_000 });
-  await page.getByRole("button", { name: "Start" }).click();
-  await expect(page.getByText("running", { exact: true }).first()).toBeVisible({ timeout: 15_000 });
-
-  await page.getByRole("button", { name: "Console" }).click();
-  await expect(page.getByText("connected", { exact: true })).toBeVisible();
-  // The fake guest's banner from before the attachment, then an echo.
-  const consoleBox = page.getByTestId("serial-console");
-  await expect(consoleBox).toContainText("simulated serial console", { timeout: 10_000 });
-  await consoleBox.click();
-  await page.keyboard.type("hello from the browser");
-  await expect(consoleBox).toContainText("hello from the browser");
-  await shoot(page, "vm-console");
-
-  // The GPU takes the WebGL context back: the console says it is
-  // unavailable, never falls back to the DOM renderer (which the CSP would
-  // block), and Reconnect brings it back.
-  await page.evaluate(() => {
-    // The renderer's canvas is the one already holding a WebGL 2 context;
-    // asking a 2D canvas for one would give null.
-    for (const canvas of document.querySelectorAll<HTMLCanvasElement>("[data-testid=serial-console] canvas")) {
-      let gl: WebGL2RenderingContext | null = null;
-      try {
-        gl = canvas.getContext("webgl2");
-      } catch {
-        continue;
-      }
-      const ext = gl?.getExtension("WEBGL_lose_context");
-      if (ext) {
-        ext.loseContext();
-        return;
-      }
-    }
-    throw new Error("the console has no WebGL 2 canvas");
+    // The access audit log names the actor.
+    await page.goto("/users/audit");
+    await expect(page.getByText("task.cancel").first()).toBeVisible();
+    expect(violations).toEqual([]);
   });
-  await expect(page.getByText("console unavailable", { exact: true })).toBeVisible();
-  await expect(page.getByText(/lost its graphics context/)).toBeVisible();
-  await shoot(page, "vm-console-unavailable");
-  await page.getByRole("button", { name: "Reconnect" }).click();
-  await expect(page.getByText("connected", { exact: true })).toBeVisible();
-  await expect(consoleBox).toContainText("hello from the browser", { timeout: 10_000 });
 
-  await page.getByRole("button", { name: "Stop", exact: true }).click();
-  await expect(page.getByText("stopped", { exact: true }).first()).toBeVisible({ timeout: 15_000 });
-  // Media can be detached while it is stopped.
-  await page.getByRole("button", { name: "Detach" }).click();
-  await expect(page.getByText("None attached.")).toBeVisible({ timeout: 10_000 });
-  await shoot(page, "vm-detail");
+  test("an administrator creates a VM, starts it, types in its console, stops and deletes it", async ({ page }) => {
+    const { violations, errors } = watch(page);
+    await page.goto("/vms");
+    await expect(page.getByRole("heading", { name: "Virtual machines" })).toBeVisible();
+    await expect(page.getByText("Simulated host")).toBeVisible();
 
-  await page.getByRole("button", { name: "Delete" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Delete VM and disks" }).click();
-  await expect(page.getByRole("heading", { name: "Virtual machines" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "e2e-vm" })).toHaveCount(0, { timeout: 15_000 });
+    await page.getByRole("button", { name: "Create VM" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Name").fill("e2e-vm");
+    await dialog.getByLabel("Memory").fill("512M");
+    await dialog.getByLabel("Disk size").fill("2G");
+    await dialog.getByLabel("Install media").selectOption("test-install.iso");
+    await shoot(page, "vm-create");
+    await dialog.getByRole("button", { name: "Create" }).click();
 
-  expect(violations, "CSP violations").toEqual([]);
-  expect(errors, "console errors").toEqual([]);
-});
+    // The detail page of the new VM.
+    await expect(page.getByRole("heading", { name: "e2e-vm" })).toBeVisible();
+    await expect(page.getByText("test-install.iso")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Start" })).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("button", { name: "Start" }).click();
+    await expect(page.getByText("running", { exact: true }).first()).toBeVisible({ timeout: 15_000 });
 
-test("snapshots and a linked clone, with the note that a clone is the same guest", async ({ page }) => {
-  const { violations, errors } = watch(page);
-  await page.goto("/vms");
-  await login(page, ADMIN);
-  await page.getByRole("button", { name: "Create VM" }).click();
-  const create = page.getByRole("dialog");
-  await create.getByLabel("Name").fill("e2e-src");
-  await create.getByLabel("Memory").fill("512M");
-  await create.getByLabel("Disk size").fill("1G");
-  await create.getByRole("button", { name: "Create" }).click();
-  await expect(page.getByRole("heading", { name: "e2e-src" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Take snapshot" })).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("button", { name: "Console" }).click();
+    await expect(page.getByText("connected", { exact: true })).toBeVisible();
+    // The fake guest's banner from before the attachment, then an echo.
+    const consoleBox = page.getByTestId("serial-console");
+    await expect(consoleBox).toContainText("simulated serial console", { timeout: 10_000 });
+    await consoleBox.click();
+    await page.keyboard.type("hello from the browser");
+    await expect(consoleBox).toContainText("hello from the browser");
+    await shoot(page, "vm-console");
 
-  // A snapshot of the stopped VM is consistent.
-  await page.getByRole("button", { name: "Take snapshot" }).click();
-  await page.getByRole("dialog").getByLabel("Name").fill("first");
-  await page.getByRole("dialog").getByRole("button", { name: "Take snapshot" }).click();
-  const row = page.getByRole("row", { name: /first/ });
-  await expect(row).toBeVisible({ timeout: 15_000 });
-  await expect(row.getByText("consistent", { exact: true })).toBeVisible();
+    // The GPU takes the WebGL context back: the console says it is
+    // unavailable, never falls back to the DOM renderer (which the CSP would
+    // block), and Reconnect brings it back.
+    await page.evaluate(() => {
+      // The renderer's canvas is the one already holding a WebGL 2 context;
+      // asking a 2D canvas for one would give null.
+      for (const canvas of document.querySelectorAll<HTMLCanvasElement>("[data-testid=serial-console] canvas")) {
+        let gl: WebGL2RenderingContext | null = null;
+        try {
+          gl = canvas.getContext("webgl2");
+        } catch {
+          continue;
+        }
+        const ext = gl?.getExtension("WEBGL_lose_context");
+        if (ext) {
+          ext.loseContext();
+          return;
+        }
+      }
+      throw new Error("the console has no WebGL 2 canvas");
+    });
+    await expect(page.getByText("console unavailable", { exact: true })).toBeVisible();
+    await expect(page.getByText(/lost its graphics context/)).toBeVisible();
+    await shoot(page, "vm-console-unavailable");
+    await page.getByRole("button", { name: "Reconnect" }).click();
+    await expect(page.getByText("connected", { exact: true })).toBeVisible();
+    await expect(consoleBox).toContainText("hello from the browser", { timeout: 10_000 });
 
-  // The clone form says what a clone shares with its source.
-  await row.getByRole("button", { name: "Clone" }).click();
-  const clone = page.getByRole("dialog");
-  await expect(clone.getByTestId("clone-identity-note")).toContainText("hostname, SSH host keys, and machine ID");
-  await shoot(page, "vm-clone");
-  await clone.getByLabel("Name of the new VM").fill("e2e-clone");
-  await clone.getByRole("button", { name: "Clone" }).click();
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect(page.getByText("stopped", { exact: true }).first()).toBeVisible({ timeout: 15_000 });
+    // Media can be detached while it is stopped.
+    await page.getByRole("button", { name: "Detach" }).click();
+    await expect(page.getByText("None attached.")).toBeVisible({ timeout: 10_000 });
+    await shoot(page, "vm-detail");
 
-  // The clone's page says it too.
-  await expect(page.getByRole("heading", { name: "e2e-clone" })).toBeVisible();
-  await expect(page.getByTestId("clone-identity-note")).toContainText("same guest");
-  await shoot(page, "vm-clone-page");
+    await page.getByRole("button", { name: "Delete" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Delete VM and disks" }).click();
+    await expect(page.getByRole("heading", { name: "Virtual machines" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "e2e-vm" })).toHaveCount(0, { timeout: 15_000 });
 
-  // The origin snapshot cannot be deleted while the clone exists.
-  await expect(page.getByRole("button", { name: "Delete" })).toBeVisible({ timeout: 15_000 });
-  await page.getByRole("button", { name: "Delete" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Delete VM and disks" }).click();
-  await expect(page.getByRole("heading", { name: "Virtual machines" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "e2e-clone" })).toHaveCount(0, { timeout: 15_000 });
+    expect(violations, "CSP violations").toEqual([]);
+    expect(errors, "console errors").toEqual([]);
+  });
 
-  await page.getByRole("link", { name: "e2e-src" }).click();
-  const snapRow = page.getByRole("row", { name: /first/ });
-  await expect(snapRow.getByRole("button", { name: "Delete" })).toBeEnabled({ timeout: 15_000 });
-  await snapRow.getByRole("button", { name: "Delete" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Delete snapshot" }).click();
-  await expect(page.getByText("No snapshots.")).toBeVisible({ timeout: 15_000 });
-  await page.getByRole("button", { name: "Delete", exact: true }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Delete VM and disks" }).click();
-  await expect(page.getByRole("link", { name: "e2e-src" })).toHaveCount(0, { timeout: 15_000 });
+  test("snapshots and a linked clone, with the note that a clone is the same guest", async ({ page }) => {
+    const { violations, errors } = watch(page);
+    await page.goto("/vms");
+    await page.getByRole("button", { name: "Create VM" }).click();
+    const create = page.getByRole("dialog");
+    await create.getByLabel("Name").fill("e2e-src");
+    await create.getByLabel("Memory").fill("512M");
+    await create.getByLabel("Disk size").fill("1G");
+    await create.getByRole("button", { name: "Create" }).click();
+    await expect(page.getByRole("heading", { name: "e2e-src" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Take snapshot" })).toBeVisible({ timeout: 15_000 });
 
-  expect(violations, "CSP violations").toEqual([]);
-  expect(errors, "console errors").toEqual([]);
+    // A snapshot of the stopped VM is consistent.
+    await page.getByRole("button", { name: "Take snapshot" }).click();
+    await page.getByRole("dialog").getByLabel("Name").fill("first");
+    await page.getByRole("dialog").getByRole("button", { name: "Take snapshot" }).click();
+    const row = page.getByRole("row", { name: /first/ });
+    await expect(row).toBeVisible({ timeout: 15_000 });
+    await expect(row.getByText("consistent", { exact: true })).toBeVisible();
+
+    // The clone form says what a clone shares with its source.
+    await row.getByRole("button", { name: "Clone" }).click();
+    const clone = page.getByRole("dialog");
+    await expect(clone.getByTestId("clone-identity-note")).toContainText("hostname, SSH host keys, and machine ID");
+    await shoot(page, "vm-clone");
+    await clone.getByLabel("Name of the new VM").fill("e2e-clone");
+    await clone.getByRole("button", { name: "Clone" }).click();
+
+    // The clone's page says it too.
+    await expect(page.getByRole("heading", { name: "e2e-clone" })).toBeVisible();
+    await expect(page.getByTestId("clone-identity-note")).toContainText("same guest");
+    await shoot(page, "vm-clone-page");
+
+    // The origin snapshot cannot be deleted while the clone exists.
+    await expect(page.getByRole("button", { name: "Delete" })).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("button", { name: "Delete" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Delete VM and disks" }).click();
+    await expect(page.getByRole("heading", { name: "Virtual machines" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "e2e-clone" })).toHaveCount(0, { timeout: 15_000 });
+
+    await page.getByRole("link", { name: "e2e-src" }).click();
+    const snapRow = page.getByRole("row", { name: /first/ });
+    await expect(snapRow.getByRole("button", { name: "Delete" })).toBeEnabled({ timeout: 15_000 });
+    await snapRow.getByRole("button", { name: "Delete" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Delete snapshot" }).click();
+    await expect(page.getByText("No snapshots.")).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Delete VM and disks" }).click();
+    await expect(page.getByRole("link", { name: "e2e-src" })).toHaveCount(0, { timeout: 15_000 });
+
+    expect(violations, "CSP violations").toEqual([]);
+    expect(errors, "console errors").toEqual([]);
+  });
 });

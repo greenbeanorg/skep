@@ -206,10 +206,15 @@ function MemberRow({ member, home }: { member: ClusterMember; home: boolean }) {
   const system = home ? homeSystem : other;
   const sys = system.data;
   const error = system.error;
+  // The hardware is asked by the agent's node ID. On an installed host the
+  // member ID is that ID (skep-cluster init takes it from the agent); for
+  // this node the agent's own is used, which the local development stack
+  // (whose test cluster makes its own ID) needs too.
+  const hardwareId = home ? (homeSystem.data?.node_id ?? member.id) : member.id;
   return (
     <TableRow data-testid={`node-${member.name}`}>
       <TableCell>
-        <Link to={`/nodes/${encodeURIComponent(member.id)}`} className="font-medium hover:underline" title="Hardware and capabilities">
+        <Link to={`/nodes/${encodeURIComponent(hardwareId)}`} className="font-medium hover:underline" title="Hardware and capabilities">
           {member.name}
         </Link>
         {home ? <span className="ml-1 text-xs text-muted-foreground">(this node)</span> : null}

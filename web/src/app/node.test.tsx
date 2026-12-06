@@ -179,3 +179,32 @@ describe("the selection provider (web run W2, D1 to D4)", () => {
     await waitFor(() => expect(calls).toContain("/api/v1/vms?limit=200"));
   });
 });
+
+// V5: what this run polls on a timer (the members for the selector, the
+// selected node's system document) is sent as a background request.
+describe("the timers of the selection (web run W2, D11)", () => {
+  it("the members and the selected node's system are refreshed as background requests", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const seen: { url: string; background: boolean }[] = [];
+      fakeApi();
+      const inner = globalThis.fetch as unknown as (url: string, init?: RequestInit) => Promise<Response>;
+      vi.stubGlobal("fetch", (url: string, init: RequestInit = {}) => {
+        const headers = (init.headers ?? {}) as Record<string, string>;
+        seen.push({ url, background: headers["X-Skep-Background"] === "1" });
+        return inner(url, init);
+      });
+      renderAt("/vms?node=star");
+      await waitFor(() => expect(screen.getByTestId("host")).toHaveTextContent("star.lab"));
+      const first = seen.length;
+      await vi.advanceTimersByTimeAsync(31_000);
+      const later = seen.slice(first);
+      const polled = (path: string) => later.filter((c) => c.url === `/api/v1${path}`);
+      expect(polled("/cluster").length).toBeGreaterThan(0);
+      expect(polled("/system?node=star").length).toBeGreaterThan(0);
+      for (const c of [...polled("/cluster"), ...polled("/system?node=star")]) expect(c.background, c.url).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

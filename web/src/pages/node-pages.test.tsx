@@ -245,6 +245,11 @@ describe("the Nodes page (D9)", () => {
     await waitFor(() => expect(within(star).getByTestId("node-row-error")).toHaveTextContent("star cannot be reached"));
     expect(within(screen.getByTestId("node-langrishe")).getByTestId("node-health")).toHaveTextContent("healthy");
     expect(within(star).getByRole("link", { name: "star" })).toHaveAttribute("href", `/nodes/${STAR}`);
+    // This node's hardware is asked by its agent's node ID.
+    expect(within(screen.getByTestId("node-smith")).getByRole("link", { name: "smith" })).toHaveAttribute(
+      "href",
+      "/nodes/11111111-1111-4111-8111-111111111111",
+    );
     // This node is read without the parameter; the others by name.
     expect(paths(calls)).not.toContain("GET /api/v1/system?node=smith");
     stop();
