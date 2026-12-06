@@ -61,6 +61,9 @@ let context: BrowserContext;
 let page: Page;
 let members: Member[] = [];
 const idOf = (name: string) => members.find((m) => m.name === name)?.id ?? "";
+// The member names as the cluster has them (on the lab: smith.greenbean.org,
+// langrishe.greenbean.org and star), found by the host's short name.
+const nameOf = (host: keyof typeof HOSTS) => members.find((m) => m.name === host || m.name.startsWith(`${host}.`))?.name ?? host;
 
 // Set while skep_api is stopped on star by N5: if N5 fails before it
 // starts it again, afterAll does (approved for N5).
@@ -116,8 +119,8 @@ test("N1: the selector lists three members in name order; star in the address, t
   await expect(select).toBeVisible();
   const values = await select.locator("option").evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value));
   note("N1 selector options", JSON.stringify(await select.locator("option").allInnerTexts()));
-  expect(values).toEqual(["langrishe", "smith", "star"]);
-  await expect(select).toHaveValue("smith");
+  expect(values).toEqual([nameOf("langrishe"), nameOf("smith"), nameOf("star")]);
+  await expect(select).toHaveValue(nameOf("smith"));
 
   const starHost = ssh(HOSTS.star, ["hostname"]).trim();
   const forwarded: { url: string; node: string }[] = [];
@@ -130,8 +133,9 @@ test("N1: the selector lists three members in name order; star in the address, t
   const sys = (await readOn("star", "/system")).body as System;
   const build = `${sys.skep.version}+${sys.skep.commit}`;
   await expect(page.getByTestId("top-build")).toContainText(build);
-  await expect(page.getByText(starHost, { exact: true }).last()).toBeVisible();
-  await expect(page.getByText(`(${sys.skep.commit})`).first()).toBeVisible();
+  // The dashboard's facts: the host name follows its label.
+  await expect(page.locator("main dt", { hasText: /^Hostname$/ }).locator("xpath=following-sibling::dd[1]")).toHaveText(starHost);
+  await expect(page.locator("main").getByText(`(${sys.skep.commit})`).first()).toBeVisible();
   expect(forwarded.length, "forwarded answers seen").toBeGreaterThan(0);
   for (const f of forwarded) expect(f.node, f.url).toBe(idOf("star"));
   await shot(page, "N1-star");
@@ -143,7 +147,7 @@ test("N1: the selector lists three members in name order; star in the address, t
 
   await page.goBack();
   await expect(page).toHaveURL((u) => u.pathname === "/" && !u.searchParams.has("node"));
-  await expect(page.getByTestId("node-selector")).toHaveValue("smith");
+  await expect(page.getByTestId("node-selector")).toHaveValue(nameOf("smith"));
   note(
     "N1 seen",
     `options ${values.join(", ")}; star: address node=star, top bar ${starHost} ${build}; ${forwarded.length} forwarded answers, all Skep-Node ${idOf("star")}; reload kept star; back returned to smith`,
@@ -156,11 +160,11 @@ test("N2: the Nodes page shows three members, each with the build and health ok 
   const expected = process.env.SKEP_LAB_BUILD || `${smithSys.skep.version}+${smithSys.skep.commit}`;
   const seen: string[] = [];
   await expect(page.getByRole("table").locator("tbody tr")).toHaveCount(3);
-  for (const name of ["langrishe", "smith", "star"]) {
+  for (const name of [nameOf("langrishe"), nameOf("smith"), nameOf("star")]) {
     const row = page.getByTestId(`node-${name}`);
     await expect(row.getByTestId("node-build")).toHaveText(expected);
     await expect(row.getByTestId("node-health")).toHaveText("healthy");
-    if (name !== "smith") {
+    if (name !== nameOf("smith")) {
       const r = await readOn(name, "/system");
       expect(r.status).toBe(200);
       expect(r.servedBy, `GET /system?node=${name} answered by ${name}`).toBe(idOf(name));
@@ -214,7 +218,7 @@ test("N3: with star selected, one jail created, started, stopped and deleted fro
   await expect(page.getByRole("row").filter({ has: guestLink })).toContainText("star");
   await guestLink.click();
   await expect(page).toHaveURL((u) => u.pathname === `/containers/${id}` && !u.searchParams.has("node"));
-  await expect(page.getByTestId("node-selector")).toHaveValue("smith");
+  await expect(page.getByTestId("node-selector")).toHaveValue(nameOf("smith"));
   await expect(page.getByTestId("guest-node")).toHaveText("on star");
   await shot(page, "N3-guest-page");
 
@@ -278,7 +282,7 @@ test("N4: an address naming no member: the text and the button back, which works
   await page.getByTestId("back-home").first().click();
   await expect(page).toHaveURL((u) => u.pathname === "/" && !u.searchParams.has("node"));
   await expect(page.getByRole("heading", { name: "Health checks" })).toBeVisible();
-  await expect(page.getByTestId("node-selector")).toHaveValue("smith");
+  await expect(page.getByTestId("node-selector")).toHaveValue(nameOf("smith"));
   note("N4 seen", "the unknown-node text, the selector showing nosuchnode (not a member), and the button back to smith");
 });
 
@@ -296,7 +300,7 @@ test("N5: skep_api stopped on star: node_unreachable naming star, the button; th
 
   await page.goto("/nodes");
   await expect(page.getByTestId("node-star").getByTestId("node-row-error")).toContainText("star cannot be reached");
-  for (const name of ["langrishe", "smith"]) {
+  for (const name of [nameOf("langrishe"), nameOf("smith")]) {
     await expect(page.getByTestId(`node-${name}`).getByTestId("node-build")).not.toHaveText("");
   }
   await shot(page, "N5-nodes");
