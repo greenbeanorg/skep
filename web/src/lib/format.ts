@@ -75,3 +75,8 @@ export function percent(used: number, total: number): number | null {
 export function shortId(id: string): string {
   return id.length > 13 ? id.slice(0, 8) : id;
 }
+
+/** A build as skep-setup prints it: version+commit (the version alone when the commit is not known). */
+export function buildOf(info: { version: string; commit: string }): string {
+  return info.commit && info.commit !== "unknown" ? `${info.version}+${info.commit}` : info.version;
+}

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import { api } from "@/api/client";
-import { useQuery } from "@/api/hooks";
+import { useNodeQuery } from "@/app/node";
 import { PERMISSIONS, type Container } from "@/api/types";
 import { useSession } from "@/app/session";
 import { useSystem } from "@/app/system";
@@ -44,7 +44,7 @@ export function UsageCard({ c }: { c: Container }) {
   const { can } = useSession();
   const system = useSystem();
   const allowed = METRICS_PERMISSIONS.every((p) => can(p));
-  const metrics = useQuery(allowed ? "metrics" : null, (o) => api.metrics(o), { refreshMs: 10_000 });
+  const metrics = useNodeQuery(allowed ? "metrics" : null, (o) => api.metrics(o), { refreshMs: 10_000 });
   const m = metricsFor(metrics.data, c.id);
   const rctl = system.data?.containers?.rctl;
 

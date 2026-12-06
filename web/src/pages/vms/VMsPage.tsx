@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { useNavigate } from "react-router";
 
 import { api } from "@/api/client";
-import { useQuery } from "@/api/hooks";
+import { NodeLink, useNodePath, useNodeQuery } from "@/app/node";
+import { useNodeScope } from "@/app/nodescope";
 import { PERMISSIONS } from "@/api/types";
 import { useSession } from "@/app/session";
 import { useSystem } from "@/app/system";
@@ -23,7 +24,9 @@ export function VMsPage() {
   const { can } = useSession();
   const system = useSystem();
   const navigate = useNavigate();
-  const list = useQuery("vms", (o) => api.vms(o), { refreshMs: 3_000 });
+  const at = useNodePath();
+  const { label } = useNodeScope();
+  const list = useNodeQuery("vms", (o) => api.vms(o), { refreshMs: 3_000 });
   const flagged = useFlaggedIds("vm");
   const [creating, setCreating] = useState(false);
   const bhyve = system.data?.bhyve;
@@ -33,7 +36,7 @@ export function VMsPage() {
     <>
       <PageHeader
         title="Virtual machines"
-        description="bhyve guests on this node. Open one for its details, its power actions, and its serial console."
+        description={`bhyve guests on ${label ?? "this node"}. Open one for its details, its power actions, and its serial console.`}
         actions={
           <>
             <RefreshButton onClick={list.reload} updatedAt={list.updatedAt} />
@@ -81,9 +84,9 @@ export function VMsPage() {
                 {items.map((vm) => (
                   <TableRow key={vm.id}>
                     <TableCell>
-                      <Link to={`/vms/${vm.id}`} className="font-medium hover:underline">
+                      <NodeLink to={`/vms/${vm.id}`} className="font-medium hover:underline">
                         {vm.name}
-                      </Link>
+                      </NodeLink>
                       {flagged.has(vm.id) ? <DuplicateNameBadge /> : null}
                     </TableCell>
                     <TableCell className="space-x-1.5">
@@ -116,7 +119,7 @@ export function VMsPage() {
           onClose={() => setCreating(false)}
           onCreated={(c) => {
             setCreating(false);
-            navigate(`/vms/${c.vm.id}`);
+            navigate(at(`/vms/${c.vm.id}`));
           }}
         />
       ) : null}

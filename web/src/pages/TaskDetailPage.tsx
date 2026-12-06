@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { Link, useParams } from "react-router";
+import { useParams } from "react-router";
 
 import { api, toApiError, type ApiError } from "@/api/client";
-import { useQuery } from "@/api/hooks";
+import { NodeLink, useNodeQuery } from "@/app/node";
+import { useNodeScope } from "@/app/nodescope";
 import { PERMISSIONS, type TaskDetail, type TaskStatus } from "@/api/types";
 import { useSession } from "@/app/session";
 import { ChevronLeftIcon } from "@/components/icons";
@@ -166,6 +167,7 @@ export function canCancel(task: TaskDetail, can: (p: typeof PERMISSIONS.taskCanc
 
 /** The cancel confirmation names the task (ADR 0008, decision 7). */
 function CancelTask({ task, onDone }: { task: TaskDetail; onDone: () => void }) {
+  const { node } = useNodeScope();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | undefined>();
@@ -173,7 +175,7 @@ function CancelTask({ task, onDone }: { task: TaskDetail; onDone: () => void }) 
     setBusy(true);
     setError(undefined);
     try {
-      await api.cancelTask(task.id);
+      await api.cancelTask(task.id, node);
       setOpen(false);
       onDone();
     } catch (err) {
@@ -220,15 +222,16 @@ function CancelTask({ task, onDone }: { task: TaskDetail; onDone: () => void }) 
 export function TaskDetailPage() {
   const { id = "" } = useParams();
   const { can } = useSession();
-  const query = useQuery(id ? `task:${id}` : null, (o) => api.task(id, o), { refreshMs: 3_000 });
+  const { label } = useNodeScope();
+  const query = useNodeQuery(id ? `task:${id}` : null, (o) => api.task(id, o), { refreshMs: 3_000 });
   const task = query.data;
 
   return (
     <>
-      <Link to="/tasks" className="mb-3 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+      <NodeLink to="/tasks" className="mb-3 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
         <ChevronLeftIcon className="size-3.5" />
-        All tasks
-      </Link>
+        {label ? `All tasks on ${label}` : "All tasks"}
+      </NodeLink>
       <PageHeader
         title={task ? task.type : "Task"}
         description={task ? undefined : <span className="font-mono">{id}</span>}

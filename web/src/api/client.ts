@@ -79,12 +79,22 @@ export class ApiError extends Error {
   readonly details: Record<string, unknown> | undefined;
   /** For 429: seconds to wait, from Retry-After. */
   readonly retryAfter: number | undefined;
+  /** The node parameter the request was sent with, if any. */
+  readonly node: string | undefined;
+  /** The request's method (GET when not given). */
+  readonly method: string;
 
   constructor(
     status: number,
     code: string,
     message: string,
-    extra: { requestId?: string; details?: Record<string, unknown>; retryAfter?: number } = {},
+    extra: {
+      requestId?: string;
+      details?: Record<string, unknown>;
+      retryAfter?: number;
+      node?: string;
+      method?: string;
+    } = {},
   ) {
     super(message);
     this.name = "ApiError";
@@ -93,6 +103,8 @@ export class ApiError extends Error {
     this.requestId = extra.requestId;
     this.details = extra.details;
     this.retryAfter = extra.retryAfter;
+    this.node = extra.node;
+    this.method = extra.method ?? "GET";
   }
 
   /** The API could not be reached at all. */
@@ -175,8 +187,50 @@ export function listen(events: Partial<ClientEvents>): () => void {
   };
 }
 
+/** The header skep-api sets on a forwarded answer: the serving node's ID. */
+export const NODE_HEADER = "Skep-Node";
+
+/** The query parameter that names the node a request is about. */
+export const NODE_PARAM = "node";
+
+/**
+ * The one place that adds the node parameter (web run W2, D4). Only the
+ * calls below for the routes that take it (the node's own routes: system,
+ * tasks, VM and container lists and creates, storage, metrics) pass a
+ * node here; no other call can. No node, or an empty one, leaves the path
+ * as it is: the request is served by the node logged in to, as before.
+ */
+export function withNode(path: string, node: string | undefined): string {
+  if (!node) return path;
+  return `${path}${path.includes("?") ? "&" : "?"}${NODE_PARAM}=${encodeURIComponent(node)}`;
+}
+
+/** A decoded answer and the node that served it (the Skep-Node header; absent when served here). */
+export interface Served<T> {
+  body: T;
+  servedBy: string | undefined;
+}
+
 /** Performs one request against /api/v1 and returns the decoded body. */
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  return (await send<T>(path, options)).body;
+}
+
+/**
+ * A request about a node: the path gets the node parameter (withNode), and
+ * an error remembers the node it was sent to, so that it can be described
+ * as being about that node.
+ */
+function atNode<T>(path: string, node: string | undefined, options: RequestOptions = {}): Promise<T> {
+  return send<T>(withNode(path, node), options, node).then((r) => r.body);
+}
+
+/** request(), also returning the node that served the answer. */
+export function requestServed<T>(path: string, options: RequestOptions = {}): Promise<Served<T>> {
+  return send<T>(path, options);
+}
+
+async function send<T>(path: string, options: RequestOptions = {}, node?: string): Promise<Served<T>> {
   const method = options.method ?? "GET";
   const headers: Record<string, string> = { Accept: "application/json" };
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
@@ -196,8 +250,10 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     listeners.onOutcome?.("unreachable");
-    throw new ApiError(0, CODE_NETWORK, "skep-api cannot be reached.");
+    throw new ApiError(0, CODE_NETWORK, "skep-api cannot be reached.", { node, method });
   }
+
+  const servedBy = resp.headers.get(NODE_HEADER)?.trim() || undefined;
 
   // The login is not an authenticated request and a 401 is no answer
   // about the node: neither says anything about the quorum.
@@ -225,10 +281,14 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
         requestId: body.error.request_id,
         details: body.error.details,
         retryAfter: retry !== null && /^\d+$/.test(retry) ? Number(retry) : undefined,
+        node,
+        method,
       });
     } else {
       error = new ApiError(resp.status, CODE_UNEXPECTED, `The API answered with HTTP ${resp.status}.`, {
         requestId: resp.headers.get("X-Request-ID") ?? undefined,
+        node,
+        method,
       });
     }
     listeners.onOutcome?.(error.isAgentUnavailable ? "agent_unavailable" : "ok");
@@ -238,13 +298,15 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     throw error;
   }
   listeners.onOutcome?.("ok");
-  if (resp.status === 204) return undefined as T;
+  if (resp.status === 204) return { body: undefined as T, servedBy };
   if (body === undefined) {
     throw new ApiError(resp.status, CODE_UNEXPECTED, "The API answered with something that is not JSON.", {
       requestId: resp.headers.get("X-Request-ID") ?? undefined,
+      node,
+      method,
     });
   }
-  return body as T;
+  return { body: body as T, servedBy };
 }
 
 export interface TaskQuery {
@@ -297,49 +359,66 @@ export interface ReadOptions {
   background?: boolean;
 }
 
+/**
+ * Options of a read call on a route about a node: `node` names the member
+ * (its name or ID) the request is about; absent, the node logged in to.
+ */
+export interface NodeReadOptions extends ReadOptions {
+  node?: string;
+}
+
+/** The read options without the node, for request(). */
+function readOnly({ signal, background }: NodeReadOptions): ReadOptions {
+  return { signal, background };
+}
+
 const enc = encodeURIComponent;
 
 /** Every endpoint of the API the interface uses, typed. */
 export const api = {
   // Session (ADR 0008, decision 2). The login asks for a cookie session by
   // sending no "session" field; the token never reaches JavaScript.
-  session: (o: ReadOptions = {}) => request<SessionResponse>("/auth/session", o),
+  session: (o: ReadOptions = {}) => request<SessionResponse>("/auth/session", readOnly(o)),
   login: (req: LoginRequest) => request<SessionResponse>("/auth/login", { method: "POST", body: req }),
   logout: () => request<void>("/auth/logout", { method: "POST" }),
   changePassword: (req: PasswordChange) => request<void>("/auth/password", { method: "PUT", body: req }),
 
-  // The node.
-  system: (o: ReadOptions = {}) => request<System>("/system", o),
-  hardware: (nodeId: string, o: ReadOptions = {}) => request<Hardware>(`/nodes/${enc(nodeId)}/hardware`, o),
+  // The node. GET /system takes the node parameter; the hardware names
+  // its node by ID in the path and takes none.
+  system: (o: NodeReadOptions = {}) => atNode<System>("/system", o.node, readOnly(o)),
+  hardware: (nodeId: string, o: ReadOptions = {}) => request<Hardware>(`/nodes/${enc(nodeId)}/hardware`, readOnly(o)),
 
-  // Tasks.
-  tasks: (q: TaskQuery = {}, o: ReadOptions = {}) => request<TaskList>(tasksPath(q), o),
-  task: (id: string, o: ReadOptions = {}) => request<TaskDetail>(`/tasks/${enc(id)}`, o),
-  cancelTask: (id: string) => request<Task>(`/tasks/${enc(id)}/cancel`, { method: "POST" }),
+  // Tasks, on the node that runs them.
+  tasks: (q: TaskQuery = {}, o: NodeReadOptions = {}) => atNode<TaskList>(tasksPath(q), o.node, readOnly(o)),
+  task: (id: string, o: NodeReadOptions = {}) => atNode<TaskDetail>(`/tasks/${enc(id)}`, o.node, readOnly(o)),
+  cancelTask: (id: string, node?: string) => atNode<Task>(`/tasks/${enc(id)}/cancel`, node, { method: "POST" }),
 
   // Users, roles, and the access audit log.
-  users: (o: ReadOptions = {}) => request<UserList>("/users", o),
-  user: (id: string, o: ReadOptions = {}) => request<User>(`/users/${enc(id)}`, o),
+  users: (o: ReadOptions = {}) => request<UserList>("/users", readOnly(o)),
+  user: (id: string, o: ReadOptions = {}) => request<User>(`/users/${enc(id)}`, readOnly(o)),
   createUser: (req: NewUser) => request<User>("/users", { method: "POST", body: req }),
   updateUser: (id: string, req: UserUpdate) => request<User>(`/users/${enc(id)}`, { method: "PUT", body: req }),
   deleteUser: (id: string) => request<void>(`/users/${enc(id)}`, { method: "DELETE" }),
-  roles: (o: ReadOptions = {}) => request<RoleList>("/roles", o),
-  audit: (q: AuditQuery = {}, o: ReadOptions = {}) => request<AuditList>(auditPath(q), o),
+  roles: (o: ReadOptions = {}) => request<RoleList>("/roles", readOnly(o)),
+  audit: (q: AuditQuery = {}, o: ReadOptions = {}) => request<AuditList>(auditPath(q), readOnly(o)),
 
   // Virtual machines and the storage they may use (ADR 0009). Every write
-  // answers with the task that carries it out.
-  vms: (o: ReadOptions = {}) => request<VMList>("/vms?limit=200", o),
-  vm: (id: string, o: ReadOptions = {}) => request<VM>(`/vms/${enc(id)}`, o),
-  createVM: (req: VMCreate) => request<VMCreated>("/vms", { method: "POST", body: req }),
+  // answers with the task that carries it out. The list and the create are
+  // about a node; a VM's own routes are served by its owner and take no
+  // node.
+  vms: (o: NodeReadOptions = {}) => atNode<VMList>("/vms?limit=200", o.node, readOnly(o)),
+  vm: (id: string, o: ReadOptions = {}) => request<VM>(`/vms/${enc(id)}`, readOnly(o)),
+  vmServed: (id: string, o: ReadOptions = {}) => requestServed<VM>(`/vms/${enc(id)}`, readOnly(o)),
+  createVM: (req: VMCreate, node?: string) => atNode<VMCreated>("/vms", node, { method: "POST", body: req }),
   updateVM: (id: string, req: VMUpdate) => request<Task>(`/vms/${enc(id)}`, { method: "PUT", body: req }),
   deleteVM: (id: string) => request<Task>(`/vms/${enc(id)}`, { method: "DELETE" }),
   vmAction: (id: string, action: VMActionName, timeout?: number) =>
     request<Task>(`/vms/${enc(id)}/actions`, { method: "POST", body: timeout ? { action, timeout } : { action } }),
-  storagePools: (o: ReadOptions = {}) => request<StoragePoolList>("/storage/pools", o),
-  media: (o: ReadOptions = {}) => request<MediaList>("/storage/media", o),
+  storagePools: (o: NodeReadOptions = {}) => atNode<StoragePoolList>("/storage/pools", o.node, readOnly(o)),
+  media: (o: NodeReadOptions = {}) => atNode<MediaList>("/storage/media", o.node, readOnly(o)),
 
   // Snapshots, rollback, and linked clones (ADR 0010 decisions 2 and 3).
-  snapshots: (vmId: string, o: ReadOptions = {}) => request<SnapshotList>(`/vms/${enc(vmId)}/snapshots`, o),
+  snapshots: (vmId: string, o: ReadOptions = {}) => request<SnapshotList>(`/vms/${enc(vmId)}/snapshots`, readOnly(o)),
   createSnapshot: (vmId: string, req: SnapshotCreate) =>
     request<SnapshotCreated>(`/vms/${enc(vmId)}/snapshots`, { method: "POST", body: req }),
   rollbackSnapshot: (vmId: string, snapId: string, req: SnapshotRollback) =>
@@ -350,23 +429,26 @@ export const api = {
 
   // The storage inventory and current resource use (ADR 0010 decisions 1
   // and 15).
-  datasets: (q: DatasetQuery = {}, o: ReadOptions = {}) => request<DatasetList>(datasetsPath(q), o),
-  metrics: (o: ReadOptions = {}) => request<Metrics>("/metrics", o),
+  datasets: (q: DatasetQuery = {}, o: NodeReadOptions = {}) => atNode<DatasetList>(datasetsPath(q), o.node, readOnly(o)),
+  metrics: (o: NodeReadOptions = {}) => atNode<Metrics>("/metrics", o.node, readOnly(o)),
 
   // Jails and the templates they are made from (ADR 0010 decisions 7 to
   // 13). Every write answers with the task that carries it out.
-  templates: (o: ReadOptions = {}) => request<TemplateList>("/storage/templates?limit=200", o),
-  template: (id: string, o: ReadOptions = {}) => request<Template>(`/storage/templates/${enc(id)}`, o),
-  containers: (o: ReadOptions = {}) => request<ContainerList>("/containers?limit=200", o),
-  container: (id: string, o: ReadOptions = {}) => request<Container>(`/containers/${enc(id)}`, o),
-  createContainer: (req: ContainerCreate) => request<ContainerCreated>("/containers", { method: "POST", body: req }),
+  templates: (o: NodeReadOptions = {}) => atNode<TemplateList>("/storage/templates?limit=200", o.node, readOnly(o)),
+  template: (id: string, o: NodeReadOptions = {}) => atNode<Template>(`/storage/templates/${enc(id)}`, o.node, readOnly(o)),
+  containers: (o: NodeReadOptions = {}) => atNode<ContainerList>("/containers?limit=200", o.node, readOnly(o)),
+  container: (id: string, o: ReadOptions = {}) => request<Container>(`/containers/${enc(id)}`, readOnly(o)),
+  containerServed: (id: string, o: ReadOptions = {}) => requestServed<Container>(`/containers/${enc(id)}`, readOnly(o)),
+  createContainer: (req: ContainerCreate, node?: string) =>
+    atNode<ContainerCreated>("/containers", node, { method: "POST", body: req }),
   updateContainer: (id: string, req: ContainerUpdate) => request<Task>(`/containers/${enc(id)}`, { method: "PUT", body: req }),
   deleteContainer: (id: string) => request<Task>(`/containers/${enc(id)}`, { method: "DELETE" }),
   containerAction: (id: string, action: ContainerActionName) =>
     request<Task>(`/containers/${enc(id)}/actions`, { method: "POST", body: { action } }),
   containerConsoleLog: (id: string, o: ReadOptions = {}) =>
-    request<ContainerConsoleLog>(`/containers/${enc(id)}/console-log`, o),
-  containerSnapshots: (id: string, o: ReadOptions = {}) => request<SnapshotList>(`/containers/${enc(id)}/snapshots`, o),
+    request<ContainerConsoleLog>(`/containers/${enc(id)}/console-log`, readOnly(o)),
+  containerSnapshots: (id: string, o: ReadOptions = {}) =>
+    request<SnapshotList>(`/containers/${enc(id)}/snapshots`, readOnly(o)),
   createContainerSnapshot: (id: string, req: SnapshotCreate) =>
     request<SnapshotCreated>(`/containers/${enc(id)}/snapshots`, { method: "POST", body: req }),
   rollbackContainerSnapshot: (id: string, snapId: string, req: SnapshotRollback) =>
@@ -378,8 +460,8 @@ export const api = {
 
   // The cluster as this node sees it (web run W1). Maintenance takes no
   // body; it is sent once per call and never repeated here (D5).
-  cluster: (o: ReadOptions = {}) => request<Cluster>("/cluster", o),
-  clusterGuests: (o: ReadOptions = {}) => request<ClusterGuestList>("/cluster/guests", o),
+  cluster: (o: ReadOptions = {}) => request<Cluster>("/cluster", readOnly(o)),
+  clusterGuests: (o: ReadOptions = {}) => request<ClusterGuestList>("/cluster/guests", readOnly(o)),
   setMaintenance: (name: string, on: boolean) =>
     request<ClusterMaintenance>(`/cluster/members/${enc(name)}/maintenance`, { method: on ? "POST" : "DELETE" }),
 };

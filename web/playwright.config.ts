@@ -48,7 +48,18 @@ export default defineConfig({
     ...devices["Desktop Chrome"],
     launchOptions: pinned,
   },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"], launchOptions: pinned } }],
+  // The setup project logs in once per role and keeps the sessions as
+  // storage state (e2e/auth.setup.ts); the tests reuse them (web run W2,
+  // D13).
+  projects: [
+    { name: "setup", testMatch: /auth\.setup\.ts$/, use: { launchOptions: pinned } },
+    {
+      name: "chromium",
+      testIgnore: /auth\.setup\.ts$/,
+      dependencies: ["setup"],
+      use: { ...devices["Desktop Chrome"], launchOptions: pinned },
+    },
+  ],
   webServer: external
     ? undefined
     : {

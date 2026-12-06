@@ -1,12 +1,18 @@
-import { api } from "@/api/client";
+import { Link, useParams } from "react-router";
+
+import { api, type ApiError } from "@/api/client";
 import { useQuery } from "@/api/hooks";
-import type { Hardware } from "@/api/types";
-import { useSystem } from "@/app/system";
+import type { ClusterMember, Hardware } from "@/api/types";
+import { useClusterNodes, useQueryAt } from "@/app/node";
+import { useHomeSystem } from "@/app/system";
+import { describeError } from "@/components/errors";
+import { ChevronLeftIcon } from "@/components/icons";
 import { ErrorNotice, Fact, Facts, LoadingCards, Meter, PageHeader, RefreshButton } from "@/components/page";
-import { CapabilityBadge, PoolHealthBadge } from "@/components/status";
+import { CapabilityBadge, HealthBadge, PoolHealthBadge } from "@/components/status";
+import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { formatBytes, formatDateTime, percent } from "@/lib/format";
+import { buildOf, formatBytes, formatDateTime, percent } from "@/lib/format";
 
 function yesNo(v: boolean): string {
   return v ? "yes" : "no";
@@ -139,7 +145,7 @@ function HardwareView({ hw }: { hw: Hardware }) {
           <p className="mb-3 text-sm text-foreground/80">{zfs.reason}</p>
           {zfs.pools_error ? <p className="mb-3 text-sm text-bad">{zfs.pools_error}</p> : null}
           {pools.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No pools are imported on this node.</p>
+            <p className="text-sm text-muted-foreground">No pools are imported on the node.</p>
           ) : (
             <Table>
               <TableHeader>
@@ -188,25 +194,145 @@ function HardwareView({ hw }: { hw: Hardware }) {
   );
 }
 
-export function NodesPage() {
-  // Only the local node exists in this release; its ID comes from /system.
-  const system = useSystem();
-  const nodeId = system.data?.node_id;
-  const hardware = useQuery(nodeId ? `hardware:${nodeId}` : null, (o) => api.hardware(nodeId ?? "", o), {
+/** A member's row: its build and health read from that node (web run W2, D9). */
+function MemberRow({ member, home }: { member: ClusterMember; home: boolean }) {
+  const homeSystem = useHomeSystem();
+  // The node logged in to is read without the parameter, from the shell's
+  // poll; every other member by its name, on its own: a member that cannot
+  // be read holds back no other row.
+  const other = useQueryAt(home ? undefined : member.name, home ? null : "system", (o) => api.system(o), {
     refreshMs: 30_000,
   });
+  const system = home ? homeSystem : other;
+  const sys = system.data;
+  const error = system.error;
+  // The hardware is asked by the agent's node ID. On an installed host the
+  // member ID is that ID (skep-cluster init takes it from the agent); for
+  // this node the agent's own is used, which the local development stack
+  // (whose test cluster makes its own ID) needs too.
+  const hardwareId = home ? (homeSystem.data?.node_id ?? member.id) : member.id;
+  return (
+    <TableRow data-testid={`node-${member.name}`}>
+      <TableCell>
+        <Link to={`/nodes/${encodeURIComponent(hardwareId)}`} className="font-medium hover:underline" title="Hardware and capabilities">
+          {member.name}
+        </Link>
+        {home ? <span className="ml-1 text-xs text-muted-foreground">(this node)</span> : null}
+        {sys ? <div className="text-xs text-muted-foreground">{sys.hostname}</div> : null}
+      </TableCell>
+      <TableCell>{member.state}</TableCell>
+      <TableCell>{member.voter ? "yes" : "no"}</TableCell>
+      <TableCell>{member.maintenance ? <Badge tone="warn">maintenance</Badge> : "no"}</TableCell>
+      {error && !sys ? (
+        <TableCell colSpan={2} data-testid="node-row-error">
+          <NodeReadError error={error} />
+        </TableCell>
+      ) : (
+        <>
+          <TableCell className="font-mono text-xs" data-testid="node-build">
+            {sys?.skep ? buildOf(sys.skep) : system.loading ? "…" : ""}
+          </TableCell>
+          <TableCell data-testid="node-health">
+            {sys ? <HealthBadge status={sys.health?.status} /> : null}
+            {error ? <NodeReadError error={error} stale /> : null}
+          </TableCell>
+        </>
+      )}
+    </TableRow>
+  );
+}
 
-  const hw = hardware.data;
-  const error = system.error ?? hardware.error;
+/** Why a member cannot be read, in its row. */
+function NodeReadError({ error, stale }: { error: ApiError; stale?: boolean }) {
+  const { title, text } = describeError(error);
+  return (
+    <span className="text-xs">
+      <span className="font-medium text-bad">{title}</span>
+      <span className="block text-muted-foreground">
+        {text}
+        {stale ? " Showing the last data received." : ""}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * The Nodes page (web run W2, D9): every member of the cluster with its
+ * state, vote and maintenance from GET /cluster, and its build and health
+ * read from that node. Without the cluster (a role without system:read, or
+ * skep-cluster not answering) it lists the node logged in to alone.
+ */
+export function NodesPage() {
+  const { cluster, members, homeId, homeName } = useClusterNodes();
+  const home = useHomeSystem();
+  const rows: { member: ClusterMember; home: boolean }[] =
+    members.length > 0
+      ? members.map((m) => ({ member: m, home: m.id === homeId || m.name === homeName }))
+      : home.data
+        ? [
+            {
+              member: { id: home.data.node_id, name: home.data.hostname, state: "", address: "", pin: "", voter: false, maintenance: false },
+              home: true,
+            },
+          ]
+        : [];
   const reload = () => {
-    system.reload();
-    hardware.reload();
+    cluster?.reload();
+    home.reload();
   };
-
   return (
     <>
       <PageHeader
         title="Nodes"
+        description="Every member of the cluster. The build and the health are read from each node; open one for its hardware."
+        actions={<RefreshButton onClick={reload} updatedAt={cluster?.updatedAt ?? home.updatedAt} />}
+      />
+      {cluster?.error && members.length === 0 ? (
+        <ErrorNotice error={cluster.error} onRetry={reload} className="mb-4" />
+      ) : null}
+      {rows.length === 0 && !cluster?.error ? <LoadingCards count={1} /> : null}
+      {rows.length > 0 ? (
+        <Card>
+          <CardContent className="px-2 pt-2 pb-2">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Node</TableHead>
+                  <TableHead>State</TableHead>
+                  <TableHead>Voter</TableHead>
+                  <TableHead>Maintenance</TableHead>
+                  <TableHead>Build</TableHead>
+                  <TableHead>Health</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map((r) => (
+                  <MemberRow key={r.member.id} member={r.member} home={r.home} />
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      ) : null}
+    </>
+  );
+}
+
+/** One node's hardware and capabilities, discovered read-only on that node. */
+export function NodeHardwarePage() {
+  const { id = "" } = useParams();
+  const { nameOf } = useClusterNodes();
+  const hardware = useQuery(id ? `hardware:${id}` : null, (o) => api.hardware(id, o), { refreshMs: 30_000 });
+  const hw = hardware.data;
+  const name = nameOf(id);
+  return (
+    <>
+      <Link to="/nodes" className="mb-3 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+        <ChevronLeftIcon className="size-3.5" />
+        All nodes
+      </Link>
+      <PageHeader
+        title={name ? `${name}: hardware` : "Hardware"}
         description={
           hw ? (
             <>
@@ -214,13 +340,13 @@ export function NodesPage() {
               {hw.host.os.release} · discovered {formatDateTime(hw.collected_at)}
             </>
           ) : (
-            "Hardware and capabilities of the local node, discovered read-only."
+            "Hardware and capabilities of the node, discovered read-only."
           )
         }
-        actions={<RefreshButton onClick={reload} updatedAt={hardware.updatedAt} />}
+        actions={<RefreshButton onClick={hardware.reload} updatedAt={hardware.updatedAt} />}
       />
-      {error ? <ErrorNotice error={error} onRetry={reload} stale={hw !== undefined} /> : null}
-      {!hw && !error ? <LoadingCards count={4} /> : null}
+      {hardware.error ? <ErrorNotice error={hardware.error} onRetry={hardware.reload} stale={hw !== undefined} /> : null}
+      {!hw && !hardware.error ? <LoadingCards count={4} /> : null}
       {hw ? <HardwareView hw={hw} /> : null}
     </>
   );

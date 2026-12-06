@@ -6,6 +6,7 @@ import { PageBoundary } from "@/components/page-boundary";
 import { useConnectivity } from "@/app/connectivity";
 import { useNoQuorum } from "@/app/quorum";
 import { visibleNav } from "@/app/navigation";
+import { NodeSelectionProvider, useClusterNodes, useNodePath } from "@/app/node";
 import { sessionWarning, useIdentity, useSession, type SessionWarning } from "@/app/session";
 import { useSystem } from "@/app/system";
 import { useTheme } from "@/app/theme";
@@ -23,15 +24,19 @@ import {
 import { HealthBadge } from "@/components/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { formatDateTime } from "@/lib/format";
+import { Select } from "@/components/ui/input";
+import { buildOf, formatDateTime } from "@/lib/format";
+import type { ClusterMember } from "@/api/types";
 import { cn } from "@/lib/utils";
 
 function Sidebar({ onNavigate }: { onNavigate: () => void }) {
   const { can } = useSession();
   const groups = visibleNav(can);
+  // The node pages' links keep the selected node (web run W2, D2).
+  const at = useNodePath();
   return (
     <nav aria-label="Sections" className="flex h-full flex-col gap-6 overflow-y-auto px-3 py-4">
-      <Link to="/" onClick={onNavigate} className="flex items-center gap-2.5 px-2">
+      <Link to={at("/")} onClick={onNavigate} className="flex items-center gap-2.5 px-2">
         <span className="grid size-8 place-items-center rounded-md bg-primary text-primary-foreground">
           <SkepMark className="size-5" />
         </span>
@@ -47,7 +52,7 @@ function Sidebar({ onNavigate }: { onNavigate: () => void }) {
             {group.items.map((item) => (
               <li key={item.path}>
                 <NavLink
-                  to={item.path}
+                  to={at(item.path)}
                   end={item.path === "/"}
                   onClick={onNavigate}
                   className={({ isActive }) =>
@@ -161,9 +166,53 @@ function AccountMenu() {
   );
 }
 
+/** How a member is named in the selector (web run W2, D1). */
+export function memberLabel(m: ClusterMember, homeName: string | undefined): string {
+  const marks: string[] = [];
+  if (m.name === homeName) marks.push("this node");
+  if (m.state === "joining") marks.push("joining");
+  else if (m.state === "removing") marks.push("being removed");
+  else if (m.state !== "member") marks.push(m.state);
+  if (m.maintenance) marks.push("maintenance");
+  return marks.length ? `${m.name} (${marks.join(", ")})` : m.name;
+}
+
+/**
+ * The node selector (web run W2, D1): the cluster's members by name, the
+ * node logged in to first chosen. A cluster of one has nothing to choose:
+ * its host name is shown as before.
+ */
+function NodeSelector({ hostname }: { hostname: string | undefined }) {
+  const { members, homeName, selected, select } = useClusterNodes();
+  if (members.length < 2) {
+    return <span className="truncate text-sm font-medium">{hostname ?? "this node"}</span>;
+  }
+  const value = selected ?? homeName ?? "";
+  const unknown = selected !== undefined && !members.some((m) => m.name === selected);
+  return (
+    <Select
+      aria-label="Node"
+      data-testid="node-selector"
+      value={value}
+      onChange={(e) => select(e.target.value)}
+      className="h-8 w-auto max-w-56 py-0 text-sm font-medium"
+    >
+      {unknown ? <option value={selected}>{selected} (not a member)</option> : null}
+      {members.map((m) => (
+        <option key={m.id} value={m.name}>
+          {memberLabel(m, homeName)}
+        </option>
+      ))}
+    </Select>
+  );
+}
+
 function TopBar({ onMenu }: { onMenu: () => void }) {
   const { theme, setChoice } = useTheme();
+  // The selected node's system document (web run W2, D3).
   const system = useSystem();
+  const { members } = useClusterNodes();
+  const at = useNodePath();
   const sys = system.data;
   const health = sys?.health;
 
@@ -173,11 +222,17 @@ function TopBar({ onMenu }: { onMenu: () => void }) {
         <MenuIcon />
       </Button>
 
-      <div className="flex min-w-0 items-center gap-2.5">
-        <span className="truncate text-sm font-medium">{sys ? sys.hostname : "this node"}</span>
+      <div className="flex min-w-0 items-center gap-2.5" data-testid="top-node">
+        <NodeSelector hostname={sys?.hostname} />
+        {sys && members.length >= 2 ? (
+          <span className="truncate text-sm" data-testid="top-hostname">
+            {sys.hostname}
+          </span>
+        ) : null}
         {sys ? (
-          <span className="hidden text-xs text-muted-foreground sm:inline">
+          <span className="hidden text-xs text-muted-foreground sm:inline" data-testid="top-build">
             {sys.os.name} {sys.os.release}
+            {members.length >= 2 && sys.skep ? ` · ${buildOf(sys.skep)}` : ""}
           </span>
         ) : null}
         {sys && !sys.production_host ? (
@@ -189,7 +244,7 @@ function TopBar({ onMenu }: { onMenu: () => void }) {
 
       <div className="ml-auto flex items-center gap-2">
         {health && health.status !== "ok" ? (
-          <Link to="/" className="inline-flex" title="See the health checks on the dashboard">
+          <Link to={at("/")} className="inline-flex" title="See the health checks on the dashboard">
             <HealthBadge status={health.status} />
           </Link>
         ) : (
@@ -323,39 +378,41 @@ export function AppShell() {
   }, [menuOpen]);
 
   return (
-    <div className="flex h-dvh overflow-hidden">
-      <aside className="hidden w-60 shrink-0 border-r bg-sidebar lg:block">
-        <Sidebar onNavigate={() => undefined} />
-      </aside>
+    <NodeSelectionProvider>
+      <div className="flex h-dvh overflow-hidden">
+        <aside className="hidden w-60 shrink-0 border-r bg-sidebar lg:block">
+          <Sidebar onNavigate={() => undefined} />
+        </aside>
 
-      {menuOpen ? (
-        <div className="fixed inset-0 z-40 lg:hidden">
-          <button
-            type="button"
-            className="absolute inset-0 bg-black/40"
-            aria-label="Close navigation"
-            onClick={() => setMenuOpen(false)}
-          />
-          <aside className="relative h-full w-64 border-r bg-sidebar shadow-xl">
-            <Sidebar onNavigate={() => setMenuOpen(false)} />
-          </aside>
-        </div>
-      ) : null}
-
-      <div className="flex min-w-0 flex-1 flex-col">
-        <TopBar onMenu={() => setMenuOpen(true)} />
-        <ConnectivityBanner />
-        <DegradedSessionBanner />
-        <NoQuorumBanner />
-        <SessionNotice />
-        <main className="flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6">
-            <PageBoundary resetKey={location.pathname}>
-              <Outlet />
-            </PageBoundary>
+        {menuOpen ? (
+          <div className="fixed inset-0 z-40 lg:hidden">
+            <button
+              type="button"
+              className="absolute inset-0 bg-black/40"
+              aria-label="Close navigation"
+              onClick={() => setMenuOpen(false)}
+            />
+            <aside className="relative h-full w-64 border-r bg-sidebar shadow-xl">
+              <Sidebar onNavigate={() => setMenuOpen(false)} />
+            </aside>
           </div>
-        </main>
+        ) : null}
+
+        <div className="flex min-w-0 flex-1 flex-col">
+          <TopBar onMenu={() => setMenuOpen(true)} />
+          <ConnectivityBanner />
+          <DegradedSessionBanner />
+          <NoQuorumBanner />
+          <SessionNotice />
+          <main className="flex-1 overflow-y-auto">
+            <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6">
+              <PageBoundary resetKey={location.pathname}>
+                <Outlet />
+              </PageBoundary>
+            </div>
+          </main>
+        </div>
       </div>
-    </div>
+    </NodeSelectionProvider>
   );
 }

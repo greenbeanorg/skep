@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from "react";
 
 import { api, toApiError, type ApiError } from "@/api/client";
-import { useQuery } from "@/api/hooks";
+import { useNodeQuery } from "@/app/node";
+import { useNodeScope } from "@/app/nodescope";
 import type { VMCreate, VMCreated } from "@/api/types";
 import { useSystem } from "@/app/system";
 import { InlineError } from "@/components/errors";
@@ -22,9 +23,11 @@ const MIN_DISK = 16 << 20;
  * NICs), and skepctl can send it.
  */
 export function CreateVMDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (c: VMCreated) => void }) {
+  // The node the VM is created on, and what it offers (web run W2, D7).
+  const { node, label } = useNodeScope();
   const system = useSystem();
-  const pools = useQuery("storage:pools", (o) => api.storagePools(o));
-  const media = useQuery("storage:media", (o) => api.media(o));
+  const pools = useNodeQuery("storage:pools", (o) => api.storagePools(o));
+  const media = useNodeQuery("storage:media", (o) => api.media(o));
   const bridges = system.data?.bhyve?.bridges ?? [];
   const maxCPUs = system.data?.bhyve?.max_vcpus_per_vm || 1;
 
@@ -67,7 +70,7 @@ export function CreateVMDialog({ onClose, onCreated }: { onClose: () => void; on
     setBusy(true);
     setError(undefined);
     try {
-      onCreated(await api.createVM(req));
+      onCreated(await api.createVM(req, node));
     } catch (err) {
       const apiErr = toApiError(err);
       const hint = vmErrorHint(apiErr.code);
@@ -81,7 +84,7 @@ export function CreateVMDialog({ onClose, onCreated }: { onClose: () => void; on
     <Dialog
       open
       onClose={onClose}
-      title="Create a virtual machine"
+      title={label ? `Create VM on ${label}` : "Create a virtual machine"}
       description="A bhyve guest with UEFI firmware, a disk on ZFS, and a serial console. Disks and network interfaces are fixed once it is created."
     >
       <form onSubmit={submit} className="space-y-4" noValidate>
