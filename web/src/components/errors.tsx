@@ -7,17 +7,12 @@ export const FORWARD_CODES = ["node_unreachable", "node_behind", "node_clock_ske
 
 /**
  * The request named a node no member has (a stale address): 404 not_found
- * from the forwarding check. The 404 carries no detail the client can test,
- * so this matches the server's message, "no node is named <ref> in this
- * cluster" (internal/api/forward.go). TestNodeParameterOnEveryNodeRoute in
- * internal/api/forward_routes_test.go (the cases "unknown name" and
- * "unknown ID", about line 295) pins that message: change both together.
- * docs/backlog.md has the row to give the 404 a testable detail instead.
+ * from the forwarding check, with details.reason "unknown_node" and
+ * details.node the name or ID as it was asked (internal/api/forward.go).
+ * Recognised by the reason alone, never by the message.
  */
 export function isUnknownNode(error: ApiError): boolean {
-  return (
-    error.node !== undefined && error.status === 404 && error.code === "not_found" && /^no node is named /.test(error.message)
-  );
+  return error.status === 404 && error.code === "not_found" && error.details?.reason === "unknown_node";
 }
 
 /** Whether an error is about the node a request named: a forward that failed, or an unknown node. */
@@ -86,9 +81,17 @@ export function describeError(error: ApiError): { title: string; text: string } 
   const forward = describeForward(error);
   if (forward) return forward;
   if (isUnknownNode(error)) {
+    const asked = error.details?.node;
+    const node = error.node || (typeof asked === "string" && asked !== "" ? asked : undefined);
+    if (node === undefined) {
+      return {
+        title: "No such node",
+        text: "The address names a node that is not a member of this cluster: the link may be out of date.",
+      };
+    }
     return {
-      title: `No node is named ${error.node}`,
-      text: `The address names ${error.node}, which is not a member of this cluster: the link may be out of date.`,
+      title: `No node is named ${node}`,
+      text: `The address names ${node}, which is not a member of this cluster: the link may be out of date.`,
     };
   }
   if (error.code === "cluster_refused") {

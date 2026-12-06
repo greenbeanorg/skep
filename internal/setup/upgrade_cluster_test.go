@@ -228,10 +228,12 @@ func TestUpgradeImport(t *testing.T) {
 		!slices.ContainsFunc(h.calls, func(c string) bool { return strings.Contains(c, "import-users") }) {
 		t.Fatalf("%v %v", err, h.calls)
 	}
-	// It stays so: no import, and the reason printed.
+	// It stays so: no import, and the reason printed. (The status settled
+	// at skep_cluster's restart, which upgrade waits for, and reads
+	// "membership file" again from skep_api's start on.)
 	u, h = newUpgrade(t)
 	h.importState = "pending"
-	h.view.AcceptedBy = "membership file"
+	h.on["service skep_api start"] = func() { h.view.AcceptedBy = "membership file" }
 	out.Reset()
 	u.Out = &out
 	if err := u.Upgrade(context.Background()); err != nil ||

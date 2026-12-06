@@ -476,7 +476,30 @@ it:
 6. stops `skep_cluster` if it runs, starts it, checks its pid file
    (`/var/run/skep/cluster.pid`), that it runs the installed file at the
    new build, and that within 60 s its status shows the new build, a state
-   machine that is not stopped and a leader. Then the postponed backup: if
+   machine that is not stopped and a leader; without them the upgrade
+   fails here (exit 4, see below). Within the same 60 s it then waits for
+   a settled status: a cluster ID, an up-to-date state machine, the member
+   list from the state machine (not the membership file) and this node in
+   it. A restarted member hears the leader before it has applied the
+   cluster's log, and until then its status shows no cluster ID, no
+   members and a health of `unavailable`. Only then it prints the line
+   `skep_cluster: cluster <ID>, <n> member(s), leader known, health <status>`.
+   A health of `unavailable` is read again every second for up to 5 s
+   (within the 60 s) before it counts, and the first settled status with
+   another health is the one printed. Two outcomes are reported at the end
+   while the remaining steps still run, and the upgrade ends with exit 4
+   saying that it need not run again and to check `skep-cluster status`:
+   - a leader, but no settled status when the 60 s end: the line as it
+     is, then `skep_cluster: the status did not settle within 1m0s:` and
+     what is still missing;
+   - a settled status whose health is `unavailable`: the line, then
+     `skep_cluster: health unavailable:` and each failing critical check
+     by name with its text, as `skep-cluster status -json` gives them
+     (for example a clock more than 15 s off, or an address that is not
+     this host's).
+   A health of `degraded` is printed and changes nothing. A node that is
+   joining (its line ends `joining (<phase>)`) is printed at its first
+   status with a leader, as before. Then the postponed backup: if
    it fails, the remaining steps still run and upgrade ends with exit 4
    ("run skep-cluster db backup as root");
 7. starts `skep_api` (after a drain: stops and starts it) and checks it the

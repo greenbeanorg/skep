@@ -273,9 +273,12 @@ export interface paths {
                  * @description The node the request is about, by node ID or name (for a task, its
                  *     `node_id`). This node's own ID or name, or no parameter, serves the
                  *     request here; another member's forwards it (`Skep-Node` names it);
-                 *     a name or ID no member has is `404`; a member that cannot be
-                 *     forwarded to is `503 node_unreachable`. Every route about a node
-                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
@@ -3137,9 +3140,12 @@ export interface components {
          * @description The node the request is about, by node ID or name (for a task, its
          *     `node_id`). This node's own ID or name, or no parameter, serves the
          *     request here; another member's forwards it (`Skep-Node` names it);
-         *     a name or ID no member has is `404`; a member that cannot be
-         *     forwarded to is `503 node_unreachable`. Every route about a node
-         *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+         *     a name or ID no member has is `404 not_found` with
+         *     `details.reason` `unknown_node` and `details.node` the parameter
+         *     as it was given (a client tests the reason, not the message); a
+         *     member that cannot be forwarded to is `503 node_unreachable`.
+         *     Every route about a node takes it but `/nodes/{id}/hardware`,
+         *     whose path names the node. A
          *     create is handed over whole: the named node reserves the name and
          *     owns the guest. A route that names a guest takes none (the guest's
          *     owner serves it), nor does one that is never forwarded: `400
@@ -3382,9 +3388,12 @@ export interface operations {
                  * @description The node the request is about, by node ID or name (for a task, its
                  *     `node_id`). This node's own ID or name, or no parameter, serves the
                  *     request here; another member's forwards it (`Skep-Node` names it);
-                 *     a name or ID no member has is `404`; a member that cannot be
-                 *     forwarded to is `503 node_unreachable`. Every route about a node
-                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
@@ -3476,9 +3485,12 @@ export interface operations {
                  * @description The node the request is about, by node ID or name (for a task, its
                  *     `node_id`). This node's own ID or name, or no parameter, serves the
                  *     request here; another member's forwards it (`Skep-Node` names it);
-                 *     a name or ID no member has is `404`; a member that cannot be
-                 *     forwarded to is `503 node_unreachable`. Every route about a node
-                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
@@ -3536,9 +3548,12 @@ export interface operations {
                  * @description The node the request is about, by node ID or name (for a task, its
                  *     `node_id`). This node's own ID or name, or no parameter, serves the
                  *     request here; another member's forwards it (`Skep-Node` names it);
-                 *     a name or ID no member has is `404`; a member that cannot be
-                 *     forwarded to is `503 node_unreachable`. Every route about a node
-                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
@@ -3592,9 +3607,12 @@ export interface operations {
                  * @description The node the request is about, by node ID or name (for a task, its
                  *     `node_id`). This node's own ID or name, or no parameter, serves the
                  *     request here; another member's forwards it (`Skep-Node` names it);
-                 *     a name or ID no member has is `404`; a member that cannot be
-                 *     forwarded to is `503 node_unreachable`. Every route about a node
-                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
@@ -3850,9 +3868,12 @@ export interface operations {
                  * @description The node the request is about, by node ID or name (for a task, its
                  *     `node_id`). This node's own ID or name, or no parameter, serves the
                  *     request here; another member's forwards it (`Skep-Node` names it);
-                 *     a name or ID no member has is `404`; a member that cannot be
-                 *     forwarded to is `503 node_unreachable`. Every route about a node
-                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
@@ -3905,9 +3926,12 @@ export interface operations {
                  * @description The node the request is about, by node ID or name (for a task, its
                  *     `node_id`). This node's own ID or name, or no parameter, serves the
                  *     request here; another member's forwards it (`Skep-Node` names it);
-                 *     a name or ID no member has is `404`; a member that cannot be
-                 *     forwarded to is `503 node_unreachable`. Every route about a node
-                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
@@ -4376,9 +4400,12 @@ export interface operations {
                  * @description The node the request is about, by node ID or name (for a task, its
                  *     `node_id`). This node's own ID or name, or no parameter, serves the
                  *     request here; another member's forwards it (`Skep-Node` names it);
-                 *     a name or ID no member has is `404`; a member that cannot be
-                 *     forwarded to is `503 node_unreachable`. Every route about a node
-                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
@@ -4427,9 +4454,12 @@ export interface operations {
                  * @description The node the request is about, by node ID or name (for a task, its
                  *     `node_id`). This node's own ID or name, or no parameter, serves the
                  *     request here; another member's forwards it (`Skep-Node` names it);
-                 *     a name or ID no member has is `404`; a member that cannot be
-                 *     forwarded to is `503 node_unreachable`. Every route about a node
-                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
@@ -4484,9 +4514,12 @@ export interface operations {
                  * @description The node the request is about, by node ID or name (for a task, its
                  *     `node_id`). This node's own ID or name, or no parameter, serves the
                  *     request here; another member's forwards it (`Skep-Node` names it);
-                 *     a name or ID no member has is `404`; a member that cannot be
-                 *     forwarded to is `503 node_unreachable`. Every route about a node
-                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
@@ -4535,9 +4568,12 @@ export interface operations {
                  * @description The node the request is about, by node ID or name (for a task, its
                  *     `node_id`). This node's own ID or name, or no parameter, serves the
                  *     request here; another member's forwards it (`Skep-Node` names it);
-                 *     a name or ID no member has is `404`; a member that cannot be
-                 *     forwarded to is `503 node_unreachable`. Every route about a node
-                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
@@ -4588,9 +4624,12 @@ export interface operations {
                  * @description The node the request is about, by node ID or name (for a task, its
                  *     `node_id`). This node's own ID or name, or no parameter, serves the
                  *     request here; another member's forwards it (`Skep-Node` names it);
-                 *     a name or ID no member has is `404`; a member that cannot be
-                 *     forwarded to is `503 node_unreachable`. Every route about a node
-                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
@@ -4645,9 +4684,12 @@ export interface operations {
                  * @description The node the request is about, by node ID or name (for a task, its
                  *     `node_id`). This node's own ID or name, or no parameter, serves the
                  *     request here; another member's forwards it (`Skep-Node` names it);
-                 *     a name or ID no member has is `404`; a member that cannot be
-                 *     forwarded to is `503 node_unreachable`. Every route about a node
-                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
@@ -4698,9 +4740,12 @@ export interface operations {
                  * @description The node the request is about, by node ID or name (for a task, its
                  *     `node_id`). This node's own ID or name, or no parameter, serves the
                  *     request here; another member's forwards it (`Skep-Node` names it);
-                 *     a name or ID no member has is `404`; a member that cannot be
-                 *     forwarded to is `503 node_unreachable`. Every route about a node
-                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
@@ -4751,9 +4796,12 @@ export interface operations {
                  * @description The node the request is about, by node ID or name (for a task, its
                  *     `node_id`). This node's own ID or name, or no parameter, serves the
                  *     request here; another member's forwards it (`Skep-Node` names it);
-                 *     a name or ID no member has is `404`; a member that cannot be
-                 *     forwarded to is `503 node_unreachable`. Every route about a node
-                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
@@ -4804,9 +4852,12 @@ export interface operations {
                  * @description The node the request is about, by node ID or name (for a task, its
                  *     `node_id`). This node's own ID or name, or no parameter, serves the
                  *     request here; another member's forwards it (`Skep-Node` names it);
-                 *     a name or ID no member has is `404`; a member that cannot be
-                 *     forwarded to is `503 node_unreachable`. Every route about a node
-                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
@@ -5508,9 +5559,12 @@ export interface operations {
                  * @description The node the request is about, by node ID or name (for a task, its
                  *     `node_id`). This node's own ID or name, or no parameter, serves the
                  *     request here; another member's forwards it (`Skep-Node` names it);
-                 *     a name or ID no member has is `404`; a member that cannot be
-                 *     forwarded to is `503 node_unreachable`. Every route about a node
-                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400
@@ -5559,9 +5613,12 @@ export interface operations {
                  * @description The node the request is about, by node ID or name (for a task, its
                  *     `node_id`). This node's own ID or name, or no parameter, serves the
                  *     request here; another member's forwards it (`Skep-Node` names it);
-                 *     a name or ID no member has is `404`; a member that cannot be
-                 *     forwarded to is `503 node_unreachable`. Every route about a node
-                 *     takes it but `/nodes/{id}/hardware`, whose path names the node. A
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
                  *     create is handed over whole: the named node reserves the name and
                  *     owns the guest. A route that names a guest takes none (the guest's
                  *     owner serves it), nor does one that is never forwarded: `400

@@ -18,6 +18,7 @@ import (
 
 	"github.com/greenbeanorg/skep/internal/agentproto"
 	"github.com/greenbeanorg/skep/internal/database"
+	"github.com/greenbeanorg/skep/pkg/models"
 	"github.com/greenbeanorg/skep/pkg/version"
 )
 
@@ -107,9 +108,9 @@ func (h *upgradeHost) Run(ctx context.Context, c Cmd) (string, error) {
 			v := h.view
 			v.Build = h.clusterBuild
 			b, _ := json.Marshal(struct {
-				Status ClusterView       `json:"status"`
-				Health map[string]string `json:"health"`
-			}{v, map[string]string{"status": v.Health}})
+				Status ClusterView   `json:"status"`
+				Health models.Health `json:"health"`
+			}{v, models.Health{Status: v.Health, Checks: v.HealthChecks}})
 			return string(b), nil
 		}
 		if len(c.Args) > 1 && c.Args[0] == "db" {

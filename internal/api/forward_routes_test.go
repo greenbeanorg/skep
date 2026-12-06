@@ -329,6 +329,15 @@ func TestNodeParameterOnEveryNodeRoute(t *testing.T) {
 			default:
 				ok = rec.Code == c.want && forwarded == 0 && local == 0 && strings.Contains(rec.Body.String(), c.text)
 			}
+			// The unknown node's 404 carries details.reason and
+			// details.node (the client tests the reason); its message
+			// stays as it was. No other answer carries the reason.
+			reason, node, message, details := errorDetails(rec.Body.Bytes())
+			if c.text == "no node is named" {
+				ok = ok && reason == reasonUnknownNode && node == c.node && details == 2 && message == "no node is named "+c.node+" in this cluster"
+			} else if reason == reasonUnknownNode {
+				ok = false
+			}
 			if !ok {
 				t.Errorf("%s %s, %s: %d, %d forwards, %d agent calls: %s", rt.method, rt.path, c.name, rec.Code, forwarded, local, rec.Body)
 			}
@@ -473,6 +482,21 @@ func TestEveryGuestRouteByOwner(t *testing.T) {
 	}
 }
 
+// errorDetails reads an error answer's details.reason, details.node, its
+// message and how many details it has.
+func errorDetails(body []byte) (reason, node, message string, n int) {
+	var doc struct {
+		Error struct {
+			Message string         `json:"message"`
+			Details map[string]any `json:"details"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(body, &doc)
+	reason, _ = doc.Error.Details["reason"].(string)
+	node, _ = doc.Error.Details["node"].(string)
+	return reason, node, doc.Error.Message, len(doc.Error.Details)
+}
+
 // D4: the hardware route goes by the ID in its path.
 func TestHardwareByPathNode(t *testing.T) {
 	e := shared(t)
@@ -502,7 +526,10 @@ func TestHardwareByPathNode(t *testing.T) {
 			c.set(r)
 		}
 		rec := e.serve(r.h, request{method: http.MethodGet, path: Prefix + "/nodes/" + c.id + "/hardware", role: auth.RoleViewer})
-		if rec.Code != c.code || (r.f.count() == 1) != c.forward || (c.forward && rec.Header().Get(models.NodeHeader) != fwStar) {
+		// An ID no member has is the agent's own 404, not the unknown
+		// node's: it carries no reason.
+		reason, _, _, _ := errorDetails(rec.Body.Bytes())
+		if rec.Code != c.code || (r.f.count() == 1) != c.forward || (c.forward && rec.Header().Get(models.NodeHeader) != fwStar) || reason != "" {
 			t.Errorf("%s: %d, %d forwards: %s", c.name, rec.Code, r.f.count(), rec.Body)
 		}
 	}

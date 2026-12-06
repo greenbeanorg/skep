@@ -523,8 +523,12 @@ func (u *Upgrader) Upgrade(ctx context.Context) error {
 				"Clear the journal with skep-setup rollback if it is unfinished, then run skep-setup upgrade again")
 		}
 	}
-	// 8. Restart skep_cluster as the new build and wait for a leader.
-	if err := u.restartCluster(nctx, want); err != nil {
+	// 8. Restart skep_cluster as the new build and wait for a leader,
+	// then for a settled status. A status that did not settle, or a
+	// health that is unavailable, is reported at the end; the remaining
+	// steps run.
+	notReady, err := u.restartCluster(nctx, want)
+	if err != nil {
 		return clusterDown(fmt.Sprintf("skep_agent runs %s, but skep_cluster did not come up as it: %v (backups in %s)", want, err, dir),
 			"service skep_cluster status, skep-cluster status, and skep-cluster's log (/var/log/daemon.log)",
 			"Running skep-setup upgrade again is safe: it restarts skep_cluster again, but does not fix the cause")
@@ -540,18 +544,38 @@ func (u *Upgrader) Upgrade(ctx context.Context) error {
 		}
 	}
 	err = u.finish(nctx, want, dir, agentAnswered)
-	if backupFailed == "" {
+	var later []UpgradeIncomplete
+	if notReady != nil {
+		later = append(later, *notReady)
+	}
+	if backupFailed != "" {
+		later = append(later, UpgradeIncomplete{Problem: "the cluster store was not backed up: run skep-cluster db backup as root",
+			Check: "why the backup failed: " + backupFailed, Again: "Upgrade need not run again; the backup command alone is enough"})
+	}
+	return reportLater(err, later)
+}
+
+// reportLater adds what steps 8 and 8b found, which did not stop the
+// upgrade, to finish's outcome: to its problem when it is incomplete,
+// otherwise as an incomplete outcome of its own.
+func reportLater(err error, later []UpgradeIncomplete) error {
+	if len(later) == 0 {
 		return err
 	}
-	const notBackedUp = "the cluster store was not backed up: run skep-cluster db backup as root"
 	var inc *UpgradeIncomplete
 	if errors.As(err, &inc) {
-		inc.Problem += "; and " + notBackedUp
+		for _, l := range later {
+			inc.Problem += "; and " + l.Problem
+		}
 		return inc
 	}
-	return &UpgradeIncomplete{Problem: "the services run the new build, but " + notBackedUp,
-		Check: "why the backup failed: " + backupFailed,
-		Again: "Upgrade need not run again; the backup command alone is enough"}
+	out := UpgradeIncomplete{Problem: "the services run the new build, but " + later[0].Problem, Check: later[0].Check, Again: later[0].Again}
+	for _, l := range later[1:] {
+		out.Problem += "; and " + l.Problem
+		out.Check += "; " + l.Check
+		out.Again = l.Again
+	}
+	return &out
 }
 
 // finish is the upgrade's last steps: skep_api, the agent's socket and
@@ -826,27 +850,101 @@ func (u *Upgrader) addClusterEnable(ctx context.Context) error {
 
 // restartCluster stops skep_cluster if it runs, starts it, checks it runs
 // the installed file at the new build, and waits for its status to show
-// the new build, a state machine that is not stopped and a leader.
-func (u *Upgrader) restartCluster(ctx context.Context, want string) error {
+// the new build, a state machine that is not stopped and a leader: an
+// error otherwise. Then, for a node that is neither joining nor removed,
+// it waits within the same time for a settled status (notSettled) before
+// it prints the line. notReady, when set, is what the end of the upgrade
+// reports: the status did not settle in time, or it settled with a health
+// that stayed unavailable (recheckHealth).
+func (u *Upgrader) restartCluster(ctx context.Context, want string) (notReady *UpgradeIncomplete, err error) {
 	u.printf("  service skep_cluster stop\n")
 	if err := stopService(ctx, u.Runner, "skep_cluster", u.printf); err != nil {
-		return fmt.Errorf("stop skep_cluster: %w", err)
+		return nil, fmt.Errorf("stop skep_cluster: %w", err)
 	}
 	if _, err := u.Runner.Run(ctx, Cmd{Name: cmdService, Args: []string{"skep_cluster", "start"}}); err != nil {
-		return fmt.Errorf("start skep_cluster: %w", err)
+		return nil, fmt.Errorf("start skep_cluster: %w", err)
 	}
 	if err := u.verify(ctx, "skep_cluster", clusterBin, clusterPID, want); err != nil {
-		return err
+		return nil, err
 	}
-	v, err := waitForLeader(ctx, u.cluster(), u.LeaderWait, u.Sleep)
+	var waited time.Duration
+	v, err := waitForLeader(ctx, u.cluster(), u.LeaderWait, func(d time.Duration) { waited += d; u.Sleep(d) })
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if v.Build != want {
-		return fmt.Errorf("skep-cluster's status reports build %s, want %s", Clean(v.Build), want)
+		return nil, fmt.Errorf("skep-cluster's status reports build %s, want %s", Clean(v.Build), want)
+	}
+	if v.Join != nil || v.Removed != nil {
+		u.printf("  skep_cluster: %s\n", v.Summary())
+		return nil, nil
+	}
+	v, missing, settling := u.waitSettled(ctx, v, u.LeaderWait-waited)
+	checks := v.unavailableChecks()
+	if missing == "" && v.Health == models.HealthUnavailable {
+		v, checks = u.recheckHealth(ctx, v, u.LeaderWait-waited-settling)
 	}
 	u.printf("  skep_cluster: %s\n", v.Summary())
-	return nil
+	const again = "Upgrade need not run again"
+	switch {
+	case missing != "":
+		u.printf("  skep_cluster: the status did not settle within %s: %s\n", u.LeaderWait, missing)
+		return &UpgradeIncomplete{Problem: fmt.Sprintf("skep-cluster's status had not settled when the wait of %s ended (%s)", u.LeaderWait, missing),
+			Check: "skep-cluster status, which settles once the restarted service has applied the cluster's log", Again: again}, nil
+	case v.Health == models.HealthUnavailable:
+		if checks == "" {
+			checks = "skep-cluster's health document names no failing check"
+		}
+		u.printf("  skep_cluster: health unavailable: %s\n", checks)
+		return &UpgradeIncomplete{Problem: "skep-cluster's health is unavailable (" + checks + ")",
+			Check: "skep-cluster status (skep-cluster status -json gives each check)", Again: again}, nil
+	}
+	return nil, nil
+}
+
+// waitSettled asks the status again every second, for up to left, while v
+// is not settled. It keeps the last status that shows a leader and a state
+// machine that is not stopped, and returns it with what it still lacks
+// ("" once settled) and how long it waited.
+func (u *Upgrader) waitSettled(ctx context.Context, v ClusterView, left time.Duration) (ClusterView, string, time.Duration) {
+	for waited := time.Duration(0); ; waited += time.Second {
+		missing := v.notSettled()
+		if missing == "" || waited >= left || ctx.Err() != nil {
+			return v, missing, waited
+		}
+		u.Sleep(time.Second)
+		if nv, err := u.cluster().Status(ctx); err == nil && nv.LeaderKnown() && nv.StateMachine.Stalled == nil {
+			v = nv
+		}
+	}
+}
+
+// healthRecheck is how long a settled status's unavailable health is read
+// again before it counts: an election right after skep_cluster's start
+// makes the critical raft check fail for a moment.
+const healthRecheck = 5 * time.Second
+
+// recheckHealth asks the status again every second, for up to healthRecheck
+// within left (once when less than a second is left), while v, settled, has
+// an unavailable health. It returns the first status that is settled with
+// another health, or else v with the failing checks of the last status
+// that named any.
+func (u *Upgrader) recheckHealth(ctx context.Context, v ClusterView, left time.Duration) (ClusterView, string) {
+	checks := v.unavailableChecks()
+	for n := max(1, int(min(left, healthRecheck)/time.Second)); n > 0 && ctx.Err() == nil; n-- {
+		u.Sleep(time.Second)
+		nv, err := u.cluster().Status(ctx)
+		switch {
+		case err != nil:
+		case nv.Health != models.HealthUnavailable:
+			if nv.LeaderKnown() && nv.StateMachine.Stalled == nil && nv.notSettled() == "" {
+				return nv, ""
+			}
+		case nv.unavailableChecks() != "":
+			checks = nv.unavailableChecks()
+		}
+	}
+	return v, checks
 }
 
 // notAloneSettled is ClusterView.NotAlone, asked again every second for

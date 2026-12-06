@@ -217,7 +217,16 @@ describe("a forward that cannot be made, with the button back (D8)", () => {
   });
 
   it("an address naming no member says so, with the button back", async () => {
-    const unknown = { status: 404, body: { error: { code: "not_found", message: "no node is named nosuchnode in this cluster" } } };
+    const unknown = {
+      status: 404,
+      body: {
+        error: {
+          code: "not_found",
+          message: "no node is named nosuchnode in this cluster",
+          details: { reason: "unknown_node", node: "nosuchnode" },
+        },
+      },
+    };
     fakeApi({ ...view, "GET /api/v1/system?node=nosuchnode": unknown, "GET /api/v1/tasks?limit=5&node=nosuchnode": unknown });
     const stop = renderApp("/?node=nosuchnode");
     expect((await screen.findAllByText("No node is named nosuchnode")).length).toBeGreaterThan(0);
