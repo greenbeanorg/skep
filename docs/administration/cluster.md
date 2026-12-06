@@ -1187,7 +1187,7 @@ skepctl cluster maintenance on|off wu      # see "Maintenance mode"
   node ID, operation ID, and on failure the error code and outcome), and
   in every node's cluster audit with the actor `user:NAME`.
 
-## In the web interface (web run W1)
+## In the web interface
 
 The **Cluster** section (`system:read`) shows the cluster as the node
 you are logged in to sees it, refreshed every 10 s:
@@ -1196,7 +1196,7 @@ you are logged in to sees it, refreshed every 10 s:
   not in the membership this node knows), the epoch, the feature level
   and the highest this build supports, the build, and the health with
   every failing check named;
-- the members: state, voter, a leader mark, maintenance and since when,
+- the members, in name order: state, voter, a leader mark, maintenance and since when,
   address, the clock offset from this node (a warning above 5 s,
   critical above 15 s, the note when it is unknown), and the key pins
   (`pin`, `next_pin`, `api_pin`) in an expandable row;
