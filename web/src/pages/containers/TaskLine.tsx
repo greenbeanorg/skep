@@ -1,8 +1,7 @@
 import { useEffect, useRef } from "react";
-import { Link } from "react-router";
 
 import { api } from "@/api/client";
-import { useQueryAt, useTaskNode } from "@/app/node";
+import { NodeLink, useQueryAt, useTaskNode } from "@/app/node";
 import type { Task } from "@/api/types";
 import { TaskStatusBadge } from "@/components/status";
 import { TaskErrorDetails } from "@/components/task-error-details";
@@ -39,9 +38,9 @@ export function TaskLine({ task, onDone }: { task: Task; onDone?: () => void }) 
         <span className="font-mono text-[0.8125rem]">{t.type}</span>
         <TaskStatusBadge status={t.status} />
         {!done && last ? <span className="text-muted-foreground">{last.message}</span> : null}
-        <Link to={`/tasks/${t.id}`} className="text-xs text-muted-foreground hover:underline">
+        <NodeLink to={`/tasks/${t.id}`} at={at} className="text-xs text-muted-foreground hover:underline">
           task details
-        </Link>
+        </NodeLink>
       </div>
       {t.error ? (
         <div className="rounded-md border border-bad/40 bg-bad-soft px-3 py-2 text-[0.8125rem]">

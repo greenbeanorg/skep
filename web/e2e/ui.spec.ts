@@ -136,8 +136,12 @@ test("login, dashboard, every page in both themes, logout", async ({ page }) => 
   const nav = page.getByRole("navigation", { name: "Sections" });
   await nav.getByRole("link", { name: "Nodes" }).click();
   await expect(page.getByRole("heading", { name: "Nodes" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Processor" })).toBeVisible();
+  await expect(page.getByTestId("node-build").first()).not.toHaveText("");
   await shoot(page, "nodes");
+  // A node's hardware is its own page, from the node's row.
+  await page.getByRole("table").getByRole("link").first().click();
+  await expect(page.getByRole("heading", { name: "Processor" })).toBeVisible();
+  await shoot(page, "node-hardware");
 
   await nav.getByRole("link", { name: "Tasks" }).click();
   await expect(page.getByRole("heading", { name: "Tasks" })).toBeVisible();

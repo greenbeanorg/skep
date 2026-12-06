@@ -1,7 +1,6 @@
-import { Link } from "react-router";
-
 import { api } from "@/api/client";
-import { useNodeQuery } from "@/app/node";
+import { NodeLink, useNodeQuery } from "@/app/node";
+import { useNodeScope } from "@/app/nodescope";
 import { PERMISSIONS, type Capability } from "@/api/types";
 import { useSession } from "@/app/session";
 import { useSystem } from "@/app/system";
@@ -27,7 +26,9 @@ function CapabilityRow({ name, detail, capability }: { name: string; detail: str
 
 export function DashboardPage() {
   const { can } = useSession();
+  // The selected node's part (web run W2, D3); the cluster card is the cluster's.
   const system = useSystem();
+  const { label } = useNodeScope();
   const canReadTasks = can(PERMISSIONS.taskRead);
   const tasks = useNodeQuery(canReadTasks ? "tasks:recent" : null, (o) => api.tasks({ limit: 5 }, o), {
     refreshMs: 10_000,
@@ -46,7 +47,7 @@ export function DashboardPage() {
     <>
       <PageHeader
         title="Dashboard"
-        description="This node, as its agent reports it."
+        description={label ? `${label}, as its agent reports it.` : "This node, as its agent reports it."}
         actions={<RefreshButton onClick={reload} updatedAt={system.updatedAt} />}
       />
 
@@ -162,9 +163,9 @@ export function DashboardPage() {
                 <CardDescription>The last five operations of the agent</CardDescription>
               </div>
               {canReadTasks ? (
-                <Link to="/tasks" className="text-xs font-medium underline underline-offset-2">
+                <NodeLink to="/tasks" className="text-xs font-medium underline underline-offset-2">
                   All tasks
-                </Link>
+                </NodeLink>
               ) : null}
             </CardHeader>
             <CardContent>
@@ -178,12 +179,12 @@ export function DashboardPage() {
                 <ul className="divide-y text-sm">
                   {tasks.data.items.map((t) => (
                     <li key={t.id} className="flex items-center justify-between gap-4 py-2">
-                      <Link to={`/tasks/${t.id}`} className="min-w-0 truncate hover:underline" title={t.id}>
+                      <NodeLink to={`/tasks/${t.id}`} className="min-w-0 truncate hover:underline" title={t.id}>
                         <span className="font-mono text-[0.8125rem]">{t.type}</span>
                         <span className="ml-2 text-xs text-muted-foreground">
                           {shortId(t.id)} · {formatAgo(t.created_at)}
                         </span>
-                      </Link>
+                      </NodeLink>
                       <TaskStatusBadge status={t.status} />
                     </li>
                   ))}

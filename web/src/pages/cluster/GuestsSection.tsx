@@ -19,9 +19,9 @@ function detailPath(g: ClusterGuest): string | undefined {
 }
 
 /**
- * The cluster's guests (web run W1, D9). Only the guests this node owns are
- * links to their pages; the others are plain text until the node switcher
- * (W2) lets the pages show another member's guests.
+ * The cluster's guests (web run W1, D9). Every present guest is a link to
+ * its page, which works whatever node owns it (web run W2, D6); a guest
+ * being created (no ID yet) stays plain text.
  */
 export function GuestsSection({ nodeId }: { nodeId: string }) {
   const { can } = useSession();
@@ -63,7 +63,7 @@ export function GuestsSection({ nodeId }: { nodeId: string }) {
               </TableHeader>
               <TableBody>
                 {guests.data.items.map((g) => {
-                  const path = g.owner.node_id === nodeId ? detailPath(g) : undefined;
+                  const path = detailPath(g);
                   return (
                     <TableRow key={`${g.kind}:${g.id ?? ""}:${g.name}:${g.state}`}>
                       <TableCell>{KIND_LABEL[g.kind] ?? g.kind}</TableCell>

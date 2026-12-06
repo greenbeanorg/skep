@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router";
 
 import { api, toApiError, type ApiError } from "@/api/client";
-import { useNodeQuery } from "@/app/node";
+import { NodeLink, useNodeQuery } from "@/app/node";
 import { useNodeScope } from "@/app/nodescope";
 import { PERMISSIONS, type Dataset, type DatasetOwner, type PoolMetrics, type StoragePool, type VMMetrics } from "@/api/types";
 import { useSession } from "@/app/session";
@@ -119,9 +118,9 @@ function VMUsage({ vms }: { vms: VMMetrics[] }) {
         {vms.map((v) => (
           <TableRow key={v.id}>
             <TableCell>
-              <Link to={`/vms/${v.id}`} className="font-medium hover:underline">
+              <NodeLink to={`/vms/${v.id}`} className="font-medium hover:underline">
                 {v.name}
-              </Link>
+              </NodeLink>
               {v.error ? <div className="text-xs text-bad">{v.error}</div> : null}
             </TableCell>
             <TableCell>
@@ -152,9 +151,9 @@ function OwnerCell({ owner }: { owner: DatasetOwner }) {
       <Badge tone={OWNER_TONE[owner.kind]}>{owner.kind}</Badge>
       {owner.kind === "vm" && owner.id ? (
         <div>
-          <Link to={`/vms/${owner.id}`} className="font-mono text-xs hover:underline">
+          <NodeLink to={`/vms/${owner.id}`} className="font-mono text-xs hover:underline">
             {owner.id.slice(0, 8)}
-          </Link>
+          </NodeLink>
         </div>
       ) : null}
       {owner.reason ? <div className="text-xs text-muted-foreground">{owner.reason}</div> : null}

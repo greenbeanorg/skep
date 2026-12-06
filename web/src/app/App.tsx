@@ -23,6 +23,7 @@ const ContainerDetailPage = lazy(() => import("@/pages/containers/ContainerDetai
 const ContainersPage = lazy(() => import("@/pages/containers/ContainersPage").then((m) => ({ default: m.ContainersPage })));
 const DashboardPage = lazy(() => import("@/pages/DashboardPage").then((m) => ({ default: m.DashboardPage })));
 const NodesPage = lazy(() => import("@/pages/NodesPage").then((m) => ({ default: m.NodesPage })));
+const NodeHardwarePage = lazy(() => import("@/pages/NodesPage").then((m) => ({ default: m.NodeHardwarePage })));
 const SettingsPage = lazy(() => import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage })));
 const StoragePage = lazy(() => import("@/pages/StoragePage").then((m) => ({ default: m.StoragePage })));
 const TaskDetailPage = lazy(() => import("@/pages/TaskDetailPage").then((m) => ({ default: m.TaskDetailPage })));
@@ -77,6 +78,14 @@ function Routed() {
             element={
               <Guarded permission={PERMISSIONS.nodeRead}>
                 <NodesPage />
+              </Guarded>
+            }
+          />
+          <Route
+            path="nodes/:id"
+            element={
+              <Guarded permission={PERMISSIONS.nodeRead}>
+                <NodeHardwarePage />
               </Guarded>
             }
           />

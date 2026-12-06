@@ -1,8 +1,7 @@
 import { useState } from "react";
-import { Link } from "react-router";
 
 import { api, toApiError, type ApiError } from "@/api/client";
-import { useNodeQuery } from "@/app/node";
+import { NodeLink, useNodeQuery } from "@/app/node";
 import { useNodeScope } from "@/app/nodescope";
 import { TASK_STATUSES, type Task, type TaskStatus } from "@/api/types";
 import { ErrorNotice, PageHeader, RefreshButton } from "@/components/page";
@@ -133,10 +132,10 @@ export function TasksPage() {
                 {items.map((t) => (
                   <TableRow key={t.id}>
                     <TableCell>
-                      <Link to={`/tasks/${t.id}`} className="hover:underline" title={t.id}>
+                      <NodeLink to={`/tasks/${t.id}`} className="hover:underline" title={t.id}>
                         <span className="font-mono text-[0.8125rem]">{t.type}</span>
                         <span className="ml-2 font-mono text-xs text-muted-foreground">{shortId(t.id)}</span>
-                      </Link>
+                      </NodeLink>
                     </TableCell>
                     <TableCell>
                       <TaskStatusBadge status={t.status} />
