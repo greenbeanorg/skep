@@ -14,7 +14,20 @@ test.beforeEach(({}, testInfo) => {
   testInfo.skip(process.env.SKEP_E2E_EXTERNAL === "1", "needs the local stack");
 });
 
+// skep-api lets one address log in 10 times in any 60 s (the default the
+// stack keeps). The files after this one already come close to that, so
+// this file waits until its own login has left the window: they then see
+// the count they saw before it existed. No limit is changed.
+const LOGIN_WINDOW_MS = 61_000;
+let loggedInAt = 0;
+test.afterAll(async () => {
+  test.setTimeout(LOGIN_WINDOW_MS + 30_000);
+  const wait = loggedInAt + LOGIN_WINDOW_MS - Date.now();
+  if (loggedInAt > 0 && wait > 0) await new Promise((r) => setTimeout(r, wait));
+});
+
 async function login(page: Page) {
+  loggedInAt = Date.now();
   await page.goto("/");
   await expect(page.getByRole("form", { name: "Log in" })).toBeVisible();
   await page.getByLabel("Username").fill(ADMIN.username);
