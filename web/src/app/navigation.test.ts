@@ -35,6 +35,12 @@ describe("navigation", () => {
     }
   });
 
+  it("the cluster page is built (web run W1) and needs system:read", () => {
+    const item = NAV_ITEMS.find((i) => i.path === "/cluster");
+    expect(item?.planned).toBeUndefined();
+    expect(item?.permission).toBe(PERMISSIONS.systemRead);
+  });
+
   it("hides what the role cannot read", () => {
     const admin = labels(() => true);
     expect(admin).toContain("Users and permissions");

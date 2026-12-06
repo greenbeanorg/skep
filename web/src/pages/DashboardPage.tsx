@@ -10,6 +10,7 @@ import { CapabilityBadge, HealthBadge, TaskStatusBadge } from "@/components/stat
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Notice } from "@/components/ui/notice";
 import { formatAgo, formatDateTime, formatDuration, shortId } from "@/lib/format";
+import { ClusterCard } from "@/pages/cluster/ClusterCard";
 
 function CapabilityRow({ name, detail, capability }: { name: string; detail: string; capability: Capability }) {
   return (
@@ -94,6 +95,8 @@ export function DashboardPage() {
               </Facts>
             </CardContent>
           </Card>
+
+          <ClusterCard />
 
           <Card>
             <CardHeader>

@@ -7,6 +7,7 @@ import { PERMISSIONS, type Task, type VM, type VMActionName } from "@/api/types"
 import { useSession } from "@/app/session";
 import { InlineError } from "@/components/errors";
 import { ErrorNotice, Fact, Facts, LoadingCards, PageHeader, RefreshButton } from "@/components/page";
+import { DuplicateNameBadge, useFlaggedIds } from "@/components/flagged";
 import { TaskStatusBadge, VMStateBadge } from "@/components/status";
 import { TaskErrorDetails } from "@/components/task-error-details";
 import { Badge } from "@/components/ui/badge";
@@ -50,6 +51,7 @@ function TaskLine({ task: t }: { task: Task }) {
 }
 
 export function VMDetailPage() {
+  const flagged = useFlaggedIds("vm");
   const { id = "" } = useParams();
   const { can } = useSession();
   const navigate = useNavigate();
@@ -110,6 +112,7 @@ export function VMDetailPage() {
         title={v.name}
         description={
           <span className="flex flex-wrap items-center gap-2">
+            {flagged.has(v.id) ? <DuplicateNameBadge /> : null}
             <VMStateBadge state={v.observed.state} />
             {!v.provisioned ? <Badge tone="info">provisioning</Badge> : null}
             {v.drift ? <Badge tone="warn">should be {v.desired_state}</Badge> : null}

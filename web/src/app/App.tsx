@@ -18,6 +18,7 @@ import { PlannedPage } from "@/pages/PlannedPage";
 // (AppShell's PageBoundary shows a placeholder meanwhile). The shell, the
 // login page and the small fallback pages stay in the main bundle.
 const AccountPage = lazy(() => import("@/pages/AccountPage").then((m) => ({ default: m.AccountPage })));
+const ClusterPage = lazy(() => import("@/pages/cluster/ClusterPage").then((m) => ({ default: m.ClusterPage })));
 const ContainerDetailPage = lazy(() => import("@/pages/containers/ContainerDetailPage").then((m) => ({ default: m.ContainerDetailPage })));
 const ContainersPage = lazy(() => import("@/pages/containers/ContainersPage").then((m) => ({ default: m.ContainersPage })));
 const DashboardPage = lazy(() => import("@/pages/DashboardPage").then((m) => ({ default: m.DashboardPage })));
@@ -60,6 +61,14 @@ function Routed() {
             element={
               <Guarded permission={PERMISSIONS.systemRead}>
                 <DashboardPage />
+              </Guarded>
+            }
+          />
+          <Route
+            path="cluster"
+            element={
+              <Guarded permission={PERMISSIONS.systemRead}>
+                <ClusterPage />
               </Guarded>
             }
           />
