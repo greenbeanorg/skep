@@ -56,7 +56,10 @@ describe("describeError: a forward that cannot be made", () => {
   });
 
   it("a node no member has, on a request that named it", () => {
-    const e = new ApiError(404, "not_found", "no node is named nosuchnode in this cluster", { node: "nosuchnode" });
+    const e = new ApiError(404, "not_found", "no node is named nosuchnode in this cluster", {
+      node: "nosuchnode",
+      details: { reason: "unknown_node", node: "nosuchnode" },
+    });
     expect(isUnknownNode(e)).toBe(true);
     expect(isNodeError(e)).toBe(true);
     expect(describeError(e)).toEqual({
@@ -65,8 +68,22 @@ describe("describeError: a forward that cannot be made", () => {
     });
   });
 
+  it("an unknown node is recognised by the reason, whatever the message says", () => {
+    const e = new ApiError(404, "not_found", "something else entirely", { details: { reason: "unknown_node", node: "x" } });
+    expect(isUnknownNode(e)).toBe(true);
+    expect(describeError(e).title).toBe("No node is named x");
+  });
+
   it("another 404 is not an unknown node", () => {
     expect(isUnknownNode(new ApiError(404, "not_found", "task not found", { node: "star" }))).toBe(false);
-    expect(isUnknownNode(new ApiError(404, "not_found", "no node is named x in this cluster"))).toBe(false);
+    // The old message without the reason is no longer enough.
+    expect(isUnknownNode(new ApiError(404, "not_found", "no node is named x in this cluster", { node: "x" }))).toBe(false);
+  });
+
+  it("the reason with another code or status is not an unknown node", () => {
+    const details = { reason: "unknown_node", node: "x" };
+    expect(isUnknownNode(new ApiError(404, "forbidden", "m", { node: "x", details }))).toBe(false);
+    expect(isUnknownNode(new ApiError(400, "not_found", "m", { node: "x", details }))).toBe(false);
+    expect(isUnknownNode(new ApiError(503, "no_quorum", "m", { node: "x", details }))).toBe(false);
   });
 });

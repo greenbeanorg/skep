@@ -107,7 +107,8 @@ func (h *handler) routeElsewhere(rt route, w http.ResponseWriter, r *http.Reques
 		}
 		p, ok := a.Find(ref)
 		if !ok {
-			httpkit.WriteError(w, r, http.StatusNotFound, httpkit.CodeNotFound, "no node is named "+ref+" in this cluster")
+			httpkit.WriteErrorDetails(w, r, http.StatusNotFound, httpkit.CodeNotFound, "no node is named "+ref+" in this cluster",
+				map[string]any{"reason": reasonUnknownNode, "node": ref})
 			return true
 		}
 		h.forwardTo(rt, w, r, a, p)
@@ -140,6 +141,11 @@ func (h *handler) routeElsewhere(rt route, w http.ResponseWriter, r *http.Reques
 	}
 	return false
 }
+
+// reasonUnknownNode is details.reason of the 404 for a node parameter
+// that names no member; details.node is the parameter as it was given.
+// The web client tests the reason, not the message.
+const reasonUnknownNode = "unknown_node"
 
 // routeByPathNode is D4 of step 8e-2a: the node is the ID in the path, a
 // node ID and never a name. This node's ID is served here; a member's is
