@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/greenbeanorg/skep/pkg/models"
 )
 
 // skep-cluster's files in the package layout (ADR 0013 B12, step 8a).
@@ -97,9 +100,10 @@ type ClusterView struct {
 	Rotation *struct {
 		Phase string `json:"phase"`
 	} `json:"rotation"`
-	// Health is the service's health status, from the health document
-	// printed with the status.
-	Health string `json:"-"`
+	// Health is the service's health status, and HealthChecks its checks,
+	// from the health document printed with the status.
+	Health       string                        `json:"-"`
+	HealthChecks map[string]models.HealthCheck `json:"-"`
 }
 
 // Alone reports whether this node is a cluster of one (NotAlone says why
@@ -146,6 +150,52 @@ func (v ClusterView) NotAlone() (why string, settling bool) {
 		return "the member list's one member is not this node", false
 	}
 	return "", false
+}
+
+// notSettled says in plain words what a status with a leader still lacks
+// before upgrade calls it settled, or "" when it is settled: a cluster ID,
+// a state machine that is up to date, the member list from the state
+// machine, and this node in that list. A restarted follower shows a leader
+// before it has applied the cluster's log; until then its state machine is
+// empty or old. The health is not part of it (it can stay unavailable for
+// reasons a wait does not change).
+func (v ClusterView) notSettled() string {
+	var miss []string
+	if v.ClusterID == "" {
+		miss = append(miss, "no cluster ID yet")
+	}
+	if !v.StateMachine.UpToDate {
+		miss = append(miss, "the state machine is not up to date")
+	}
+	switch {
+	case v.AcceptedBy == acceptedByStateMachine:
+	case v.AcceptedBy == "":
+		miss = append(miss, "skep-cluster does not say where the member list comes from")
+	default:
+		miss = append(miss, "the member list comes from the "+Clean(v.AcceptedBy)+", not yet from the state machine")
+	}
+	listed := false
+	for _, m := range v.Members {
+		listed = listed || m.ID == v.NodeID
+	}
+	if !listed {
+		miss = append(miss, "this node is not in the member list yet")
+	}
+	return strings.Join(miss, "; ")
+}
+
+// unavailableChecks names the health checks that make the health
+// unavailable, each with its text, sorted by name and cleaned; "" when the
+// health document gave none.
+func (v ClusterView) unavailableChecks() string {
+	var out []string
+	for name, c := range v.HealthChecks {
+		if c.Status == models.HealthUnavailable {
+			out = append(out, Clean(name+": "+c.Error))
+		}
+	}
+	sort.Strings(out)
+	return strings.Join(out, "; ")
 }
 
 // nodeNameRE is the node-name rule of clusterstate.ValidName, copied
@@ -309,18 +359,19 @@ func (h HostCluster) Backup(ctx context.Context, dir string, keep int) (string, 
 }
 
 // parseClusterStatus decodes "skep-cluster status -json": {"status": …,
-// "health": {"status": …}}.
+// "health": {"status": …, "checks": …}}.
 func parseClusterStatus(out string) (ClusterView, error) {
 	var doc struct {
 		Status ClusterView `json:"status"`
 		Health struct {
-			Status string `json:"status"`
+			Status string                        `json:"status"`
+			Checks map[string]models.HealthCheck `json:"checks"`
 		} `json:"health"`
 	}
 	if err := json.Unmarshal([]byte(out), &doc); err != nil {
 		return ClusterView{}, fmt.Errorf("skep-cluster status -json: %v", err)
 	}
-	doc.Status.Health = doc.Health.Status
+	doc.Status.Health, doc.Status.HealthChecks = doc.Health.Status, doc.Health.Checks
 	return doc.Status, nil
 }
 
