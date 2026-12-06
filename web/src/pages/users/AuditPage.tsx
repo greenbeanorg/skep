@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import { api, toApiError, type ApiError } from "@/api/client";
 import { useQuery } from "@/api/hooks";
+import { useClusterNodes } from "@/app/node";
 import type { AuditEntry } from "@/api/types";
 import { ErrorNotice } from "@/components/errors";
 import { RefreshButton } from "@/components/page";
@@ -36,6 +37,9 @@ function Details({ details }: { details: Record<string, unknown> | undefined }) 
 
 /** The access audit log of skep-api, newest first, paged (ADR 0008, decision 1). */
 export function AuditPage() {
+  // This page ignores the node selector (web run W2, D10): the log is the
+  // one of the node logged in to, and it says so.
+  const { homeName } = useClusterNodes();
   // The first page refreshes by itself; older pages are appended on demand.
   const first = useQuery("audit", (o) => api.audit({ limit: PAGE_SIZE }, o), { refreshMs: 15_000 });
   const [older, setOlder] = useState<Older>({ items: [], cursor: undefined, loading: false, error: undefined });
@@ -58,9 +62,10 @@ export function AuditPage() {
   return (
     <>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-muted-foreground">
-          Logins, logouts, denials, and every change to accounts, as skep-api recorded them. The agent keeps its own
-          audit log of operations on the host.
+        <p className="text-sm text-muted-foreground" data-testid="audit-node">
+          Logins, logouts, denials, and every change to accounts, as skep-api recorded them on{" "}
+          {homeName ? <span className="font-medium text-foreground">{homeName}</span> : "this node"}, the node you are
+          logged in to; each node keeps its own. The agent keeps its own audit log of operations on the host.
         </p>
         <RefreshButton onClick={first.reload} updatedAt={first.updatedAt} />
       </div>

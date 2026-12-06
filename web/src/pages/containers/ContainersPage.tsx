@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { useNavigate } from "react-router";
 
 import { api } from "@/api/client";
-import { useQuery } from "@/api/hooks";
+import { NodeLink, useNodePath, useNodeQuery } from "@/app/node";
+import { useNodeScope } from "@/app/nodescope";
 import { PERMISSIONS, type Container } from "@/api/types";
 import { useSession } from "@/app/session";
 import { useSystem } from "@/app/system";
@@ -34,7 +35,9 @@ export function ContainersPage() {
   const { can } = useSession();
   const system = useSystem();
   const navigate = useNavigate();
-  const list = useQuery("containers", (o) => api.containers(o), { refreshMs: 3_000 });
+  const at = useNodePath();
+  const { label } = useNodeScope();
+  const list = useNodeQuery("containers", (o) => api.containers(o), { refreshMs: 3_000 });
   const [creating, setCreating] = useState(false);
   const caps = system.data?.containers;
   const items = list.data?.items ?? [];
@@ -43,7 +46,7 @@ export function ContainersPage() {
     <>
       <PageHeader
         title="Containers"
-        description="FreeBSD jails on this node, each with its own network stack, cloned from a template. Open one for its details, power actions, snapshots, and usage."
+        description={`FreeBSD jails on ${label ?? "this node"}, each with its own network stack, cloned from a template. Open one for its details, power actions, snapshots, and usage.`}
         actions={
           <>
             <RefreshButton onClick={list.reload} updatedAt={list.updatedAt} />
@@ -81,9 +84,9 @@ export function ContainersPage() {
                 {items.map((c) => (
                   <TableRow key={c.id}>
                     <TableCell>
-                      <Link to={`/containers/${c.id}`} className="font-medium hover:underline">
+                      <NodeLink to={`/containers/${c.id}`} className="font-medium hover:underline">
                         {c.name}
-                      </Link>
+                      </NodeLink>
                       {flagged.has(c.id) ? <DuplicateNameBadge /> : null}
                       {c.hostname !== c.name ? <div className="text-xs text-muted-foreground">{c.hostname}</div> : null}
                     </TableCell>
@@ -110,7 +113,7 @@ export function ContainersPage() {
           onClose={() => setCreating(false)}
           onCreated={(c) => {
             setCreating(false);
-            navigate(`/containers/${c.container.id}`, { state: { task: c.task } });
+            navigate(at(`/containers/${c.container.id}`), { state: { task: c.task } });
           }}
         />
       ) : null}

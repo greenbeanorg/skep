@@ -1,8 +1,11 @@
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { useNavigate, useParams } from "react-router";
 
 import { api, toApiError, type ApiError } from "@/api/client";
-import { useQuery } from "@/api/hooks";
+import { useQuery, type Query } from "@/api/hooks";
+import { GuestScope, NodeLink, useNodePath, useNodeQuery, useQueryAt, useTaskNode } from "@/app/node";
+import { useNodeScope } from "@/app/nodescope";
+import { BackToList } from "@/components/back-to-list";
 import { PERMISSIONS, type Task, type VM, type VMActionName } from "@/api/types";
 import { useSession } from "@/app/session";
 import { InlineError } from "@/components/errors";
@@ -37,25 +40,44 @@ function withHint(err: ApiError): ApiError {
 
 /** The task of the last write from this page (followed by the page). */
 function TaskLine({ task: t }: { task: Task }) {
+  // The task's own node, for its link (web run W2, D6).
+  const at = useTaskNode(t);
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm" role="status">
       <span className="font-mono text-[0.8125rem]">{t.type}</span>
       <TaskStatusBadge status={t.status} />
       {t.error ? <span className="text-muted-foreground">{vmErrorHint(t.error.code) ?? t.error.message}</span> : null}
-      <Link to={`/tasks/${t.id}`} className="text-xs text-muted-foreground hover:underline">
+      <NodeLink to={`/tasks/${t.id}`} at={at} className="text-xs text-muted-foreground hover:underline">
         task details
-      </Link>
+      </NodeLink>
       {t.error ? <TaskErrorDetails details={t.error.details} className="basis-full" /> : null}
     </div>
   );
 }
 
+/**
+ * A VM's page. Its own requests carry no node: skep-api serves them on the
+ * VM's owner, and says which node that is (Skep-Node). What the page reads
+ * about a node (the task line, the media) and its links are the owner's
+ * (web run W2, D6), whatever node is selected.
+ */
 export function VMDetailPage() {
-  const flagged = useFlaggedIds("vm");
   const { id = "" } = useParams();
+  const served = useQuery(`vm:${id}`, (o) => api.vmServed(id, o), { refreshMs: 2_000 });
+  const vm: Query<VM> = { ...served, data: served.data?.body };
+  return (
+    <GuestScope servedBy={served.data?.servedBy}>
+      <VMView vm={vm} />
+    </GuestScope>
+  );
+}
+
+function VMView({ vm }: { vm: Query<VM> }) {
+  const flagged = useFlaggedIds("vm");
   const { can } = useSession();
+  const owner = useNodeScope();
+  const at = useNodePath();
   const navigate = useNavigate();
-  const vm = useQuery(`vm:${id}`, (o) => api.vm(id, o), { refreshMs: 2_000 });
   const [task, setTask] = useState<Task | undefined>();
   const [error, setError] = useState<ApiError | undefined>();
   const [busy, setBusy] = useState(false);
@@ -65,7 +87,10 @@ export function VMDetailPage() {
   // read stopped while its stop task is still running (the task ends
   // after its last observation), and the agent refuses another write on
   // the VM with resource_busy until then: media changes wait for it.
-  const live = useQuery(task ? `task:${task.id}` : null, (o) => api.task(task?.id ?? "", o), { refreshMs: 1_000 });
+  const taskAt = useTaskNode(task);
+  const live = useQueryAt(taskAt.node, task ? `task:${task.id}` : null, (o) => api.task(task?.id ?? "", o), {
+    refreshMs: 1_000,
+  });
   const lastTask = live.data ?? task;
   const taskActive = lastTask?.status === "pending" || lastTask?.status === "running";
 
@@ -87,6 +112,7 @@ export function VMDetailPage() {
   if (!vm.data) {
     return (
       <>
+        <BackToList to="/vms" label="Virtual machines" />
         <PageHeader title="Virtual machine" />
         {vm.error ? <ErrorNotice error={vm.error} onRetry={vm.reload} /> : null}
       </>
@@ -108,10 +134,16 @@ export function VMDetailPage() {
 
   return (
     <>
+      <BackToList to="/vms" label="Virtual machines" />
       <PageHeader
         title={v.name}
         description={
           <span className="flex flex-wrap items-center gap-2">
+            {owner.label ? (
+              <span data-testid="guest-node">
+                on <span className="font-medium text-foreground">{owner.label}</span>
+              </span>
+            ) : null}
             {flagged.has(v.id) ? <DuplicateNameBadge /> : null}
             <VMStateBadge state={v.observed.state} />
             {!v.provisioned ? <Badge tone="info">provisioning</Badge> : null}
@@ -183,6 +215,7 @@ export function VMDetailPage() {
               <Fact label="ID" mono>
                 {v.id}
               </Fact>
+              {owner.label ? <Fact label="Node">{owner.label}</Fact> : null}
               <Fact label="Engine">
                 {v.engine}, {v.firmware.toUpperCase()} firmware
               </Fact>
@@ -296,7 +329,7 @@ export function VMDetailPage() {
               setError(undefined);
               try {
                 await api.deleteVM(v.id);
-                navigate("/vms");
+                navigate(at("/vms"));
               } catch (err) {
                 setError(withHint(toApiError(err)));
               } finally {
@@ -324,7 +357,7 @@ function MediaCard({
   onChange: (fn: () => Promise<Task>) => void;
 }) {
   const attached = vm.disks.filter((d) => d.bus === "ahci-cd").map((d) => d.media ?? "");
-  const media = useQuery(canEdit ? "storage:media" : null, (o) => api.media(o));
+  const media = useNodeQuery(canEdit ? "storage:media" : null, (o) => api.media(o));
   const [choice, setChoice] = useState("");
   const options = (media.data?.items ?? []).filter((m) => !attached.includes(m.name));
   return (

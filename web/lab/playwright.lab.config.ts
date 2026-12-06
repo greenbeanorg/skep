@@ -1,6 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// The lab check of the cluster page: run on merrick against the three-node
+// The lab checks of the web interface (the cluster page, the node
+// selector): run on merrick against the three-node
 // lab cluster with web/lab/run.sh (see README.md), never part of
 // `make web-e2e`, local CI or GitHub CI. skep-api on each node is trusted
 // by its key pin only: SKEP_LAB_PINS is a JSON object of the three pins

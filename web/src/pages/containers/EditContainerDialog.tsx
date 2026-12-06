@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 
 import { api, toApiError, type ApiError } from "@/api/client";
-import { useQuery } from "@/api/hooks";
+import { useNodeQuery } from "@/app/node";
 import { PERMISSIONS, type Container, type ContainerOptions, type ContainerUpdate, type Task } from "@/api/types";
 import { useSession } from "@/app/session";
 import { useSystem } from "@/app/system";
@@ -55,7 +55,9 @@ export function EditContainerDialog({ c, onClose, onTask }: { c: Container; onCl
   const caps = system.data?.containers;
   const fresh = !c.started_once;
   // The SSH key needs a template with sshd (amendment m); listing it needs storage:read.
-  const tpl = useQuery(fresh && can(PERMISSIONS.storageRead) ? `template:${c.template_id}` : null, (o) => api.template(c.template_id, o));
+  const tpl = useNodeQuery(fresh && can(PERMISSIONS.storageRead) ? `template:${c.template_id}` : null, (o) =>
+    api.template(c.template_id, o),
+  );
 
   const initialNICs = c.nics.map(nicToForm);
   const initialNS = (c.nameservers ?? []).join(" ");

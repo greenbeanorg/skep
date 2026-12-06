@@ -980,9 +980,8 @@ you repeat it. A client that sends an `Idempotency-Key` can repeat safely.
 - Admit, withdraw, remove, or raise the feature level through the web
   interface (`skepctl` and the API can; the cluster page names the
   commands). Maintenance can be set there ("In the web interface" below).
-- See or act on another member's guests, lists or pages from the web
-  interface: it shows the node you log in to (the cluster page lists the
-  whole guest inventory; a node switcher is planned).
+- See the lists of several members merged in one page of the web
+  interface: the node selector shows one member at a time.
 - Set or clear maintenance as root on the host.
 - Join a host into a cluster whose feature level is above 1 (no build has
   such a level yet).
@@ -1204,8 +1203,9 @@ you are logged in to sees it, refreshed every 10 s:
   wait for, and the members that have not applied the last removal;
 - the cluster's guests (with `vm:read` and `container:read`): kind,
   name, owning node, `present` or `creating`, and a **duplicate name**
-  badge for a flagged guest (also on the VM and container pages). Only
-  the guests the node you are on owns link to their pages.
+  badge for a flagged guest (also on the VM and container pages). Every
+  present guest links to its page, whichever node owns it; a guest being
+  created has no ID yet and is not linked.
 
 Each state of the node has its own text: no leader known, joining
 (phase and message), removed (when and how), the state machine stopped
@@ -1227,6 +1227,16 @@ cluster has quorum), and one while the latest answer of `skep-api` said
 its node has no quorum (`Skep-Quorum: none`); that one goes with the
 first answer without it. No button is disabled for them: a refused
 change is shown as refused, with nothing written.
+
+The **node selector** in the top bar (every member, in name order)
+shows another member's dashboard, VMs, containers, storage and tasks
+through forwarding, and creates a guest on the chosen member; the choice
+is in the address (`?node=<name>`). A forward that cannot be made is
+shown in plain words naming the member (`node_unreachable`,
+`node_behind`, `node_clock_skew`, `node_version_mismatch`), with a
+button back to the node you are logged in to; a change whose outcome is
+unknown is never repeated. The **Nodes** page lists every member with
+the build and health read from it. See [the web interface](web-ui.md).
 
 `GET /api/v1/cluster` gives `leader_id`, `leader_name` and `epoch` for
 this (since 0.3); `skepctl cluster show` prints the leader's name and

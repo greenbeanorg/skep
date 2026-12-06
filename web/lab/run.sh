@@ -1,6 +1,6 @@
 #!/bin/sh
-# Runs the lab check of the cluster page (cluster.lab.ts) from merrick
-# against the three-node lab cluster; see README.md. Not part of
+# Runs the lab checks of the web interface (cluster.lab.ts, node.lab.ts)
+# from merrick against the three-node lab cluster; see README.md. Not part of
 # `make web-e2e`, local CI or GitHub CI.
 #
 # Each node's skep-api is trusted by its key pin only: the pin is read with

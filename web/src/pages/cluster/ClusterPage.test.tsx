@@ -359,7 +359,7 @@ describe("ClusterPage: maintenance (D4, D5)", () => {
 });
 
 describe("ClusterPage: the guests (D9)", () => {
-  it("lists them with the owner and the badge; only this node's are links", async () => {
+  it("lists them with the owner and the badge; every present guest is a link (web run W2, D6)", async () => {
     fakeApi({
       ...view(),
       "GET /api/v1/cluster/guests": {
@@ -377,11 +377,11 @@ describe("ClusterPage: the guests (D9)", () => {
       },
     });
     renderPage(<ClusterPage />);
-    const own = await screen.findByRole("link", { name: "web1" });
-    expect(own).toHaveAttribute("href", "/containers/44444444-4444-4444-8444-444444444444");
-    expect(screen.queryByRole("link", { name: "db" })).not.toBeInTheDocument();
-    expect(screen.getByText("db")).toBeInTheDocument();
-    expect(screen.getAllByRole("link", { name: "web1" })).toHaveLength(1);
+    await screen.findAllByRole("link", { name: "web1" });
+    const web1 = screen.getAllByRole("link", { name: "web1" }).map((l) => l.getAttribute("href"));
+    expect(web1).toEqual(["/containers/44444444-4444-4444-8444-444444444444", "/containers/66666666-6666-4666-8666-666666666666"]);
+    // Another node's guest is a link too; its page goes to its owner.
+    expect(screen.getByRole("link", { name: "db" })).toHaveAttribute("href", "/vms/55555555-5555-4555-8555-555555555555");
     expect(screen.getAllByTestId("duplicate-name")).toHaveLength(1);
     expect(screen.getByText("creating")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "new" })).not.toBeInTheDocument();

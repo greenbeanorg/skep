@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from "react";
 
 import { api, toApiError, type ApiError } from "@/api/client";
-import { useQuery } from "@/api/hooks";
+import { useNodeQuery } from "@/app/node";
+import { useNodeScope } from "@/app/nodescope";
 import { PERMISSIONS, type ContainerCreate, type ContainerCreated, type ContainerOptions } from "@/api/types";
 import { useSession } from "@/app/session";
 import { useSystem } from "@/app/system";
@@ -44,9 +45,12 @@ export function withHint(err: ApiError, context: "create" | "existing" = "existi
  */
 export function CreateContainerDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (c: ContainerCreated) => void }) {
   const { can } = useSession();
+  // The node the jail is created on, and what it offers (web run W2, D7):
+  // the selected node, or the node logged in to.
+  const { node, label } = useNodeScope();
   const system = useSystem();
   const mayListTemplates = can(PERMISSIONS.storageRead);
-  const templates = useQuery(mayListTemplates ? "storage:templates" : null, (o) => api.templates(o));
+  const templates = useNodeQuery(mayListTemplates ? "storage:templates" : null, (o) => api.templates(o));
   const bridges = system.data?.bhyve?.bridges ?? [];
   const caps = system.data?.containers;
 
@@ -95,7 +99,7 @@ export function CreateContainerDialog({ onClose, onCreated }: { onClose: () => v
     setBusy(true);
     setError(undefined);
     try {
-      onCreated(await api.createContainer(req));
+      onCreated(await api.createContainer(req, node));
     } catch (err) {
       setError(withHint(toApiError(err), "create"));
     } finally {
@@ -108,7 +112,7 @@ export function CreateContainerDialog({ onClose, onCreated }: { onClose: () => v
       open
       onClose={onClose}
       className="max-w-2xl"
-      title="Create a container"
+      title={label ? `Create a container on ${label}` : "Create a container"}
       description="A FreeBSD jail with its own network stack, cloned from a template. Nothing in the form becomes a command on the host."
     >
       <form onSubmit={submit} className="space-y-4" noValidate>

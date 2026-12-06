@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatDateTime } from "@/lib/format";
+import { membersByName } from "@/lib/members";
 
 import { clockLevel, clockOf, formatOffset } from "./cluster";
 
@@ -40,17 +41,6 @@ function ClockCell({ cluster, member }: { cluster: Cluster; member: ClusterMembe
       ) : null}
     </span>
   );
-}
-
-/**
- * The members in name order: a plain, case-insensitive comparison, ties by
- * node ID, so the order does not change between refreshes. A sorted copy;
- * the view is not changed.
- */
-export function byName(members: readonly ClusterMember[]): ClusterMember[] {
-  const key = (s: string) => s.toLowerCase();
-  const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-  return [...members].sort((a, b) => cmp(key(a.name), key(b.name)) || cmp(a.id, b.id));
 }
 
 /**
@@ -94,7 +84,7 @@ export function MembersTable({
         </TableRow>
       </TableHeader>
       <TableBody>
-        {byName(cluster.members).map((m) => {
+        {membersByName(cluster.members).map((m) => {
           const isLeader = cluster.leader_id !== undefined && cluster.leader_id === m.id;
           const expanded = open.has(m.id);
           return (

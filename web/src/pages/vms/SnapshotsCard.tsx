@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router";
 
+import { useNodePath } from "@/app/node";
+
 import { api, toApiError, type ApiError } from "@/api/client";
 import { useQuery } from "@/api/hooks";
 import { PERMISSIONS, type Snapshot, type Task, type VM } from "@/api/types";
@@ -335,6 +337,7 @@ function CloneDialog({
   onTask: (t: Task) => void;
 }) {
   const navigate = useNavigate();
+  const at = useNodePath();
   const [name, setName] = useState("");
   const [snapId, setSnapId] = useState(initial?.id ?? "");
   const [busy, setBusy] = useState(false);
@@ -349,7 +352,7 @@ function CloneDialog({
     try {
       const created = await api.cloneVM(vm.id, snapId ? { name, snapshot_id: snapId } : { name });
       onTask(created.task);
-      navigate(`/vms/${created.vm.id}`);
+      navigate(at(`/vms/${created.vm.id}`));
     } catch (err) {
       setError(withHint(toApiError(err)));
       setBusy(false);

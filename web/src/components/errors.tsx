@@ -1,5 +1,75 @@
 import type { ApiError } from "@/api/client";
+import { useClusterNodes } from "@/app/node";
 import { Notice } from "@/components/ui/notice";
+
+/** The codes of a forward that could not be made (step 8e-1, D37). */
+export const FORWARD_CODES = ["node_unreachable", "node_behind", "node_clock_skew", "node_version_mismatch"] as const;
+
+/**
+ * The request named a node no member has (a stale address): 404 not_found
+ * from the forwarding check. The 404 carries no detail the client can test,
+ * so this matches the server's message, "no node is named <ref> in this
+ * cluster" (internal/api/forward.go). TestNodeParameterOnEveryNodeRoute in
+ * internal/api/forward_routes_test.go (the cases "unknown name" and
+ * "unknown ID", about line 295) pins that message: change both together.
+ * docs/backlog.md has the row to give the 404 a testable detail instead.
+ */
+export function isUnknownNode(error: ApiError): boolean {
+  return (
+    error.node !== undefined && error.status === 404 && error.code === "not_found" && /^no node is named /.test(error.message)
+  );
+}
+
+/** Whether an error is about the node a request named: a forward that failed, or an unknown node. */
+export function isNodeError(error: ApiError): boolean {
+  return (FORWARD_CODES as readonly string[]).includes(error.code) || isUnknownNode(error);
+}
+
+/**
+ * A forward that could not be made, in plain words (web run W2, D8): one
+ * text per code, naming the node. For a change, an unknown outcome says so
+ * (the request is never repeated), and not_written says nothing was done.
+ */
+function describeForward(error: ApiError): { title: string; text: string } | undefined {
+  if (!(FORWARD_CODES as readonly string[]).includes(error.code)) return undefined;
+  const d = error.details ?? {};
+  const name = String(d.node_name || d.node_id || error.node || "the other node");
+  const change = error.method !== "GET";
+  if (change && d.outcome === "unknown") {
+    return {
+      title: `The outcome on ${name} is unknown`,
+      text:
+        `The request was sent to ${name} and no complete answer came back, so whether it was carried out is unknown. ` +
+        `It was not repeated. Look at the current state on ${name} (its task list) before you try again.`,
+    };
+  }
+  const done = change ? " Nothing was done." : "";
+  switch (error.code) {
+    case "node_unreachable":
+      return {
+        title: `${name} cannot be reached`,
+        text:
+          `This node could not reach skep-api on ${name}, or ${name} does not accept requests from this node now.` +
+          (d.outcome === "unknown" ? " No complete answer came back." : "") +
+          done,
+      };
+    case "node_behind":
+      return {
+        title: `${name} has not caught up yet`,
+        text: `${name} has not yet received the latest change to your account. Try again in a few seconds.${done}`,
+      };
+    case "node_clock_skew":
+      return {
+        title: `${name}'s clock is too far off`,
+        text: `The clocks of this node and ${name} are more than 15 seconds apart, so ${name} refuses requests from this node. Check the time service on both.${done}`,
+      };
+    default:
+      return {
+        title: `${name} runs another build`,
+        text: `${name} runs a build that does not serve this request. This ends when every node runs the same build.${done}`,
+      };
+  }
+}
 
 /** What to tell the user about an error (ADR 0008, decision 5). */
 export function describeError(error: ApiError): { title: string; text: string } {
@@ -12,6 +82,14 @@ export function describeError(error: ApiError): { title: string; text: string } 
   if (error.code === "no_quorum") {
     const quorum = describeNoQuorum(error);
     if (quorum) return quorum;
+  }
+  const forward = describeForward(error);
+  if (forward) return forward;
+  if (isUnknownNode(error)) {
+    return {
+      title: `No node is named ${error.node}`,
+      text: `The address names ${error.node}, which is not a member of this cluster: the link may be out of date.`,
+    };
   }
   if (error.code === "cluster_refused") {
     return { title: "The cluster refused", text: `${error.message}. Nothing was written.` };
@@ -72,6 +150,20 @@ function describeNoQuorum(error: ApiError): { title: string; text: string } | un
   return undefined;
 }
 
+/**
+ * The button back to the node logged in to (D8), under an error about the
+ * selected node, while one is selected.
+ */
+function BackHome({ error }: { error: ApiError }) {
+  const { goHome, homeName } = useClusterNodes();
+  if (!goHome || error.node === undefined || !isNodeError(error)) return null;
+  return (
+    <button type="button" className="font-medium underline underline-offset-2" onClick={goHome} data-testid="back-home">
+      Back to {homeName ?? "the node you are logged in to"}
+    </button>
+  );
+}
+
 /** Shows an API error. With `stale`, it sits above data that is still shown. */
 export function ErrorNotice({
   error,
@@ -99,6 +191,7 @@ export function ErrorNotice({
             Try again
           </button>
         ) : null}
+        <BackHome error={error} />
       </div>
     </Notice>
   );
@@ -111,6 +204,9 @@ export function InlineError({ error }: { error: ApiError }) {
     <Notice tone="bad" title={title}>
       <p>{text}</p>
       {error.requestId ? <p className="mt-1 font-mono text-xs text-muted-foreground">request {error.requestId}</p> : null}
+      <div className="mt-1 text-xs">
+        <BackHome error={error} />
+      </div>
     </Notice>
   );
 }

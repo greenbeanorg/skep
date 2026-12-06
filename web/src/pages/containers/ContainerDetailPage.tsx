@@ -2,8 +2,10 @@ import { useCallback, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 
 import { api, toApiError, type ApiError } from "@/api/client";
-import { useQuery } from "@/api/hooks";
+import { useQuery, type Query } from "@/api/hooks";
 import { PERMISSIONS, type Container, type ContainerActionName, type Task } from "@/api/types";
+import { GuestScope, useNodePath } from "@/app/node";
+import { useNodeScope } from "@/app/nodescope";
 import { useSession } from "@/app/session";
 import { useSystem } from "@/app/system";
 import { InlineError } from "@/components/errors";
@@ -16,6 +18,7 @@ import { Dialog, DialogActions } from "@/components/ui/dialog";
 import { Notice } from "@/components/ui/notice";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatBytes, formatDateTime } from "@/lib/format";
+import { BackToList } from "@/components/back-to-list";
 
 import { CONTAINER_CLONE_NOTE, QUARANTINE_NOTE, RCTL_LIMITS, isActive } from "./container";
 import { ContainerSnapshotsCard } from "./ContainerSnapshotsCard";
@@ -50,14 +53,32 @@ export function powerActions(c: Container): ContainerActionName[] {
   }
 }
 
+/**
+ * A jail's page. Its own requests carry no node: skep-api serves them on
+ * the jail's owner, and says which node that is (Skep-Node). What the page
+ * reads about a node (its system document, the task lines, a template, the
+ * metrics) and its links are the owner's (web run W2, D6), whatever node
+ * is selected.
+ */
 export function ContainerDetailPage() {
-  const flagged = useFlaggedIds("container");
   const { id = "" } = useParams();
+  const served = useQuery(`container:${id}`, (o) => api.containerServed(id, o), { refreshMs: 2_000 });
+  const ct: Query<Container> = { ...served, data: served.data?.body };
+  return (
+    <GuestScope servedBy={served.data?.servedBy}>
+      <ContainerView ct={ct} />
+    </GuestScope>
+  );
+}
+
+function ContainerView({ ct }: { ct: Query<Container> }) {
+  const flagged = useFlaggedIds("container");
   const { can } = useSession();
   const system = useSystem();
+  const owner = useNodeScope();
+  const at = useNodePath();
   const navigate = useNavigate();
   const location = useLocation();
-  const ct = useQuery(`container:${id}`, (o) => api.container(id, o), { refreshMs: 2_000 });
   const [task, setTask] = useState<Task | undefined>((location.state as { task?: Task } | null)?.task);
   const [error, setError] = useState<ApiError | undefined>();
   const [busy, setBusy] = useState(false);
@@ -88,6 +109,7 @@ export function ContainerDetailPage() {
   if (!ct.data) {
     return (
       <>
+        <BackToList to="/containers" label="Containers" />
         <PageHeader title="Container" />
         {ct.error ? <ErrorNotice error={ct.error} onRetry={ct.reload} /> : null}
       </>
@@ -100,10 +122,16 @@ export function ContainerDetailPage() {
 
   return (
     <>
+      <BackToList to="/containers" label="Containers" />
       <PageHeader
         title={c.name}
         description={
           <span className="flex flex-wrap items-center gap-2">
+            {owner.label ? (
+              <span data-testid="guest-node">
+                on <span className="font-medium text-foreground">{owner.label}</span>
+              </span>
+            ) : null}
             {flagged.has(c.id) ? <DuplicateNameBadge /> : null}
             <ContainerStateBadge state={c.state} />
             {!c.provisioned ? <Badge tone="info">provisioning</Badge> : null}
@@ -191,6 +219,7 @@ export function ContainerDetailPage() {
               <Fact label="ID" mono>
                 {c.id}
               </Fact>
+              {owner.label ? <Fact label="Node">{owner.label}</Fact> : null}
               <Fact label="Hostname">{c.hostname}</Fact>
               <Fact label="Template">
                 {c.template_name}
@@ -307,7 +336,7 @@ export function ContainerDetailPage() {
               setError(undefined);
               try {
                 await api.deleteContainer(c.id);
-                navigate("/containers");
+                navigate(at("/containers"));
               } catch (err) {
                 setError(withHint(toApiError(err)));
               } finally {

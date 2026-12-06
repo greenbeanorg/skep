@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router";
 
+import { useNodePath } from "@/app/node";
+
 import { api, toApiError, type ApiError } from "@/api/client";
 import { useQuery } from "@/api/hooks";
 import { PERMISSIONS, type Container, type ContainerClone, type Snapshot, type Task } from "@/api/types";
@@ -356,6 +358,7 @@ function CloneDialog({
   onTask: (t: Task) => void;
 }) {
   const navigate = useNavigate();
+  const at = useNodePath();
   const system = useSystem();
   const bridges = system.data?.bhyve?.bridges ?? [];
   const [name, setName] = useState("");
@@ -393,7 +396,7 @@ function CloneDialog({
     try {
       const created = await api.cloneContainer(c.id, req);
       onTask(created.task);
-      navigate(`/containers/${created.container.id}`, { state: { task: created.task } });
+      navigate(at(`/containers/${created.container.id}`), { state: { task: created.task } });
     } catch (err) {
       setError(withHint(toApiError(err)));
       setBusy(false);

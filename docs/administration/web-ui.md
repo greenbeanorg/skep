@@ -62,15 +62,42 @@ certificate from your own CA (`tls.cert_file` and `tls.key_file` in
 
 ## What it does in this release
 
-The twelve sections of the product are in the navigation. Only those the
+The twelve sections of the product are in the navigation.
+
+**The node selector.** In a cluster, the top bar has a selector with
+every member, in name order (without case, ties by node ID, as on the
+Cluster and Nodes pages), marked when it is joining, being removed or
+in maintenance; it starts on the node you are logged in to. It shows a
+member's whole name up to at least 40 characters with its marks; a
+longer name, or a narrow window, is cut, and hovering shows it whole.
+After it the top bar shows the node's host name, only when it differs
+from the member's name, then its operating system and build. Choosing
+another member shows that node in the Dashboard (the node's part; the
+cluster card stays this node's view), Virtual machines, Containers,
+Storage and Tasks, and in the top bar's node line and health badge: the
+pages ask the node you are logged in to, which forwards the requests to
+the chosen member. The choice is in the address (`?node=<member name>`),
+so a reload or a shared link keeps it and the back button undoes it;
+nothing is kept in the browser. Lists are never merged across nodes. A
+guest's page always works, whatever is selected: it names the node that
+owns the guest. Creating a VM or a jail creates it on the selected node,
+and the dialog says which ("Create a container on star"). When the chosen node
+cannot answer (it cannot be reached, has not caught up, its clock is too
+far off, or it runs another build), or no member has the name in the
+address, the page says so in plain words, naming the node, with a button
+back to the node you are logged in to; a change whose outcome is unknown
+says so and is not repeated. Users and permissions, the audit log,
+Settings, your account and the Cluster page ignore the selection (the
+audit log says it shows the node you are logged in to). A cluster of one,
+or a role without `system:read`, shows the host name as before. Only those the
 API can fill have content; the others say which milestone brings them and
 show no data.
 
 | Section | Content |
 |---|---|
 | Dashboard | The node, its platform and version, uptime, every health check (degraded ones highlighted), capabilities, the five newest tasks, a cluster card (health, members, leader, members in maintenance) |
-| Cluster | The cluster as this node sees it: members, leader, epoch, feature level, health, clocks, pins, pending admissions, removals and rotations under way, the guest inventory with a duplicate-name badge, and maintenance on and off with `cluster:manage`. Admit, withdraw, remove and the feature-level raise are `skepctl cluster` commands. See [the cluster guide](cluster.md#in-the-web-interface) |
-| Nodes | The one node: processor, memory, bhyve, QEMU, OpenZFS pools, discovery warnings |
+| Cluster | The cluster as this node sees it: members, leader, epoch, feature level, health, clocks, pins, pending admissions, removals and rotations under way, the guest inventory with a duplicate-name badge (every present guest links to its page, whichever node owns it), and maintenance on and off with `cluster:manage`. Admit, withdraw, remove and the feature-level raise are `skepctl cluster` commands. See [the cluster guide](cluster.md#in-the-web-interface) |
+| Nodes | Every member: name, state, voter, maintenance, and the build and health read from that node (a member that cannot answer shows why, and the others are not held back); each links to the node's hardware page: processor, memory, bhyve, QEMU, OpenZFS pools, discovery warnings |
 | Virtual machines | The VM list (state, drift, provisioning); create (one disk, install media, one NIC); a VM's details, power actions, media attach and detach, delete, its serial console, and its snapshots (take, roll back, delete, clone, with the note that a clone is the same guest). See [Virtual machines](virtual-machines.md) |
 | Containers | The jail list (state, template, addressing); create from a built template (name, hostname, NICs with DHCP or a static IPv4 address and gateway, nameservers when no NIC uses DHCP, root's SSH key (only for a template with `has_sshd`), the System V IPC and lock-memory options, the limits); a jail's details, start, stop, restart, edit (a stopped jail, `container:write`: hostname, options, and limits at any time; before the first start also NICs, nameservers, and the SSH key; after it only each NIC's bridge), delete, the task's progress and its error with a hint, the console log, its limits, its current use from `/metrics`, and its snapshots (take, roll back with the confirmation to destroy newer ones, delete) and clones. Each limit says what it does on FreeBSD: memory is soft (a resident-memory target, not a cap), CPU is approximate, the file-table limit counts descriptor-table slots, locked memory is what `mlock` may lock. Without RACCT (`containers.rctl` false in `GET /system`) the page says so and the RCTL limits are disabled. A clone of a jail with a static address asks for new addressing; one that has started cannot be cloned, and the page says why. See [Jails](jails.md) |
 | Storage | Each allow-listed pool with its capacity against the `storage_capacity` thresholds and any locked datasets; the current disk, CPU, and memory use of each VM; the dataset inventory with owners. See [Storage](storage.md) |
