@@ -855,7 +855,7 @@ func (u *Upgrader) addClusterEnable(ctx context.Context) error {
 // it waits within the same time for a settled status (notSettled) before
 // it prints the line. notReady, when set, is what the end of the upgrade
 // reports: the status did not settle in time, or it settled with a health
-// that is unavailable.
+// that stayed unavailable (recheckHealth).
 func (u *Upgrader) restartCluster(ctx context.Context, want string) (notReady *UpgradeIncomplete, err error) {
 	u.printf("  service skep_cluster stop\n")
 	if err := stopService(ctx, u.Runner, "skep_cluster", u.printf); err != nil {
@@ -879,7 +879,11 @@ func (u *Upgrader) restartCluster(ctx context.Context, want string) (notReady *U
 		u.printf("  skep_cluster: %s\n", v.Summary())
 		return nil, nil
 	}
-	v, missing := u.waitSettled(ctx, v, u.LeaderWait-waited)
+	v, missing, settling := u.waitSettled(ctx, v, u.LeaderWait-waited)
+	checks := v.unavailableChecks()
+	if missing == "" && v.Health == models.HealthUnavailable {
+		v, checks = u.recheckHealth(ctx, v, u.LeaderWait-waited-settling)
+	}
 	u.printf("  skep_cluster: %s\n", v.Summary())
 	const again = "Upgrade need not run again"
 	switch {
@@ -888,7 +892,6 @@ func (u *Upgrader) restartCluster(ctx context.Context, want string) (notReady *U
 		return &UpgradeIncomplete{Problem: fmt.Sprintf("skep-cluster's status had not settled when the wait of %s ended (%s)", u.LeaderWait, missing),
 			Check: "skep-cluster status, which settles once the restarted service has applied the cluster's log", Again: again}, nil
 	case v.Health == models.HealthUnavailable:
-		checks := v.unavailableChecks()
 		if checks == "" {
 			checks = "skep-cluster's health document names no failing check"
 		}
@@ -902,18 +905,46 @@ func (u *Upgrader) restartCluster(ctx context.Context, want string) (notReady *U
 // waitSettled asks the status again every second, for up to left, while v
 // is not settled. It keeps the last status that shows a leader and a state
 // machine that is not stopped, and returns it with what it still lacks
-// ("" once settled).
-func (u *Upgrader) waitSettled(ctx context.Context, v ClusterView, left time.Duration) (ClusterView, string) {
+// ("" once settled) and how long it waited.
+func (u *Upgrader) waitSettled(ctx context.Context, v ClusterView, left time.Duration) (ClusterView, string, time.Duration) {
 	for waited := time.Duration(0); ; waited += time.Second {
 		missing := v.notSettled()
 		if missing == "" || waited >= left || ctx.Err() != nil {
-			return v, missing
+			return v, missing, waited
 		}
 		u.Sleep(time.Second)
 		if nv, err := u.cluster().Status(ctx); err == nil && nv.LeaderKnown() && nv.StateMachine.Stalled == nil {
 			v = nv
 		}
 	}
+}
+
+// healthRecheck is how long a settled status's unavailable health is read
+// again before it counts: an election right after skep_cluster's start
+// makes the critical raft check fail for a moment.
+const healthRecheck = 5 * time.Second
+
+// recheckHealth asks the status again every second, for up to healthRecheck
+// within left (once when less than a second is left), while v, settled, has
+// an unavailable health. It returns the first status that is settled with
+// another health, or else v with the failing checks of the last status
+// that named any.
+func (u *Upgrader) recheckHealth(ctx context.Context, v ClusterView, left time.Duration) (ClusterView, string) {
+	checks := v.unavailableChecks()
+	for n := max(1, int(min(left, healthRecheck)/time.Second)); n > 0 && ctx.Err() == nil; n-- {
+		u.Sleep(time.Second)
+		nv, err := u.cluster().Status(ctx)
+		switch {
+		case err != nil:
+		case nv.Health != models.HealthUnavailable:
+			if nv.LeaderKnown() && nv.StateMachine.Stalled == nil && nv.notSettled() == "" {
+				return nv, ""
+			}
+		case nv.unavailableChecks() != "":
+			checks = nv.unavailableChecks()
+		}
+	}
+	return v, checks
 }
 
 // notAloneSettled is ClusterView.NotAlone, asked again every second for

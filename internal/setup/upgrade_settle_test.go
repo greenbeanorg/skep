@@ -180,6 +180,82 @@ func TestUpgradeSettledHealthUnavailable(t *testing.T) {
 	}
 }
 
+// unavailableView is a settled member whose health is unavailable, as in
+// the moment of an election right after skep_cluster's start.
+func unavailableView(check, text string) ClusterView {
+	v := threeView()
+	v.Health = models.HealthUnavailable
+	v.HealthChecks = map[string]models.HealthCheck{check: {Status: models.HealthUnavailable, Critical: true, Error: text}}
+	return v
+}
+
+// F1 (review of #144): an unavailable health that does not last is not
+// D3. The first settled status with another health is the one printed,
+// and the upgrade succeeds; a status that is not settled is passed over.
+func TestUpgradeHealthUnavailableOnceIsSettled(t *testing.T) {
+	half := threeView()
+	half.StateMachine.UpToDate = false
+	for _, tc := range []struct {
+		name  string
+		seq   []ClusterView
+		reads int
+	}{
+		{"ok in the second read", []ClusterView{unavailableView("raft", "no leader known"), threeView()}, 2},
+		{"not settled, then ok", []ClusterView{unavailableView("raft", "no leader known"), half, threeView()}, 3},
+	} {
+		u, h := newUpgrade(t)
+		n := afterClusterStart(h, tc.seq...)
+		var out strings.Builder
+		u.Out = &out
+		if err := u.Upgrade(context.Background()); err != nil {
+			t.Fatalf("%s: %v\n%s", tc.name, err, out.String())
+		}
+		lines := clusterLines(out.String())
+		if len(lines) != 1 || lines[0] != "  skep_cluster: cluster c1, 3 member(s), leader known, health ok" || *n != tc.reads ||
+			strings.Contains(out.String(), "health unavailable") {
+			t.Fatalf("%s: %q after %d statuses\n%s", tc.name, lines, *n, out.String())
+		}
+	}
+}
+
+// F1: unavailable throughout is D3 as built, after at most 5 more reads
+// (fewer when less of the wait is left, one when less than a second is);
+// the checks printed are the last ones a status named.
+func TestUpgradeHealthUnavailableLasts(t *testing.T) {
+	clock := unavailableView("clock", "clock offsets: star's clock is +20.000 s from this node's")
+	noLeader := unavailableView("raft", "no leader known")
+	noLeader.Raft.LeaderID = ""
+	for _, tc := range []struct {
+		name   string
+		wait   time.Duration
+		seq    []ClusterView
+		reads  int
+		checks string
+	}{
+		{"default wait", 0, []ClusterView{clock}, 1 + 5, "clock: clock offsets: star's clock is +20.000 s from this node's"},
+		{"3 s wait", 3 * time.Second, []ClusterView{clock}, 1 + 3, "clock: clock offsets: star's clock is +20.000 s from this node's"},
+		{"nothing left", 2 * time.Second, []ClusterView{restartedView(), restartedView(), clock}, 3 + 1, "clock: clock offsets: star's clock is +20.000 s from this node's"},
+		{"last read without a leader", 0, []ClusterView{clock, clock, clock, clock, clock, noLeader}, 1 + 5, "raft: no leader known"},
+	} {
+		u, h := newUpgrade(t)
+		if tc.wait != 0 {
+			u.LeaderWait = tc.wait
+		}
+		n := afterClusterStart(h, tc.seq...)
+		var out strings.Builder
+		u.Out = &out
+		err := u.Upgrade(context.Background())
+		var inc *UpgradeIncomplete
+		if !errors.As(err, &inc) || !strings.Contains(err.Error(), "skep-cluster's health is unavailable ("+tc.checks+")") || !ranTheRest(h) {
+			t.Fatalf("%s: %v\n%s", tc.name, err, out.String())
+		}
+		want := []string{"  skep_cluster: cluster c1, 3 member(s), leader known, health unavailable", "  skep_cluster: health unavailable: " + tc.checks}
+		if lines := clusterLines(out.String()); !slices.Equal(lines, want) || *n != tc.reads {
+			t.Fatalf("%s: %q after %d statuses", tc.name, lines, *n)
+		}
+	}
+}
+
 // D2 with an earlier failure of finish: both are said, finish's first.
 func TestUpgradeNotSettledAddsToIncomplete(t *testing.T) {
 	u, h := newUpgrade(t)
