@@ -2317,6 +2317,15 @@ export interface components {
             node_name: string;
             /** @description Whether this node knows a leader now. */
             leader_known: boolean;
+            /** @description The leader's node ID. Left out when no leader is known. */
+            leader_id?: string;
+            /** @description The leader's name. Left out when no leader is known, and when the leader is not in the membership this node knows (then only leader_id is given). */
+            leader_name?: string;
+            /**
+             * Format: int64
+             * @description The cluster's membership epoch, raised by a recover or a restore.
+             */
+            epoch: number;
             /**
              * Format: int64
              * @description The log index the replicated state machine stopped at (an entry this build cannot apply).

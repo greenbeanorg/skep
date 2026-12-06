@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/greenbeanorg/skep/internal/auth"
+	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
 	"github.com/greenbeanorg/skep/internal/cluster/joincode"
 	"github.com/greenbeanorg/skep/internal/cluster/memberapi"
 	"github.com/greenbeanorg/skep/pkg/models"
@@ -72,6 +73,10 @@ func TestClusterThroughARealSocket(t *testing.T) {
 		len(view.Members) != 1 || !view.Members[0].Voter || !view.LeaderKnown || view.Health.Status == "" {
 		t.Fatalf("view: %d %s", rec.Code, rec.Body)
 	}
+	// Web run W1, D1: the one node is the leader, by ID and name.
+	if view.LeaderID != view.NodeID || view.LeaderName != view.NodeName || !strings.Contains(rec.Body.String(), `"epoch":`) {
+		t.Fatalf("leader and epoch: %s", rec.Body)
+	}
 	body := `{"request":"` + joinRequest(t) + `"}`
 	rec = e.serve(h, request{method: http.MethodPost, path: Prefix + "/cluster/admissions", role: auth.RoleOperator, body: body})
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), auth.PermClusterManage) {
@@ -117,9 +122,10 @@ type fakeMembers struct {
 
 	maintenance memberapi.MaintenanceRequest
 	level       int
+	view        memberapi.View
 }
 
-func (f *fakeMembers) Status(context.Context) (memberapi.View, error) { return memberapi.View{}, f.err }
+func (f *fakeMembers) Status(context.Context) (memberapi.View, error) { return f.view, f.err }
 func (f *fakeMembers) Health(context.Context) (models.Health, error) {
 	return models.Health{Status: models.HealthOK}, nil
 }
@@ -315,5 +321,45 @@ func TestVotersUnansweredKeepsTheNames(t *testing.T) {
 	}
 	if e := clusterFailure(&memberapi.Error{HTTPStatus: 409, Code: "voters_unanswered", Message: "x"}); strings.Contains(e.Message, "no answer from") {
 		t.Fatalf("without names: %q", e.Message)
+	}
+}
+
+// Web run W1, D1: GET /cluster names the leader by ID and name when it is
+// a member this node knows, by ID only when it is not, neither without a
+// leader; the epoch is always there.
+func TestClusterViewLeaderAndEpoch(t *testing.T) {
+	e := freshEnv(t)
+	members := []clusterstate.Member{{ID: "n1", Name: "smith", State: "member"}, {ID: "n2", Name: "star", State: "member"}}
+	for _, c := range []struct {
+		name, leader     string
+		epoch            uint64
+		wantID, wantName string
+	}{
+		{"leader known", "n2", 3, "n2", "star"},
+		{"no leader", "", 0, "", ""},
+		{"leader not in the membership", "n9", 1, "n9", ""},
+	} {
+		var v memberapi.View
+		v.ClusterID, v.NodeID, v.NodeName, v.Members, v.Epoch = "c9", "n1", "smith", members, c.epoch
+		v.Raft.LeaderID = c.leader
+		h := e.clusterHandler(&fakeMembers{view: v})
+		rec := e.serve(h, request{method: http.MethodGet, path: Prefix + "/cluster", role: auth.RoleViewer})
+		var got models.Cluster
+		var raw map[string]any
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || json.Unmarshal(rec.Body.Bytes(), &raw) != nil {
+			t.Fatalf("%s: %d %s", c.name, rec.Code, rec.Body)
+		}
+		if got.LeaderID != c.wantID || got.LeaderName != c.wantName || got.Epoch != c.epoch || got.LeaderKnown != (c.leader != "") {
+			t.Errorf("%s: %s", c.name, rec.Body)
+		}
+		if _, ok := raw["epoch"]; !ok {
+			t.Errorf("%s: no epoch: %s", c.name, rec.Body)
+		}
+		if _, ok := raw["leader_id"]; ok != (c.wantID != "") {
+			t.Errorf("%s: leader_id present %v: %s", c.name, ok, rec.Body)
+		}
+		if _, ok := raw["leader_name"]; ok != (c.wantName != "") {
+			t.Errorf("%s: leader_name present %v: %s", c.name, ok, rec.Body)
+		}
 	}
 }

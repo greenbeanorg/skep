@@ -11,6 +11,14 @@ type Cluster struct {
 	NodeName  string `json:"node_name"`
 	// LeaderKnown says whether this node knows a leader now.
 	LeaderKnown bool `json:"leader_known"`
+	// LeaderID is the leader's node ID and LeaderName its name, both left
+	// out when no leader is known; LeaderName is left out too when the
+	// leader is not in the membership this node knows (web run W1, D1).
+	LeaderID   string `json:"leader_id,omitempty"`
+	LeaderName string `json:"leader_name,omitempty"`
+	// Epoch is the cluster's membership epoch, raised by a recover or a
+	// restore (step 8g-2, D26).
+	Epoch uint64 `json:"epoch"`
 	// StateMachineStoppedAt is the log index at which the replicated state
 	// machine stopped, when it did (an entry this build cannot apply).
 	StateMachineStoppedAt uint64            `json:"state_machine_stopped_at,omitempty"`

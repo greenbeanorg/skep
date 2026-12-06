@@ -222,7 +222,8 @@ func (h *handler) clusterView(w http.ResponseWriter, r *http.Request) {
 	}
 	out := models.Cluster{ClusterID: v.ClusterID, NodeID: v.NodeID, NodeName: v.NodeName, LeaderKnown: v.Raft.LeaderID != "",
 		Members: []models.ClusterMember{}, Pendings: []models.ClusterPending{}, Removals: v.Removals, Rotations: v.Rotations,
-		UnappliedRemoval: v.UnappliedRemoval, Build: v.Build, FeatureLevel: v.FeatureLevel, MaxFeatureLevel: v.MaxFeatureLevel}
+		UnappliedRemoval: v.UnappliedRemoval, Build: v.Build, FeatureLevel: v.FeatureLevel, MaxFeatureLevel: v.MaxFeatureLevel,
+		Epoch: v.Epoch}
 	if v.StateMachine.Stalled != nil {
 		out.StateMachineStoppedAt = v.StateMachine.Stalled.Index
 	}
@@ -239,6 +240,7 @@ func (h *handler) clusterView(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Members = append(out.Members, cm)
 	}
+	out.LeaderID, out.LeaderName = leaderOf(v)
 	for _, p := range v.Pendings {
 		out.Pendings = append(out.Pendings, models.ClusterPending{NodeID: p.NodeID, Name: p.Name, Address: p.Address, Pin: p.Pin,
 			ExpiresAt: time.Unix(p.ExpiresAt, 0).UTC()})
@@ -259,6 +261,22 @@ func (h *handler) clusterView(w http.ResponseWriter, r *http.Request) {
 		out.Health = models.Health{Status: models.HealthUnavailable}
 	}
 	httpkit.WriteJSON(w, r, http.StatusOK, out)
+}
+
+// leaderOf is the leader's ID and name as this node knows them (web run
+// W1, D1): both empty without a leader, the name empty when the leader is
+// not in the membership this node knows.
+func leaderOf(v memberapi.View) (id, name string) {
+	if v.Raft.LeaderID == "" {
+		return "", ""
+	}
+	id = clean(v.Raft.LeaderID)
+	for _, m := range v.Members {
+		if m.ID == v.Raft.LeaderID {
+			return id, clean(m.Name)
+		}
+	}
+	return id, ""
 }
 
 func (h *handler) clusterAdmit(w http.ResponseWriter, r *http.Request) {

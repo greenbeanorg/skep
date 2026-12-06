@@ -4081,7 +4081,7 @@ components:
           items: { type: string }
     Cluster:
       type: object
-      required: [cluster_id, node_id, node_name, leader_known, members, pending_admissions, health, build, feature_level, max_feature_level]
+      required: [cluster_id, node_id, node_name, leader_known, epoch, members, pending_admissions, health, build, feature_level, max_feature_level]
       properties:
         cluster_id: {type: string}
         node_id: {type: string}
@@ -4089,6 +4089,17 @@ components:
         leader_known:
           type: boolean
           description: Whether this node knows a leader now.
+        leader_id:
+          type: string
+          description: The leader's node ID. Left out when no leader is known.
+        leader_name:
+          type: string
+          description: The leader's name. Left out when no leader is known, and when the leader is not in the membership this node knows (then only leader_id is given).
+        epoch:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The cluster's membership epoch, raised by a recover or a restore.
         state_machine_stopped_at:
           type: integer
           format: int64
