@@ -74,6 +74,17 @@ describe("describeError: a forward that cannot be made", () => {
     expect(describeError(e).title).toBe("No node is named x");
   });
 
+  it("an unknown node with no name given never says undefined", () => {
+    for (const details of [{ reason: "unknown_node" }, { reason: "unknown_node", node: "" }, { reason: "unknown_node", node: 7 }]) {
+      const d = describeError(new ApiError(404, "not_found", "m", { details }));
+      expect(d).toEqual({
+        title: "No such node",
+        text: "The address names a node that is not a member of this cluster: the link may be out of date.",
+      });
+      expect(d.title + d.text).not.toContain("undefined");
+    }
+  });
+
   it("another 404 is not an unknown node", () => {
     expect(isUnknownNode(new ApiError(404, "not_found", "task not found", { node: "star" }))).toBe(false);
     // The old message without the reason is no longer enough.

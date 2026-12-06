@@ -81,7 +81,14 @@ export function describeError(error: ApiError): { title: string; text: string } 
   const forward = describeForward(error);
   if (forward) return forward;
   if (isUnknownNode(error)) {
-    const node = error.node ?? String(error.details?.node);
+    const asked = error.details?.node;
+    const node = error.node || (typeof asked === "string" && asked !== "" ? asked : undefined);
+    if (node === undefined) {
+      return {
+        title: "No such node",
+        text: "The address names a node that is not a member of this cluster: the link may be out of date.",
+      };
+    }
     return {
       title: `No node is named ${node}`,
       text: `The address names ${node}, which is not a member of this cluster: the link may be out of date.`,
