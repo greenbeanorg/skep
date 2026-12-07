@@ -122,6 +122,7 @@ func (s *state) forgetOwner(nodeID string, index uint64) (guests, reservations i
 	for _, id := range slices.Sorted(maps.Keys(g)) {
 		if g[id].Owner == nodeID {
 			delete(g, id)
+			s.forgetSettings(id)
 			guests++
 		}
 	}

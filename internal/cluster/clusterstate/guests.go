@@ -286,6 +286,7 @@ func (s *state) applyGuest(e Entry, index uint64) (ch change, err error) {
 			return change{}, refuse(CodeNotOwner, "the guest %s belongs to node %s", d.ID, s.holderName(g.Owner))
 		}
 		delete(guests, d.ID)
+		s.forgetSettings(d.ID)
 	default:
 		return change{}, fmt.Errorf("not a guest entry type: %s", e.Type)
 	}
