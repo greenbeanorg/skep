@@ -86,7 +86,9 @@ cannot hand out a backup: `skep-setup upgrade` says so and takes the copy
 right after `skep_cluster` has restarted, before `skep_api`. From then on
 all three backups are made before anything is restarted. An upgrade from
 0.1 takes the API-stop path, and a host that had no cluster has no cluster
-store to back up. There is no restore of the cluster store yet (step 8g).
+store to back up. The cluster store's copy is restored with
+`skep-cluster db restore`; see
+[Restoring the cluster store: skep-cluster db restore](../administration/cluster.md#restoring-the-cluster-store-skep-cluster-db-restore).
 
 ## To step 8f-2 or later: maintenance mode
 
