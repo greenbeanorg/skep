@@ -1,0 +1,256 @@
+package clusterstate
+
+import (
+	"encoding/json"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// Feature level 2's entry types (ADR 0014 B9, B17.2; step 9a-1, D1). No
+// build writes them before the cluster is raised to level 2, and step 9a-1
+// writes them nowhere (D2): they exist in the level table, in apply, in the
+// state and in the snapshot. Neither is a guest entry type: guests-write
+// does not accept them.
+const (
+	// TypeGuestReplication sets or clears a guest's replication: its
+	// target node and its interval. Written by the owner's skep-api.
+	TypeGuestReplication = "guest.replication"
+	// TypeGuestReplicaReady records whether the target holds a usable
+	// replica of a guest. Written by the target's skep-api.
+	TypeGuestReplicaReady = "guest.replica_ready"
+)
+
+// MinReplicationInterval is the shortest replication interval, in seconds
+// (ADR 0014 B9).
+const MinReplicationInterval = 60
+
+// GuestReplication is the data of guest.replication, version 1. An empty
+// Target turns replication off; then IntervalS is 0.
+type GuestReplication struct {
+	GuestID   string `json:"guest_id"`
+	Target    string `json:"target"`
+	IntervalS int64  `json:"interval_s"`
+}
+
+// GuestReplicaReady is the data of guest.replica_ready, version 1. Base is
+// the name of the snapshot the replica is at; MissingBridges are the
+// guest's bridges the target's configuration does not list.
+type GuestReplicaReady struct {
+	GuestID        string   `json:"guest_id"`
+	Target         string   `json:"target"`
+	Ready          bool     `json:"ready"`
+	Base           string   `json:"base"`
+	MissingBridges []string `json:"missing_bridges"`
+}
+
+// Replication is a guest's replication setting.
+type Replication struct {
+	Target    string `json:"target"`
+	IntervalS int64  `json:"interval_s"`
+}
+
+// ReplicaReady is what a target last said of its replica of a guest.
+type ReplicaReady struct {
+	Target         string   `json:"target"`
+	Ready          bool     `json:"ready"`
+	Base           string   `json:"base,omitempty"`
+	MissingBridges []string `json:"missing_bridges,omitempty"`
+}
+
+// GuestSettings is what feature level 2 adds to a guest, each part only
+// when set. It is kept beside the guest inventory, not in Guest, so that
+// nothing that carries a Guest changes. A value is never changed in place:
+// apply builds a new one.
+type GuestSettings struct {
+	GuestID      string         `json:"guest_id"`
+	Replication  *Replication   `json:"replication,omitempty"`
+	ReplicaReady []ReplicaReady `json:"replica_ready,omitempty"`
+}
+
+func (g GuestSettings) empty() bool { return g.Replication == nil && len(g.ReplicaReady) == 0 }
+
+// isLevelTwoGuestType reports whether typ is one of level 2's guest types.
+func isLevelTwoGuestType(typ string) bool {
+	return typ == TypeGuestReplication || typ == TypeGuestReplicaReady
+}
+
+// bridgeNameRE is an interface name as the agent's configuration accepts it
+// (internal/config, interfaceNameRE).
+var bridgeNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,14}$`)
+
+// maxMissingBridges bounds missing_bridges.
+const maxMissingBridges = 64
+
+// applyLevelTwoGuest applies guest.replication and guest.replica_ready
+// version 1 by ADR 0014 B9's rules. The writer's node is the entry's
+// origin. Nothing else in the state changes.
+func (s *state) applyLevelTwoGuest(e Entry) (change, error) {
+	if s.settings == nil {
+		s.settings = map[string]GuestSettings{}
+	}
+	if e.Type == TypeGuestReplication {
+		return s.applyReplication(e)
+	}
+	return s.applyReplicaReady(e)
+}
+
+func (s *state) applyReplication(e Entry) (change, error) {
+	var d GuestReplication
+	if err := decodeOrStall(e, &d); err != nil {
+		return change{}, err
+	}
+	g, ok := s.guests[d.GuestID]
+	if !ok {
+		return change{}, refuse(CodeInvalid, "guest %s does not exist", d.GuestID)
+	}
+	if g.Owner != e.Origin {
+		return change{}, refuse(CodeNotOwner, "the guest %s belongs to node %s, not to the writer %s", d.GuestID, s.holderName(g.Owner), e.Origin)
+	}
+	var next *Replication
+	switch {
+	case d.Target == "" && d.IntervalS != 0:
+		return change{}, refuse(CodeInvalid, "replication off takes no interval")
+	case d.Target == "":
+	case d.Target == g.Owner:
+		return change{}, refuse(CodeInvalid, "the replication target must be another member than the guest's owner")
+	case s.members[d.Target].State != StateMember:
+		return change{}, refuse(CodeInvalid, "the replication target %s is not a member in state member", d.Target)
+	case d.IntervalS < MinReplicationInterval:
+		return change{}, refuse(CodeInvalid, "the replication interval must be at least %d seconds", MinReplicationInterval)
+	default:
+		next = &Replication{Target: d.Target, IntervalS: d.IntervalS}
+	}
+	// No move exists before step 9b: B9's "the guest is not moving" holds.
+	cur := s.settings[d.GuestID]
+	if (cur.Replication == nil && next == nil) || (cur.Replication != nil && next != nil && *cur.Replication == *next) {
+		return change{unchanged: true}, nil
+	}
+	out := GuestSettings{GuestID: d.GuestID, Replication: next}
+	oldTarget, newTarget := "", ""
+	if cur.Replication != nil {
+		oldTarget = cur.Replication.Target
+	}
+	if next != nil {
+		newTarget = next.Target
+	}
+	for _, r := range cur.ReplicaReady {
+		// Changing the target clears replica_ready for the old target.
+		if r.Target == oldTarget && oldTarget != newTarget {
+			continue
+		}
+		out.ReplicaReady = append(out.ReplicaReady, r)
+	}
+	s.setSettings(out)
+	return change{}, nil
+}
+
+func (s *state) applyReplicaReady(e Entry) (change, error) {
+	var d GuestReplicaReady
+	if err := decodeOrStall(e, &d); err != nil {
+		return change{}, err
+	}
+	cur := s.settings[d.GuestID]
+	if _, ok := s.guests[d.GuestID]; !ok || cur.Replication == nil || cur.Replication.Target != e.Origin || d.Target != e.Origin {
+		return change{}, refuse(CodeInvalid, "node %s is not the replication target of guest %s", e.Origin, d.GuestID)
+	}
+	if (d.Ready && d.Base == "") || (d.Base != "" && !ValidGuestName(d.Base)) {
+		return change{}, refuse(CodeInvalid, "a ready replica needs the name of its base snapshot, and a base is a valid name")
+	}
+	if len(d.MissingBridges) > maxMissingBridges {
+		return change{}, refuse(CodeInvalid, "missing_bridges lists more than %d bridges", maxMissingBridges)
+	}
+	for i, b := range d.MissingBridges {
+		if !bridgeNameRE.MatchString(b) || slices.Contains(d.MissingBridges[:i], b) {
+			return change{}, refuse(CodeInvalid, "missing_bridges holds %q, not a bridge name or a repeat", b)
+		}
+	}
+	rec := ReplicaReady{Target: d.Target, Ready: d.Ready, Base: d.Base, MissingBridges: slices.Clone(d.MissingBridges)}
+	if len(rec.MissingBridges) == 0 {
+		rec.MissingBridges = nil
+	}
+	out := GuestSettings{GuestID: d.GuestID, Replication: cur.Replication}
+	for _, r := range cur.ReplicaReady {
+		if r.Target != d.Target {
+			out.ReplicaReady = append(out.ReplicaReady, r)
+		} else if r.Ready == rec.Ready && r.Base == rec.Base && slices.Equal(r.MissingBridges, rec.MissingBridges) {
+			return change{unchanged: true}, nil
+		}
+	}
+	out.ReplicaReady = append(out.ReplicaReady, rec)
+	slices.SortFunc(out.ReplicaReady, func(a, b ReplicaReady) int { return strings.Compare(a.Target, b.Target) })
+	s.setSettings(out)
+	return change{}, nil
+}
+
+// setSettings stores a guest's settings, or forgets them when empty.
+func (s *state) setSettings(g GuestSettings) {
+	if g.empty() {
+		delete(s.settings, g.GuestID)
+		return
+	}
+	s.settings[g.GuestID] = g
+}
+
+// forgetSettings drops the settings of a guest that leaves the inventory.
+// At level 1 there are none, so no level-1 log applies differently.
+func (s *state) forgetSettings(guestID string) {
+	if len(s.settings) > 0 {
+		delete(s.settings, guestID)
+	}
+}
+
+// forgetTarget clears every replication setting whose target is a removed
+// node, with that node's replica_ready; the guests stay (member.removed,
+// ADR 0014 amendment 1, F1: B9's target is a member). At level 1 there
+// are no settings, so no level-1 log applies differently.
+func (s *state) forgetTarget(nodeID string) {
+	for _, id := range slices.Sorted(maps.Keys(s.settings)) {
+		cur := s.settings[id]
+		out := GuestSettings{GuestID: id, Replication: cur.Replication}
+		if cur.Replication != nil && cur.Replication.Target == nodeID {
+			out.Replication = nil
+		}
+		for _, r := range cur.ReplicaReady {
+			if r.Target != nodeID {
+				out.ReplicaReady = append(out.ReplicaReady, r)
+			}
+		}
+		if out.Replication != cur.Replication || len(out.ReplicaReady) != len(cur.ReplicaReady) {
+			s.setSettings(out)
+		}
+	}
+}
+
+// sortedSettings returns the guests' settings by guest ID.
+func (s state) sortedSettings() []GuestSettings {
+	out := make([]GuestSettings, 0, len(s.settings))
+	for _, id := range slices.Sorted(maps.Keys(s.settings)) {
+		out = append(out, s.settings[id])
+	}
+	return out
+}
+
+// GuestSettings returns one guest's level-2 settings, and whether any is
+// set.
+func (m *Machine) GuestSettings(guestID string) (GuestSettings, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	g, ok := m.st.settings[guestID]
+	return g, ok
+}
+
+// describeLevelTwoGuest fills the audit's guest fields of a level-2 guest
+// entry from the entry and the state before it.
+func (s state) describeLevelTwoGuest(e Entry) (a AuditEntry) {
+	var d struct {
+		GuestID string `json:"guest_id"`
+	}
+	_ = json.Unmarshal(e.Data, &d)
+	a.GuestID = d.GuestID
+	if g, ok := s.guests[d.GuestID]; ok {
+		a.GuestKind, a.GuestName, a.GuestOwner = g.Kind, g.Name, g.Owner
+	}
+	return a
+}

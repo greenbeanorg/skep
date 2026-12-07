@@ -660,6 +660,24 @@ func TestStatusDoesNotShowLibraryEntriesAsLag(t *testing.T) {
 	}
 }
 
+// D8 (step 9a-1): after a start, until a leader has sent its commit index,
+// the line says so in plain words and never "up to date".
+func TestStatusWhileWaitingForTheCommitIndex(t *testing.T) {
+	w := newWorld(t)
+	f := &fakeService{status: localapi.Status{
+		Raft:         store.Stats{State: "follower", Term: 5, LastIndex: 40, AppliedIndex: 40, LeaderID: "x"},
+		StateMachine: localapi.StateMachineStatus{AppliedIndex: 40},
+	}}
+	if err := run(context.Background(), []string{"status", "-socket", f.start(t)}, w.env(os.Getuid())); err != nil {
+		t.Fatal(err)
+	}
+	out := w.out.String()
+	if !strings.Contains(out, "State machine: waiting for the leader's commit index, not known to be up to date (last Skep entry 40)\n") ||
+		strings.Contains(out, "up to date, last") || strings.Contains(out, "catching up") {
+		t.Errorf("status output:\n%s", out)
+	}
+}
+
 func (w *world) listen(euid int, socket string, extra ...string) error {
 	args := append([]string{"listen", "-config", w.config, "-data-dir", w.dataDir, "-socket", socket}, extra...)
 	return run(context.Background(), args, w.env(euid))

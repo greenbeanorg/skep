@@ -77,6 +77,10 @@ func runStatus(ctx context.Context, args []string, e env) error {
 		fmt.Fprintf(e.stdout, "State machine: up to date, last Skep entry %d (entries %d-%d are Raft's own)\n", sm.AppliedIndex, sm.AppliedIndex+1, st.Raft.AppliedIndex)
 	case sm.UpToDate:
 		fmt.Fprintf(e.stdout, "State machine: up to date, last Skep entry %d\n", sm.AppliedIndex)
+	case st.Raft.CommitIndex == 0:
+		// After a start, until a leader has sent its commit index (ADR
+		// 0014 B14): what this node holds may be old.
+		fmt.Fprintf(e.stdout, "State machine: waiting for the leader's commit index, not known to be up to date (last Skep entry %d)\n", sm.AppliedIndex)
 	default:
 		fmt.Fprintf(e.stdout, "State machine: applied %d, catching up (Raft applied %d, commit %d)\n", sm.AppliedIndex, st.Raft.AppliedIndex, st.Raft.CommitIndex)
 	}

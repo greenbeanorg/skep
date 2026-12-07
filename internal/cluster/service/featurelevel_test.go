@@ -2,9 +2,7 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"maps"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,33 +15,33 @@ import (
 	"github.com/greenbeanorg/skep/internal/ids"
 )
 
-// typeLevel2 exists only in tests (step 8g-1, D20): the entry type of a
-// test-only feature level 2.
-const typeLevel2 = "test.level2"
-
-// withTestLevel2 gives every machine started until the test ends a level
-// table with a level 2 that adds typeLevel2 (the harness makes a machine
-// at each start). Call it before newHarness, so that the nodes stop first.
-// It returns a function that starts a node with this build's own table
-// (level 1 only): a node of an older build.
-func withTestLevel2(t *testing.T, h func() *harness) func(n *tnode) {
-	t.Helper()
+// startLevelOneBuild starts a node whose build's table has level 1 only:
+// a node of a build before step 9a-1 (step 8g-1's test-only level 2 is
+// this build's real level 2 since step 9a-1).
+func startLevelOneBuild(h *harness, n *tnode) {
 	shipped := clusterstate.Levels
-	two := maps.Clone(clusterstate.Supported)
-	two[typeLevel2] = 1
-	clusterstate.Levels = []map[string]int{clusterstate.Supported, two}
-	t.Cleanup(func() { clusterstate.Levels = shipped })
-	return func(n *tnode) {
-		level2 := clusterstate.Levels
-		clusterstate.Levels = shipped
-		defer func() { clusterstate.Levels = level2 }()
-		h().start(n)
-	}
+	clusterstate.Levels = shipped[:1]
+	defer func() { clusterstate.Levels = shipped }()
+	h.start(n)
 }
 
-func level2Entry(t *testing.T, op, origin string) clusterstate.Entry {
+// levelTwoEntries are one entry of each of level 2's types (step 9a-1),
+// for a guest that does not exist.
+func levelTwoEntries(t *testing.T, op, origin string) []clusterstate.Entry {
 	t.Helper()
-	return clusterstate.Entry{Type: typeLevel2, Version: 1, OpID: op, Actor: "root", Origin: origin, Data: json.RawMessage(`{}`)}
+	const guest = "a1b2c3d4-0000-4000-8000-0000000000ff"
+	var out []clusterstate.Entry
+	for typ, data := range map[string]any{
+		clusterstate.TypeGuestReplication:  clusterstate.GuestReplication{GuestID: guest, Target: origin, IntervalS: 300},
+		clusterstate.TypeGuestReplicaReady: clusterstate.GuestReplicaReady{GuestID: guest, Target: origin, Ready: true, Base: "s1"},
+	} {
+		e, err := clusterstate.NewEntry(typ, op+"-"+typ, "root", origin, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 func levelOf(n *tnode) int { return n.svc.machine.View().FeatureLevel }
@@ -54,17 +52,15 @@ func setFeatures(n *tnode, f func() (int, bool)) {
 	n.svc.mu.Unlock()
 }
 
-// D3, D4, D7, D8, D12, D20 (step 8g-1) on three nodes whose build has the
-// test's level 2: a raise to the current level writes nothing; the level-2
-// type is refused by the store before the raise; a raise to 2 is refused
+// D3, D4, D7, D8, D12, D20 (step 8g-1) and D14 (step 9a-1) on three nodes
+// of this build: a raise to the current level writes nothing; level 2's
+// types are refused by the store before the raise; a raise to 2 is refused
 // while a member's build says 1, answers forbidden, or is stopped; then it
-// is accepted, audited on every node, and the type is written; the raise's
-// other refusals; a join at level 2 is refused, nothing written and no
-// features call made.
+// is accepted, audited on every node, and the types apply by their own
+// rules; the raise's other refusals; the old join call at level 2 is
+// refused, nothing written and no features call made.
 func TestFeatureLevelRaise(t *testing.T) {
-	var h *harness
-	withTestLevel2(t, func() *harness { return h })
-	h = newHarness(t)
+	h := newHarness(t)
 	nodes := h.cluster("smith", "langrishe", "star")
 	h.eventually("three voters", 60*time.Second, func() bool { return len(voters(nodes[0])) == 3 })
 	leader := h.leader()
@@ -92,12 +88,17 @@ func TestFeatureLevelRaise(t *testing.T) {
 	if res.Outcome != memberapi.FeatureLevelUnchanged || res.Before != 1 || res.After != 1 || res.Index != 0 || res.OpID != "" || commit() != before {
 		t.Fatalf("raise to 1: %+v (commit %d, then %d)", res, before, commit())
 	}
-	// V1: every write passes the store's check; the level-2 type is
+	// V1: every write passes the store's check; level 2's types are
 	// refused before the raise, nothing written.
-	_, err = leader.st.Apply(level2Entry(t, "t2-1", leader.id))
-	if !errors.Is(err, clusterstate.ErrRefused) || clusterstate.RefusalCode(err) != clusterstate.CodeInvalid ||
-		!strings.Contains(err.Error(), "feature level 1 does not allow test.level2 version 1; raise it first") || commit() != before {
-		t.Fatalf("the level-2 type before the raise: %v", err)
+	for _, e := range levelTwoEntries(t, "t2-1", leader.id) {
+		if leader.svc.machine.MayWrite(e.Type, 1) {
+			t.Fatalf("%s allowed at level 1", e.Type)
+		}
+		_, err = leader.st.Apply(e)
+		if !errors.Is(err, clusterstate.ErrRefused) || clusterstate.RefusalCode(err) != clusterstate.CodeInvalid ||
+			!strings.Contains(err.Error(), "feature level 1 does not allow "+e.Type+" version 1; raise it first") || commit() != before {
+			t.Fatalf("%s before the raise: %v", e.Type, err)
+		}
 	}
 
 	// Refused while a member's build supports up to 1, answers as a build
@@ -192,9 +193,16 @@ func TestFeatureLevelRaise(t *testing.T) {
 	if commit() != before {
 		t.Fatal("a refused raise was written")
 	}
-	// After the raise the level-2 type is written.
-	if _, err := leader.st.Apply(level2Entry(t, "t2-2", leader.id)); err != nil {
-		t.Fatalf("the level-2 type after the raise: %v", err)
+	// After the raise level 2's types apply by their own rules (ADR 0014
+	// B9): for a guest that does not exist, refused for that.
+	for _, e := range levelTwoEntries(t, "t2-2", leader.id) {
+		if !leader.svc.machine.MayWrite(e.Type, 1) {
+			t.Fatalf("%s not allowed at level 2", e.Type)
+		}
+		if _, err := leader.st.Apply(e); !errors.Is(err, clusterstate.ErrRefused) || strings.Contains(err.Error(), "feature level") ||
+			!(strings.Contains(err.Error(), "does not exist") || strings.Contains(err.Error(), "is not the replication target")) {
+			t.Fatalf("%s after the raise: %v", e.Type, err)
+		}
 	}
 	// D10: the levels, every member's asked live.
 	fa, err := member.svc.Features(ctx)
@@ -210,8 +218,9 @@ func TestFeatureLevelRaise(t *testing.T) {
 		t.Fatalf("status: %d %d", st.FeatureLevel, st.MaxFeatureLevel)
 	}
 
-	// D12 (as amended): a join into a cluster at level 2 is refused,
-	// nothing is written and the joining host is asked nothing.
+	// ADR 0014 B10 (step 9a-1, D5): the old join call into a cluster at
+	// level 2 is refused, nothing is written and the joining host is
+	// asked nothing.
 	joiner := h.node("blazanov")
 	h.start(joiner)
 	var calls atomic.Int32
@@ -219,21 +228,21 @@ func TestFeatureLevelRaise(t *testing.T) {
 	h.admit(leader, joiner)
 	before = commit()
 	op, _ := ids.NewUUID()
-	_, err = leader.svc.handleJoin(raftnet.Peer{NodeID: joiner.id, Pin: joiner.key.Pin()}, JoinRequest{OpID: op})
+	_, err = leader.svc.handleJoin(raftnet.Peer{NodeID: joiner.id, Pin: joiner.key.Pin()}, JoinRequest{OpID: op}, raftnet.OpJoin, 0)
 	var pe *raftnet.PeerError
-	if !errors.As(err, &pe) || pe.Code != raftnet.CodeRefused || !strings.Contains(pe.Message, "this cluster is at feature level 2") ||
-		!strings.Contains(pe.Message, "nothing was written") || commit() != before || calls.Load() != 0 || stateOf(leader, joiner.id) != "" {
+	if !errors.As(err, &pe) || pe.Code != raftnet.CodeRefused ||
+		pe.Message != "this cluster is at feature level 2; a host must run 0.3 or later to join it: upgrade it; nothing was written" ||
+		commit() != before || calls.Load() != 0 || stateOf(leader, joiner.id) != "" {
 		t.Fatalf("join at level 2: %v (commit %d, then %d; %d calls)", err, before, commit(), calls.Load())
 	}
 }
 
-// D3, D20: a node whose build's highest level is 1 stops at a raise to 2
-// and says so in health (its features answer is made to say 2, as a node
-// that lies would); the others go on at level 2.
+// D3, D20 (step 8g-1), D14 (step 9a-1): a node whose build's highest
+// level is 1 stops at a raise to 2 and says so in health (its features
+// answer is made to say 2, as a node that lies would); the others go on at
+// level 2.
 func TestOldBuildStallsAtARaise(t *testing.T) {
-	var h *harness
-	startOld := withTestLevel2(t, func() *harness { return h })
-	h = newHarness(t)
+	h := newHarness(t)
 	nodes := h.cluster("smith", "langrishe", "star")
 	h.eventually("three voters", 60*time.Second, func() bool { return len(voters(nodes[0])) == 3 })
 	leader := h.leader()
@@ -244,7 +253,7 @@ func TestOldBuildStallsAtARaise(t *testing.T) {
 		}
 	}
 	h.stop(old)
-	startOld(old)
+	startLevelOneBuild(h, old)
 	if old.svc.machine.MaxFeatureLevel() != 1 || leader.svc.machine.MaxFeatureLevel() != 2 {
 		t.Fatal("tables")
 	}
@@ -295,7 +304,7 @@ func TestJoinAtLevelOneAsksNothing(t *testing.T) {
 	}
 	h.admit(leader, joiner)
 	op, _ := ids.NewUUID()
-	ans, err := leader.svc.handleJoin(raftnet.Peer{NodeID: joiner.id, Pin: joiner.key.Pin()}, JoinRequest{OpID: op})
+	ans, err := leader.svc.handleJoin(raftnet.Peer{NodeID: joiner.id, Pin: joiner.key.Pin()}, JoinRequest{OpID: op}, raftnet.OpJoin, 0)
 	if err != nil || stateOf(leader, joiner.id) != clusterstate.StateJoining || calls.Load() != 0 {
 		t.Fatalf("join at level 1: %+v %v (%d calls)", ans, err, calls.Load())
 	}

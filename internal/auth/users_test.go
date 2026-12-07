@@ -524,3 +524,39 @@ func TestCreateUserRefusesTheSystemName(t *testing.T) {
 		t.Errorf("a refused creation left %d users", len(users))
 	}
 }
+
+// D10 and review fix F2 (step 9a-1): Skep's own actors hold ':', which no
+// username can, so users named ha, replication and backup are created as
+// any other; "system" stays reserved.
+func TestSkepActorsAreNotUsernames(t *testing.T) {
+	for _, a := range []string{audit.ActorHA, audit.ActorReplication, audit.ActorBackup} {
+		if auth.ValidUsername(a) || !strings.HasPrefix(a, "skep:") {
+			t.Errorf("actor %q could be a username", a)
+		}
+	}
+	f := newFixture(t)
+	ctx := context.Background()
+	for _, name := range []string{"ha", "replication", "backup"} {
+		u, err := f.users.Create(ctx, admin, auth.NewUser{Username: name, Password: goodPassword})
+		if err != nil || u.Username != name {
+			t.Fatalf("%s: %+v %v", name, u, err)
+		}
+		if got, err := f.users.ByName(ctx, name); err != nil || got.ID != u.ID {
+			t.Fatalf("%s: %+v %v", name, got, err)
+		}
+	}
+	if _, err := f.users.Create(ctx, admin, auth.NewUser{Username: "system", Password: goodPassword}); err == nil {
+		t.Fatal("a user named system was created")
+	}
+}
+
+// D9 (step 9a-1): ha:manage and backup:manage exist and only "*" holds
+// them.
+func TestHAAndBackupPermissions(t *testing.T) {
+	for _, p := range []string{auth.PermHAManage, auth.PermBackupManage} {
+		if !auth.KnownPermission(p) || !(auth.Role{Permissions: []string{auth.PermAll}}).Allows(p) ||
+			(auth.Role{Permissions: []string{auth.PermClusterManage}}).Allows(p) {
+			t.Errorf("%s", p)
+		}
+	}
+}

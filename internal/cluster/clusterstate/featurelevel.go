@@ -3,6 +3,7 @@ package clusterstate
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"strconv"
 )
@@ -38,12 +39,27 @@ var levelOne = map[string]int{
 	TypeClusterFeatureLevel: 1,
 }
 
+// levelTwo is feature level 2's table (ADR 0014 B9, B17.2; step 9a-1, D1):
+// level 1 and the types of HA and backup. Steps of Milestone 9 add their
+// types to it until the 0.3 release, where it is fixed as level 1 is.
+var levelTwo = withTypes(levelOne, map[string]int{
+	TypeGuestReplication:  1,
+	TypeGuestReplicaReady: 1,
+})
+
+// withTypes is a new table: base and the given types.
+func withTypes(base, add map[string]int) map[string]int {
+	out := maps.Clone(base)
+	maps.Copy(out, add)
+	return out
+}
+
 // Levels is this build's feature level table (ADR 0013 B5, step 8g-1,
 // D2): Levels[N-1] is, per entry type, the highest version a writer may
 // produce at feature level N. Each level includes everything of the level
-// before it. This build has level 1 only (D1). A machine keeps the table
-// it was created with (New).
-var Levels = []map[string]int{levelOne}
+// before it. This build has levels 1 and 2 (step 9a-1, D1). A machine
+// keeps the table it was created with (New).
+var Levels = []map[string]int{levelOne, levelTwo}
 
 // highestLevel is a new map of the highest level's types and versions:
 // each level includes the one before, so it is their union at the highest

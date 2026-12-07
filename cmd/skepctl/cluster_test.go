@@ -91,11 +91,11 @@ func TestClusterCommands(t *testing.T) {
 	if _, _, err := skepctl(stateDir, nil, "", "cluster", "maintenance", "on", "nobody"); err == nil || !strings.Contains(err.Error(), "no member named nobody") {
 		t.Fatalf("unknown member: %v", err)
 	}
-	// Step 8g-1, D11: the feature level shown; a raise to 1 unchanged, to 2
-	// refused (this build supports up to 1); the cluster ID confirmed on
+	// Step 8g-1, D11: the feature level shown; a raise to 1 unchanged, to 3
+	// refused (this build supports up to 2, step 9a-1); the cluster ID confirmed on
 	// the terminal or with --cluster-id, nothing sent before.
 	if out, _, err := skepctl(stateDir, nil, "", "cluster", "feature-level"); err != nil ||
-		!strings.Contains(out, "Cluster "+c.ClusterID+": feature level 1; this node's build (") || !strings.Contains(out, ") supports up to 1.") {
+		!strings.Contains(out, "Cluster "+c.ClusterID+": feature level 1; this node's build (") || !strings.Contains(out, ") supports up to 2.") {
 		t.Fatalf("feature-level: %v\n%s", err, out)
 	}
 	if out, _, err := skepctl(stateDir, &terminal{lines: []string{"not-the-id"}}, "", "cluster", "feature-level", "raise", "2"); err == nil ||
@@ -110,9 +110,9 @@ func TestClusterCommands(t *testing.T) {
 		!strings.HasSuffix(out, "Cluster "+c.ClusterID+" is at feature level 1 already: nothing was written.\n") {
 		t.Fatalf("raise 1: %v\n%s", err, out)
 	}
-	if _, _, err := skepctl(stateDir, nil, "", "cluster", "feature-level", "raise", "2", "--cluster-id", c.ClusterID); err == nil ||
-		!strings.Contains(err.Error(), "cluster_refused") || !strings.Contains(err.Error(), "supports feature levels up to 1") {
-		t.Fatalf("raise 2: %v", err)
+	if _, _, err := skepctl(stateDir, nil, "", "cluster", "feature-level", "raise", "3", "--cluster-id", c.ClusterID); err == nil ||
+		!strings.Contains(err.Error(), "cluster_refused") || !strings.Contains(err.Error(), "supports feature levels up to 2") {
+		t.Fatalf("raise 3: %v", err)
 	}
 	if _, _, err := skepctl(stateDir, nil, "", "cluster", "feature-level", "raise", "0", "--cluster-id", c.ClusterID); err == nil {
 		t.Fatal("raise 0")

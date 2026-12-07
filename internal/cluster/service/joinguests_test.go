@@ -143,7 +143,7 @@ func TestJoinWithGuestsRepeatAfterUnknown(t *testing.T) {
 	// A repeat with the same key now is the existing shortcut: accepted,
 	// nothing written.
 	before := l.svc.machine.View().AppliedIndex
-	if _, err := l.svc.handleJoin(raftnet.Peer{NodeID: j.id, Pin: j.key.Pin()}, JoinRequest{OpID: opID, Guests: []clusterstate.JoinGuest{wuGuest1, wuGuest2}}); err != nil {
+	if _, err := l.svc.handleJoin(raftnet.Peer{NodeID: j.id, Pin: j.key.Pin()}, JoinRequest{OpID: opID, Guests: []clusterstate.JoinGuest{wuGuest1, wuGuest2}}, raftnet.OpJoin, 0); err != nil {
 		t.Fatalf("repeat: %v", err)
 	}
 	if after := l.svc.machine.View().AppliedIndex; after != before {

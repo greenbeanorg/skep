@@ -31,6 +31,15 @@ type JoinRequest struct {
 	Guests []clusterstate.JoinGuest `json:"guests,omitempty"`
 }
 
+// JoinLevelsRequest is the body of the join-levels call (ADR 0014 B10;
+// step 9a-1, D5): the join call's body plus the joining host's highest
+// feature level. Its answer is JoinAnswer.
+type JoinLevelsRequest struct {
+	OpID            string                   `json:"op_id"`
+	Guests          []clusterstate.JoinGuest `json:"guests,omitempty"`
+	MaxFeatureLevel int                      `json:"max_feature_level"`
+}
+
 // JoinAnswer is the join call's answer: the cluster and every current
 // member entry, joining ones included (ADR 0013 amendment 1).
 type JoinAnswer struct {
@@ -71,7 +80,13 @@ func (s *Service) HandlePeer(ctx context.Context, op string, from raftnet.Peer, 
 		if err := strictJSON(body, &req); err != nil || !clusterstate.ValidNodeID(req.OpID) {
 			return nil, &raftnet.PeerError{Code: raftnet.CodeInvalidRequest, Message: "the join request needs an operation ID that is a lower-case UUID"}
 		}
-		return s.handleJoin(from, req)
+		return s.handleJoin(from, req, raftnet.OpJoin, 0)
+	case raftnet.OpJoinLevels:
+		var req JoinLevelsRequest
+		if err := strictJSON(body, &req); err != nil || !clusterstate.ValidNodeID(req.OpID) || req.MaxFeatureLevel < 1 {
+			return nil, &raftnet.PeerError{Code: raftnet.CodeInvalidRequest, Message: "the join-levels request needs an operation ID that is a lower-case UUID and a highest feature level of at least 1"}
+		}
+		return s.handleJoin(from, JoinRequest{OpID: req.OpID, Guests: req.Guests}, raftnet.OpJoinLevels, req.MaxFeatureLevel)
 	case raftnet.OpAdmit:
 		var req forwardAdmit
 		if err := strictJSON(body, &req); err != nil || !opIDRE.MatchString(req.OpID) || req.Actor == "" {
@@ -193,10 +208,50 @@ func (s *Service) joinAnswer() JoinAnswer {
 	return a
 }
 
-// handleJoin is the leader's side of the join call: join step 1 (ADR 0013
-// B1). A repeat with the same operation ID, or from a key that already has
-// its member entry, is answered as accepted without writing anything.
-func (s *Service) handleJoin(from raftnet.Peer, req JoinRequest) (any, error) {
+// handleJoin is the leader's side of the join and join-levels calls; op
+// names the one used and maxLevel is join-levels' highest feature level (0
+// for join). The leader logs one line for each join it accepts or refuses
+// (step 9a-1, D6): a log line only, nothing written.
+func (s *Service) handleJoin(from raftnet.Peer, req JoinRequest, op string, maxLevel int) (any, error) {
+	ans, err := s.joinAsLeader(from, req, op, maxLevel)
+	var pe *raftnet.PeerError
+	refused := errors.As(err, &pe) && pe.Code == raftnet.CodeRefused
+	if err != nil && !refused {
+		return ans, err
+	}
+	args := []any{"operation", op, "node_id", from.NodeID, "name", s.joinerName(from.NodeID)}
+	if op == raftnet.OpJoinLevels {
+		args = append(args, "max_feature_level", maxLevel)
+	}
+	if refused {
+		s.log.Warn("join refused", append(args, "reason", pe.Message)...)
+	} else {
+		s.log.Info("join accepted", args...)
+	}
+	return ans, err
+}
+
+// joinerName is the name of a joining node, from its member or pending
+// entry, or "" when it has neither.
+func (s *Service) joinerName(id string) string {
+	view := s.machine.View()
+	for _, m := range view.Members {
+		if m.ID == id {
+			return m.Name
+		}
+	}
+	for _, p := range view.Pendings {
+		if p.NodeID == id {
+			return p.Name
+		}
+	}
+	return ""
+}
+
+// joinAsLeader is join step 1 (ADR 0013 B1). A repeat with the same
+// operation ID, or from a key that already has its member entry, is
+// answered as accepted without writing anything.
+func (s *Service) joinAsLeader(from raftnet.Peer, req JoinRequest, op string, maxLevel int) (any, error) {
 	if s.isFrozen() {
 		return nil, &raftnet.PeerError{Code: raftnet.CodeUnavailable, Message: "this node is stopping"}
 	}
@@ -226,14 +281,17 @@ func (s *Service) handleJoin(from raftnet.Peer, req JoinRequest) (any, error) {
 	case now >= pending.ExpiresAt:
 		return nil, &raftnet.PeerError{Code: raftnet.CodeRefused, Message: "the pending entry of this node has expired"}
 	}
-	// Step 8g-1, D12 (amended): above feature level 1 the joining host's
-	// build would have to be asked, but its first join call is made with
-	// its service, and so its listener, stopped (8g-1 facts F2). Until
-	// that is decided, no host joins a cluster above level 1; at level 1
-	// nothing is asked and the join is as before.
-	if lvl := view.FeatureLevel; lvl > 1 {
+	// ADR 0014 B10 (step 9a-1, D5): the joining host tells its highest
+	// level in join-levels; a host that makes the old join call is of a
+	// build before it, which knows level 1 only. At level 1 both are
+	// accepted as before.
+	switch lvl := view.FeatureLevel; {
+	case lvl > 1 && op == raftnet.OpJoin:
 		return nil, &raftnet.PeerError{Code: raftnet.CodeRefused, Message: fmt.Sprintf(
-			"this cluster is at feature level %d; a join into a cluster above feature level 1 cannot check the joining host's build yet (ADR 0013 amendment 13); nothing was written", lvl)}
+			"this cluster is at feature level %d; a host must run 0.3 or later to join it: upgrade it; nothing was written", lvl)}
+	case maxLevel > 0 && maxLevel < lvl:
+		return nil, &raftnet.PeerError{Code: raftnet.CodeRefused, Message: fmt.Sprintf(
+			"this host's build knows feature levels up to %d; the cluster is at %d: upgrade it; nothing was written", maxLevel, lvl)}
 	}
 	// Step 8d-2, D16: a host with guests: D4's limits and D3's checks
 	// b to f against this state machine, with the apply rule's text;
@@ -309,7 +367,12 @@ type JoinOutcome struct {
 // leader only when it names one of them at its known address (ADR 0013 B1;
 // D8 of the 8b-1 run). rounds is how many times every member is tried.
 // An answer that fails checkAnswer makes the outcome unknown.
-func JoinCall(ctx context.Context, caller raftnet.Caller, peers []joincode.Node, clusterID, opID string, guests []clusterstate.JoinGuest, rounds int, pause time.Duration, log *slog.Logger) JoinOutcome {
+//
+// Each call is join-levels with maxLevel, this build's highest feature
+// level, and the old join call to the same node only when that node answers
+// forbidden, as a build before step 9a-1 answers an operation it does not
+// know (ADR 0014 B10; step 9a-1, D5); never after another answer.
+func JoinCall(ctx context.Context, caller raftnet.Caller, peers []joincode.Node, clusterID, opID string, guests []clusterstate.JoinGuest, maxLevel, rounds int, pause time.Duration, log *slog.Logger) JoinOutcome {
 	known := map[string]joincode.Node{}
 	for _, p := range peers {
 		known[p.NodeID] = p
@@ -321,10 +384,16 @@ func JoinCall(ctx context.Context, caller raftnet.Caller, peers []joincode.Node,
 		for _, p := range peers {
 			target := p
 			for hops := 0; ; hops++ {
-				cctx, cancel := context.WithTimeout(ctx, raftnet.PeerTimeout)
 				var ans JoinAnswer
-				err := caller.Call(cctx, target.Address, target.Pin, raftnet.OpJoin, JoinRequest{OpID: opID, Guests: guests}, &ans)
-				cancel()
+				err := callPeer(ctx, caller, target, raftnet.OpJoinLevels, JoinLevelsRequest{OpID: opID, Guests: guests, MaxFeatureLevel: maxLevel}, &ans)
+				if fallBackToJoin(err) {
+					out.Attempts = append(out.Attempts, target.Name+" ("+target.Address+"): join-levels: "+err.Error()+"; "+fallbackText)
+					if log != nil {
+						log.Info(fallbackText, "member", target.Name, "address", target.Address)
+					}
+					ans = JoinAnswer{}
+					err = callPeer(ctx, caller, target, raftnet.OpJoin, JoinRequest{OpID: opID, Guests: guests}, &ans)
+				}
 				if err == nil {
 					cerr := checkAnswer(ans, clusterID)
 					if cerr == nil {
@@ -396,6 +465,27 @@ func JoinCall(ctx context.Context, caller raftnet.Caller, peers []joincode.Node,
 	return out
 }
 
+// callPeer makes one peer call within raftnet.PeerTimeout.
+func callPeer(ctx context.Context, caller raftnet.Caller, target joincode.Node, op string, in, out any) error {
+	cctx, cancel := context.WithTimeout(ctx, raftnet.PeerTimeout)
+	defer cancel()
+	return caller.Call(cctx, target.Address, target.Pin, op, in, out)
+}
+
+// fallbackText is the attempt line's and the log line's reason for the
+// join call after join-levels (review fix F3): forbidden is also the
+// answer to a key that may not call the operation.
+const fallbackText = "join-levels was refused as forbidden (a build before feature level 2 does not know it, or this key may not call it): the join call is tried"
+
+// fallBackToJoin reports whether a join-levels call's error is the
+// transport's forbidden, the answer of a build that does not know the
+// operation (or of a key that may not call it): then, and only then, the
+// old join call is made.
+func fallBackToJoin(err error) bool {
+	var pe *raftnet.PeerError
+	return errors.As(err, &pe) && pe.Code == raftnet.CodeForbidden
+}
+
 // checkAnswer: the admission's cluster, 1 to 64 nodes, each valid.
 func checkAnswer(a JoinAnswer, clusterID string) error {
 	if a.ClusterID != clusterID {
@@ -453,7 +543,7 @@ func (s *Service) joinStep(ctx context.Context) {
 	if !due {
 		return
 	}
-	out := JoinCall(ctx, s.caller, js.Peers(s.cfg.NodeID), js.Admission.ClusterID, js.OpID, js.Guests, 1, 0, s.log)
+	out := JoinCall(ctx, s.caller, js.Peers(s.cfg.NodeID), js.Admission.ClusterID, js.OpID, js.Guests, s.machine.MaxFeatureLevel(), 1, 0, s.log)
 	switch out.Result {
 	case JoinAccepted:
 		js.Phase, js.Answer, js.Message = joinstate.PhaseAccepted, out.Answer.Members, ""

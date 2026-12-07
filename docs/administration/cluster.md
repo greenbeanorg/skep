@@ -1053,19 +1053,46 @@ to the replicated log. A new build that adds an entry type adds a level;
 the cluster writes the new type only once an administrator has raised the
 level, and the leader raises it only when every member answers that its
 build supports it. A member of an older build therefore never meets an
-entry it cannot apply. **This build has level 1 only**, and every cluster
-is at level 1 from its creation: there is nothing to raise yet.
+entry it cannot apply. Every cluster is at level 1 from its creation.
+**This build has levels 1 and 2.**
 
 ```
 # skep-cluster feature-level show
 Feature level:  1
-This build:     supports up to 1
+This build:     supports up to 2
 Members (asked now):
-  smith  3f0c...  supports up to 1
-  langrishe  9a41...  supports up to 1
-  star  c2d8...  supports up to 1
-A raise to 1:  unchanged: the cluster is at level 1 already
+  smith  3f0c...  supports up to 2
+  langrishe  9a41...  supports up to 2
+  star  c2d8...  supports up to 2
+A raise to 2:  accepted: every member supports level 2
 ```
+
+**Level 2** is for HA and backup (replication, planned moves, automatic
+restart, guest backups). In this build **raising to 2 changes nothing you
+can use yet**: the features that write level 2's entries are not built, and
+their routes are not served. The raise is accepted only once every member
+runs this build or a later one (a member of an earlier build answers
+"supports up to 1" or "does not know feature levels"), and, like every
+raise, **it cannot be undone**: after it, no member can go back to an
+earlier package, and a host must run this build or a later one to join.
+
+A join into a cluster at level 2 tells the cluster which levels the joining
+host's build knows. A host of an earlier build (0.2) is refused, and so is
+a host whose build knows fewer levels than the cluster's; nothing is
+written and the host's one-node cluster is put back. `skep-cluster join`
+ends with one of:
+
+```
+join failed: smith: this cluster is at feature level 2; a host must run 0.3 or later to join it: upgrade it; nothing was written
+join failed: smith: this host's build knows feature levels up to 1; the cluster is at 2: upgrade it; nothing was written
+```
+
+(`smith` is the member that answered.) At level 1 a host of either build
+joins as before. A member that cannot apply what the cluster sends it
+because of its level (an entry, or a snapshot at a level its build does not
+know) stops its state machine and says so in `skep-cluster status` ("STOPPED
+at log index ...", with both levels) and in health (`state_machine`);
+upgrade it.
 
 A member that runs a build before step 8g-1 shows "unknown: does not know
 feature levels: upgrade it"; one that is down shows "unknown: did not

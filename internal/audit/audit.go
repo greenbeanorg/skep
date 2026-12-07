@@ -41,6 +41,16 @@ const (
 // System is the actor for operations the agent starts itself.
 const System = "system"
 
+// The actors of what Skep will do by itself in Milestone 9 (ADR 0014; step
+// 9a-1, D10, review fix F2): a restart elsewhere, a replication copy, a
+// scheduled backup. Each holds ':', which no username can, so no user is
+// mistaken for Skep and no username is refused for them.
+const (
+	ActorHA          = "skep:ha"
+	ActorReplication = "skep:replication"
+	ActorBackup      = "skep:backup"
+)
+
 // Entry is one audit record.
 type Entry struct {
 	// ActorID and ActorName identify who the operation was requested for,

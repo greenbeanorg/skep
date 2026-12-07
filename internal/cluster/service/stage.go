@@ -98,7 +98,7 @@ func stageJoin(ctx context.Context, dataDir string, cfg clusterconf.Config, key 
 		return StageOutcome{Outcome: "error", Message: "writing join.json failed: " + err.Error()}
 	}
 	caller := raftnet.Caller{NodeID: cfg.NodeID, Certificate: key.Certificate}
-	out := JoinCall(ctx, caller, js.Peers(cfg.NodeID), adm.ClusterID, opID, guests, 3, pause, nil)
+	out := JoinCall(ctx, caller, js.Peers(cfg.NodeID), adm.ClusterID, opID, guests, clusterstate.MaxFeatureLevel(), 3, pause, nil)
 	res := StageOutcome{Outcome: out.Result, Message: out.Message, Standalone: standalone, Attempts: out.Attempts, Answer: out.Answer}
 	switch out.Result {
 	case JoinAccepted:
