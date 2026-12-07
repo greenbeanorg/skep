@@ -21,11 +21,12 @@
   step, the lab bridge Andy's to add; C13 the frozen host accepted; C14
   A17's refinement confirmed. Passages changed by an answer are marked
   "(answered, C<n>)". Nothing in this ADR is built.
-- **Amendment 1 (2026-12-07)** is **Proposed**: step 9a-1 as built (feature
-  level 2 with its first two entry types, snapshot format 10,
+- **Amendment 1 (2026-12-07)** is **Accepted** (Andy, 2026-12-07, by
+  sending the prompt of the step 9a-1 merge run): step 9a-1 as built
+  (feature level 2 with its first two entry types, snapshot format 10,
   `join-levels`, the refused snapshot in health, `up_to_date`, the two
-  permissions, the reserved names). The passages it changes are marked
-  "Amended (amendment 1)".
+  permissions, Skep's own actors), with the review chat's fixes F1 to F3
+  worked in. The passages it changes are marked "Amended (amendment 1)".
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
   (code, documents, library; cited "probe facts X.n"),
@@ -2115,10 +2116,15 @@ risk is A17's, unchanged.
 - An HA node is upgraded only after its HA guests are moved or stopped
   (C5); a node-level suspension is in the backlog.
 
-## Amendment 1 (2026-12-07, Proposed)
+## Amendment 1 (2026-12-07, Accepted)
 
 Written with the build of step 9a-1, from the step's sixteen fixed
-decisions (Andy, 2026-12-07, by sending its prompt). The facts it rests on
+decisions (Andy, 2026-12-07, by sending its prompt). The review chat read
+the build; its fixes F1 (a removal clears the replication settings that
+target the removed node), F2 (Skep's own actors take a form no username can
+have, so no username is reserved) and F3 (the join fallback's text) are
+worked in below and marked "review fix F<n>". Andy accepted the amendment
+on 2026-12-07 by sending the prompt of the merge run. The facts it rests on
 are in [0014-evidence/9a1-facts-20261207.md](0014-evidence/9a1-facts-20261207.md).
 The passages it changes are marked "Amended (amendment 1)".
 
