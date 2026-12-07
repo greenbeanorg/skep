@@ -78,6 +78,30 @@ Running `skep-setup upgrade` again restarts the services and takes
 another backup, and changes nothing else. Going back to 0.1 is at the
 end of the users' section.
 
+## From 0.2 to a 0.3 development build: mixed builds and feature level 2
+
+0.3's development builds add [feature level 2](../administration/cluster.md#feature-levels-step-8g-1)
+(HA and backup; nothing usable is built on it yet). Upgrade a cluster one
+host at a time, the leader last, as for any upgrade. While the cluster is at
+level 1 its members may mix 0.2 and a 0.3 development build: nothing new is
+written, a 0.2 host can still join, and a host can go back to 0.2 by package
+alone.
+
+- **Every member must run the 0.3 build before the level is raised to 2.**
+  The raise is refused while a member answers "supports up to 1" or "does
+  not know feature levels".
+- **A 0.2 host cannot join a cluster at level 2**: the join is refused with
+  "this cluster is at feature level 2; a host must run 0.3 or later to join
+  it: upgrade it; nothing was written". Upgrade the host first.
+- **After the raise there is no way back to 0.2 by package**: a 0.2 member's
+  state machine stops at the raise entry, and it cannot read the cluster's
+  snapshots. A host goes back only with its backups, or by leaving the
+  cluster (`skep-cluster leave --wipe`).
+
+`skep-cluster feature-level show` lists each member's highest level; going
+back to 0.2 by package alone works while no member's cluster audit holds a
+`cluster.feature_level` entry.
+
 ## To step 8f-1 or later: the drain and the cluster-store backup
 
 Nothing to do by hand; one node at a time, as always. In the **first**

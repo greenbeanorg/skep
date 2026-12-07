@@ -21,6 +21,11 @@
   step, the lab bridge Andy's to add; C13 the frozen host accepted; C14
   A17's refinement confirmed. Passages changed by an answer are marked
   "(answered, C<n>)". Nothing in this ADR is built.
+- **Amendment 1 (2026-12-07)** is **Proposed**: step 9a-1 as built (feature
+  level 2 with its first two entry types, snapshot format 10,
+  `join-levels`, the refused snapshot in health, `up_to_date`, the two
+  permissions, the reserved names). The passages it changes are marked
+  "Amended (amendment 1)".
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
   (code, documents, library; cited "probe facts X.n"),
@@ -391,7 +396,12 @@ set-aside copies (the agent of the node that holds them knows them; B6).
 or above, adds per guest the fields above (`replication`, `replica_ready`
 per target, `ha`, `backup_job`, `moving`, `activation_pending`) and the
 cluster's `ha_paused` with the dropped list. Formats 7 to 9 are still read
-and written as today below level 2 (`clusterstate/machine.go:936-948`).
+and written as today below level 2 (`clusterstate/machine.go:936-948`). **Amended (amendment 1):** within 0.3's development format 10
+gains fields step by step (step 9a-1 writes the per-guest `replication` and
+`replica_ready`, under `guest_settings`); a development build reads a
+format-10 snapshot of any earlier development build of this milestone, not
+the reverse. A 0.3 build writes no format 9 (format 9 was written only above
+level 1, which is now level 2).
 
 **ADR 0013 B5 respected:** every type is new (no type changes meaning);
 the level table gains level 2 = level 1 plus the types above; the raise is
@@ -426,6 +436,9 @@ refuse by name); the admission and the request line do not change. The
 nothing new is replicated for the join. Backlog line 39 (a node that
 refuses a snapshot above its level is not named in health) is done with
 it: the refusal raises the health check `stalled` as a stalled apply does.
+**Amended (amendment 1):** the check is `state_machine` (a stopped apply's
+check, `service/service.go:556-559`): the refusal stops the state machine
+at the snapshot's index with both levels in its reason.
 
 ### B14. `up_to_date` and the Raft timings
 
@@ -1802,7 +1815,7 @@ give and the step's lab prompt must ask for.
 
 | Step | Adds | Leaves refused | Lab cases (one line) | Approvals beyond today's rules |
 |---|---|---|---|---|
-| **9a-1** Level 2 groundwork | Feature level 2 in the level table (with `guest.replication` and `guest.replica_ready`), snapshot format 10, `join-levels` and the level-2 join refusal (B10), backlog line 39's health, `up_to_date` (B14), the two permissions, the reserved actors `ha`, `replication`, `backup` | Every level-2 route (409 `level` or not served) | Raise the lab cluster to 2; a member left and joined again at level 2; a 0.2 host refused at level 2, a 0.3 host into a 0.2-led cluster through the fallback; `up_to_date` false after a restart until the first commit | **The raise of the lab cluster to level 2** (irreversible on that cluster); **a 0.2 package on one lab VM** for the refusal case (a package install); blazanov untouched |
+| **9a-1** Level 2 groundwork | Feature level 2 in the level table (with `guest.replication` and `guest.replica_ready`), snapshot format 10, `join-levels` and the level-2 join refusal (B10), backlog line 39's health, `up_to_date` (B14), the two permissions, the reserved actors `ha`, `replication`, `backup` | Every level-2 route (409 `level` or not served) | Raise the lab cluster to 2; a member left and joined again at level 2; a 0.2 host refused at level 2, a 0.3 host into a 0.2-led cluster through the fallback; `up_to_date` false after a restart until the first commit. **Amended (amendment 1):** the branch's lab check raises nothing (a rolling upgrade, `up_to_date` after restarts, a leave and join at level 1); the raise, the join at level 2 and both 0.2 cases run on the merged build | **The raise of the lab cluster to level 2** (irreversible on that cluster); **a 0.2 package on one lab VM** for the refusal case (a package install); blazanov untouched |
 | **9a-2** Replication | The agent's send, receive, rename, hold and prune with the replica subtree's confinement and B7.3's properties; replica records and migration; `guest.replicate`; the receive route and the B8 relay on 8445; the scheduler; `GET/PUT …/replication`, `GET /replicas`; `skepctl … replication`; health `replication`; B7.6's MAC check at first copy | Moves, HA, backups, activation (a replica cannot become a guest yet) | A jail langrishe → star; a jail star → smith (`zroot` → `tank`); a test VM smith → langrishe; increments; a broken chain re-seeded; a killed stream leaves nothing; L10–L14, L17 | **Test guests** (jails from the existing templates, a test VM) on smith, langrishe and star |
 | **9a-3** Backup | The file format, writer and reader; B12.2's directory checks; by hand; restore as new and over the original; daily job with keep N (`guest.backup_job`); Skep's state copied; routes and `skepctl backup`; health `backup` | NFS is not lab-tested | A backup of a jail and a VM by hand; restore of each as new on another member and over the original; keep 2 over three days compressed into three runs; a directory owned by another user refused; a corrupted file refused | **A backup directory on each lab VM** (root-owned, under `/var`); test guests |
 | **9a-4** Web for 9a | `/backups`; replication and backup on the guest pages | – | `web/lab/run.sh` cases for the two pages | Test guests (as 9a-2) |
@@ -2100,3 +2113,85 @@ risk is A17's, unchanged.
   guest (C8); user snapshots do not survive a move or a failover (C3).
 - An HA node is upgraded only after its HA guests are moved or stopped
   (C5); a node-level suspension is in the backlog.
+
+## Amendment 1 (2026-12-07, Proposed)
+
+Written with the build of step 9a-1, from the step's sixteen fixed
+decisions (Andy, 2026-12-07, by sending its prompt). The facts it rests on
+are in [0014-evidence/9a1-facts-20261207.md](0014-evidence/9a1-facts-20261207.md).
+The passages it changes are marked "Amended (amendment 1)".
+
+### 1. What step 9a-1 builds
+
+- **Feature level 2** = level 1 plus `guest.replication` version 1 and
+  `guest.replica_ready` version 1, each with B9's data and apply rule; level
+  1's table does not change; this build's highest level is 2. The writer's
+  node in B9's rules is the entry's origin (as for a passed guest entry).
+  Refusals: a guest that does not exist, a target that is the owner or not a
+  member in state `member`, an interval below 60 s, an interval with
+  replication off (`invalid`); a writer that does not own the guest
+  (`not_owner`); a `replica_ready` not written by the guest's current
+  target, a ready replica without a base, a `missing_bridges` that is not a
+  list of at most 64 distinct interface names (`invalid`). "Not moving"
+  holds by construction until moves exist (9b). A change of target, off
+  included, drops the old target's `replica_ready`. A guest that leaves the
+  inventory takes its settings with it.
+- **Nothing writes the two entries** in this step: no socket operation,
+  route or command produces them; they exist in the table, in apply, in the
+  state, in the snapshot and in tests. Every later level-2 route is not
+  served yet.
+- **Snapshot format 10**, written only at level 2 or above, with
+  `guest_settings` (per guest, `replication` and `replica_ready` per target,
+  each only when set). Below level 2 every snapshot is written as before
+  (formats up to 8 at level 1). The development rule is B9's amended
+  paragraph.
+- **`join-levels`**, B10's table as designed: the join call's body plus
+  `max_feature_level`, the join's answer, open to pending and joining keys.
+  The joining host falls back to `join` only on `forbidden`. At level 2 the
+  leader refuses the old `join` ("this cluster is at feature level 2; a host
+  must run 0.3 or later to join it: upgrade it; nothing was written") and a
+  `join-levels` below the cluster's level ("this host's build knows feature
+  levels up to N; the cluster is at M: upgrade it; nothing was written").
+  This replaces ADR 0013 amendment 13's stopgap (no join above level 1).
+  The leader logs one line per join it accepts or refuses, naming the
+  operation and, for `join-levels`, the level; `member.join` does not change.
+- **A refused snapshot is visible:** above the build's levels the restore
+  stops the state machine, shown by the `state_machine` check and by
+  `skep-cluster status`, with both levels (B10, amended).
+- **`up_to_date`** (B14) needs a commit index above 0: on a follower one a
+  leader sent, on a leader one of its own term (which commits every earlier
+  entry, the barrier's guarantee). The status prints "waiting for the
+  leader's commit index" in that span.
+- **Permissions** `ha:manage` and `backup:manage` (B17.5), held by `admin`
+  through `*`; nothing checks them yet.
+- **Reserved names** `ha`, `replication`, `backup`: constants beside
+  `system` in the agent's audit package (and `ha` in the cluster's). In the
+  agent's audit and in `skep-api`'s access log a user and Skep itself are
+  read by `actor_name` (the web audit page, `skepctl`, a task's `actor`), so
+  a user of such a name could be mistaken for Skep: **a new user of these
+  names is refused** as `system` is; an existing one keeps working (its
+  audit entries read `actor_name` `ha` with the user's ID as `actor_id`,
+  where Skep's own will carry no user ID), and `users.import` is not
+  refused. The cluster audit writes users as `user:<name>`, so no confusion
+  there.
+
+### 2. What an operator sees
+
+A level 2 exists. It can be raised once every member runs this build (the
+raise asks every member, as for any level); raising it changes nothing an
+operator can use yet; it cannot be undone. A host must run this build or a
+later one to join a level-2 cluster. At level 1 nothing changes: a 0.2 host
+joins as before (the old `join`), this build joins a 0.2-led cluster through
+the fallback, and every member can go back to 0.2 by package while no raise
+was written.
+
+### 3. Not built
+
+The writers of the two entries (9a-2), every other level-2 type (B17.2),
+every level-2 route, the replication itself, the lab raise of a cluster to
+level 2, and the two 0.2 cases on the lab (a 0.2 host refused at level 2, a
+0.3 host into a 0.2-led cluster): these wait for the merge of this step.
+A node whose **only** snapshots on disk are above its level does not start
+(the library cannot restore any); that shows in the service's start error,
+not in health. A member's removal does not clear another guest's
+replication that targets it (B9 does not say; for 9a-2).

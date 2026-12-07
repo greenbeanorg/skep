@@ -1283,7 +1283,8 @@ short refuses with 503 `unavailable`; then the entry.
 **Joins.** At level 1 a join is as before and nothing is asked. Above level
 1 `handleJoin` refuses every join before it builds the entry, with no
 network call: the joining host's service is stopped during the first join
-call, so it cannot be asked (amendment 13, section 7).
+call, so it cannot be asked (amendment 13, section 7). (Replaced by
+`join-levels` in step 9a-1, below.)
 
 **The guards are gone:** `supportsGuard`, `supportsTimeout` and the test
 hook `noSupports` are deleted (the hook `featuresAnswer` replaces it). The
@@ -1356,6 +1357,95 @@ operation ID from before the backup stays a duplicate.
 
 **Status** carries the epoch (`localapi.Status.Epoch`, printed as
 `Epoch:`); the peer status answer is unchanged.
+
+## Step 9a-1: feature level 2 groundwork (ADR 0014 amendment 1)
+
+**Level 2** (`levelTwo`, `clusterstate/featurelevel.go`) is level 1 plus
+`guest.replication` version 1 and `guest.replica_ready` version 1
+(`clusterstate/replication.go`); `levelOne` does not change. This build's
+`MaxFeatureLevel` is 2 and `Supported` is level 2's table. The later steps of
+Milestone 9 add their types to level 2; the table is fixed at the 0.3
+release. **Nothing writes the two types yet:** no socket operation, route
+or command produces them, and `guests-write` does not accept them
+(`GuestTypes` is unchanged).
+
+**Apply** (ADR 0014 B9; the writer's node is the entry's `origin`, as for a
+passed guest entry):
+
+- `guest.replication` `{guest_id, target, interval_s}`: refused unless the
+  guest exists (`invalid`), the writer owns it (`not_owner`), and either the
+  target is empty with an interval of 0 (off) or the target is a member in
+  state `member` other than the owner with `interval_s` ≥ 60 (`invalid`).
+  The same setting again is unchanged. A change of target, off included,
+  drops the old target's `replica_ready`. ("Not moving" holds: moves come
+  with step 9b.)
+- `guest.replica_ready` `{guest_id, target, ready, base, missing_bridges}`:
+  refused unless the guest's replication target is the writer and the
+  entry's `target` (`invalid`); a ready replica needs `base` (a valid name);
+  `missing_bridges` holds at most 64 distinct interface names. The same
+  values again are unchanged.
+- The settings are kept beside the inventory, per guest
+  (`GuestSettings`), never in `Guest`, so nothing that carries a guest
+  changes. A guest that leaves the inventory (`guest.remove`, or its
+  owner's `member.removed`) takes its settings with it; at level 1 there
+  are none, so no level-1 log applies differently. The cluster audit record
+  of either type carries the guest's existing fields (`guest_id`,
+  `guest_kind`, `guest_name`, `guest_owner`).
+
+**Snapshot format 10** is written only while the level is 2 or above (this
+build writes no format 9); it adds `guest_settings`, per guest the
+`replication` and the `replica_ready` list, each only when set. Below level
+2 the formats are as before. Within 0.3's development format 10 gains
+fields step by step: a development build reads a format-10 snapshot of an
+earlier development build of the milestone, not the reverse.
+
+**A refused snapshot is visible.** `Machine.Restore` reads the snapshot's
+`feature_level` first and leniently; above the machine's table it refuses
+and **stops the machine** (`Stall` at the snapshot's applied index, "the
+snapshot is at feature level N; this build supports feature levels up to M:
+upgrade this node"), so the `state_machine` health check and the status's
+"STOPPED" line show it; a restore the build can honour clears it. The
+library keeps a received snapshot on disk before it restores it and the
+leader sends it again; at start the library skips a snapshot it cannot
+restore and tries the next, and if none can be restored the service does
+not start ("failed to load any existing snapshots"): that case shows in
+the service's start error, not in health (9a-1 facts section 6).
+
+**`join-levels`** (peer operation, pending and joining keys, as `join`):
+the body is `JoinLevelsRequest` `{op_id, guests, max_feature_level}`, the
+answer `JoinAnswer`. `JoinCall` makes `join-levels` with this build's
+highest level to each member and redirect, and the old `join` call to the
+same member only when it answers `forbidden` (a build before this step
+refuses an operation its table lacks that way); the attempt list says so.
+Every other answer is handled as before. `handleJoin` serves both and
+refuses, at level 2 or above, the old `join` ("this cluster is at feature
+level N; a host must run 0.3 or later to join it: upgrade it; nothing was
+written") and a `join-levels` below the cluster's level ("this host's build
+knows feature levels up to N; the cluster is at M: upgrade it; nothing was
+written"), where the refusal above level 1 was. At level 1 both are
+accepted as a join was. The leader logs one line for each join it accepts
+or refuses (`join accepted` or `join refused`, with `operation`, `node_id`,
+`name`, and for `join-levels` `max_feature_level`); nothing is written for
+it and `member.join` does not change.
+
+**`up_to_date`** (`upToDate`, `service/forwarding.go`) also needs a commit
+index above 0. After a start the library's commit index is 0 until a leader
+sends one (the heartbeat carries none) or, on a leader, until an entry of
+its own term is committed, which commits every earlier one (9a-1 facts
+section 7). `skep-cluster status` prints "waiting for the leader's commit
+index, not known to be up to date" in that span. Its readers: the peers
+answer's `current` (forwarding, the maintenance applier, node key
+registration), the upgrade's settled wait, `NotAlone` (`skep-setup
+remove`, the upgrade's user import), `db backup`'s warning, and the status
+line; each now treats the span as not current, as it already did without a
+Raft snapshot because `accepted_by` read "membership file".
+
+**Permissions and actors.** `ha:manage` and `backup:manage` exist, held by
+`admin` through `*`; no route checks them yet. `audit.ActorHA`,
+`ActorReplication`, `ActorBackup` and `clusterstate.ActorHA` name what Skep
+will do by itself; a new user of the three names is refused as `system` is
+(the agent's audit and the access log are read by `actor_name`); an existing
+one keeps working.
 
 ## Step 8d-1: the guest inventory
 
