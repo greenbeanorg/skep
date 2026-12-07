@@ -833,8 +833,9 @@ own clock.
 - **The answer** (proposed fields): `remaining_ms` (how long this node's
   lease is still good, computed when the answer is made), `owned_ha` (the
   HA guests this node owns, each with `meant_to_run`, as of the grant),
-  `paused` (HA paused), `cluster_id`, `node_id`, `index` (the leader's
-  applied index the list was taken at). No command, no path, no name the
+  `owned_other` (the guests this node owns with HA off, IDs only; review
+  fix F2, B4), `paused` (HA paused), `cluster_id`, `node_id`, `index`
+  (the leader's applied index the lists were taken at). No command, no path, no name the
   agent would act on except guest IDs it already holds.
 - **The rule on the agent:** it notes its monotonic time t0 **before** it
   sends the question, receives X = `remaining_ms`, and sets its deadline
@@ -995,13 +996,86 @@ stops within L of the loss of quorum.
 ### B4. What the agent does
 
 - **It knows which of its guests are under HA from its own database:** a
-  column `ha` (proposed) on `virtual_machines` and `containers`, set and
-  cleared by the task `guest.ha.set` (proposed), submitted by the owner's
-  `skep-api`, never from a header or the lease answer. **Order:** turning
-  HA on sets the agent's flag first, then writes `guest.ha` (`on`);
-  turning it off writes the entry first, then clears the flag. So
-  whenever the replicated state says a guest is under HA, its owner's
-  agent has the flag, and will fence it (B16.1 step 2).
+  column `ha` (proposed) on `virtual_machines` and `containers`, with the
+  values `off`, `pending` and `on`, and with `on` the index `ha_index`
+  (proposed) from which the cluster's lists are known to include the
+  entry that made the guest HA here; set and cleared by the task
+  `guest.ha.set` (proposed), submitted by the owner's `skep-api`, never
+  from a header or the lease answer. A guest whose flag is `pending` or
+  `on` is an **HA guest for the agent**: it is fenced at the deadline,
+  counts for the watchdog (B3, B5) and is under the start rule below.
+- **Turning HA on and off (review fix F2).** The sequences, with what
+  the flag, the watchdog and the lists are after each step, are in the
+  table below. They make four things hold:
+  (i) from the moment the entry `guest.ha` (`on`) can be applied
+  anywhere, the owner's agent fences the guest at its deadline: the flag
+  is `pending` before the entry is sent;
+  (ii) turning HA on never stops a guest: neither the flag nor the entry
+  stops anything, and the at-once stop below applies to a guest only from
+  an answer at or after `ha_index`, and never to a guest its node still
+  owns;
+  (iii) before the flag is set, the node holds a valid lease (deadline
+  more than S + 5 s away) and, for a running guest, the watchdog is armed
+  (or the A10 exception is on); for a stopped guest the watchdog is
+  `ready` (B5) and is armed before the guest can run (B5: a start arms it
+  first, or is refused). The agent checks this inside `guest.ha.set`
+  itself, against its own lease and watchdog, so that no answer can
+  change between the check and the flag; otherwise the change is refused
+  (`ha_refused`, reasons `no_lease` "this node does not hold its HA lease
+  now; HA can be turned on only while it does" and `no_watchdog` "this
+  node's watchdog cannot be armed; see the health check ha_watchdog");
+  (iv) the at-once stop of a guest "not in `owned_ha`" applies only from
+  an answer whose `index` is at or after the guest's `ha_index`.
+  **Why the index (iv):** the indices of one Raft log are totally ordered
+  across leaders, and the leader's applied state at index k holds every
+  entry up to k; so an answer at or after the index at which `guest.ha`
+  (`on`) applied reflects that entry or something later (a failover, a
+  move). The index of the applied entry is in the answer of the write
+  (`ha-write`'s answer carries it, proposed; the library's apply future
+  gives it). The alternatives are worse: a timer rests on timing; "the
+  first answer that lists the guest" never comes for an entry that was
+  refused or overtaken, and cannot tell a stale answer from a new one.
+  If a recover makes the kept log's indices lower than a recorded
+  `ha_index`, the stop stays off for that guest until the owner's
+  `skep-api` records a new index (it does so at its start and after an
+  epoch change, for every guest it owns with HA on); the fence at the
+  deadline is not affected.
+
+  | Sequence | Step | Flag after | Watchdog after | Lists after |
+  |---|---|---|---|---|
+  | **On, running guest** | 0. The owner's `skep-api`: `ha:manage`, quorum, level 2, A8's checks against its current state (refused early with `ha_refused`) | `off` | as before | `owned_other` |
+  | | 1. `guest.ha.set` (`pending`, the operation ID of step 2): the agent checks its lease (more than S + 5 s left) and arms the watchdog (or the exception is on); either fails: refused, the flag stays `off` | `pending` | armed (or the exception) | `owned_other` (no stop: the flag is not `on`) |
+  | | 2. Entry `guest.ha` (`on`), applied at index I. From here the cluster may fail the guest over after this node's fence time, and the agent fences it at its deadline since step 1 (i) | `pending` | armed | answers before I: `owned_other`; at or after I: `owned_ha` |
+  | | 3. `guest.ha.set` (`on`, `ha_index` I) | `on`, I | armed | `owned_ha` from I on |
+  | **On, stopped guest** | 0., 1. as above, except that step 1 requires the watchdog `ready` (B5) and does not arm it | `pending` | ready (armed at the guest's start, B5) | `owned_other` |
+  | | 2., 3. as above | `on`, I | ready | `owned_ha` from I on |
+  | **Off** | 1. Entry `guest.ha` (`off`), applied at index J | `on` (the agent still fences the guest at its deadline: safe, never needed) | as before | at or after J: `owned_other` (no stop: the guest is still owned here) |
+  | | 2. `guest.ha.set` (`off`) | `off` | disarmed if no other HA guest runs | `owned_other` |
+  | **A refused on** | 2. The entry is refused at apply (A8 no longer holds) | `pending` | armed (running guest) | `owned_other` |
+  | | 3. `guest.ha.set` (`off`) | `off` | disarmed if no other HA guest runs | `owned_other` |
+
+  An **unknown outcome** of step 2 (on or off): the owner's `skep-api`
+  repeats the entry with the same operation ID until it sees it applied
+  or refused (ADR 0013 B11); the flag stays where it is meanwhile, which
+  is the safe side for both. The agent keeps the operation ID with a
+  `pending` flag; the owner's `skep-api`, at its start, finishes every
+  `pending` flag of its agent from it (applied: step 3 with the index of
+  the state that shows HA on, which is at or after I; refused: `off`), and
+  clears an `on` flag whose guest has HA off in the state (the off
+  sequence's step 2). A refused off leaves the flag `on`: the guest is
+  still under HA. A flag that is `on` or `pending` for a guest the
+  cluster has with HA off costs at most a fence at the deadline; it never
+  lets a guest run where it should not.
+- **A guest just activated** (a move's M7 or a failover's activation,
+  B6): `guest.activate` writes the flag `on` if the guest has HA on, with
+  `ha_index` the index of the `guest.owner` entry that made this node its
+  owner (the HA read gives it with the owner, B9). The guest is not
+  running (`activating`, then stopped), so (ii) has nothing to stop; the
+  start that follows needs the node's lease and the guest in `owned_ha`
+  or `owned_other` of the last answer (the start rule below), which the
+  node's `skep-cluster` renews for at once after the owner change (B2
+  step 1); answers taken before the owner change list the guest in
+  neither, and the at-once stop ignores them by (iv). The rules hold.
 - **At deadline − S, with an HA guest running and no newer deadline:**
   the agent hard-stops **every** running HA guest, all at once:
   - VMs: the existing force stop (`SIGUSR1` to the runner,
@@ -1023,15 +1097,21 @@ stops within L of the loss of quorum.
   guest whose `ha` flag is set (`vm.start`, `vm.restart`,
   `container.start`, `container.restart`, from any caller, root on the
   socket included) is refused unless the agent's deadline is more than S
-  + 5 s away **and** the guest is in the last answer's `owned_ha`; refused
+  + 5 s away **and** the guest is in the last answer's `owned_ha` or
+  `owned_other` (that is, this node owns it; review fix F2: a guest whose
+  HA is being turned on or off is in one of the two); refused
   with `ha_no_lease` (proposed, `503`) "this node does not hold its HA
   lease (no quorum, or skep-cluster cannot be reached); an HA guest is
   started only with it", or `ha_not_owner` (proposed, `409`) "this guest
   is under HA and this node does not own it". Starts of guests without HA
   are not affected (A12).
-- **A running HA guest not in `owned_ha`** of a valid answer (it can only
-  arise from a bug or root's hands): hard-stopped at once, audited
-  `ha.fence.not_owner`.
+- **A running HA guest not owned here** (review fix F2): a running guest
+  whose flag is `on` and which a valid answer with `index` at or after
+  the guest's `ha_index` lists in neither `owned_ha` nor `owned_other`
+  (another node owns it, or it is gone; it can only arise from a bug or
+  root's hands): hard-stopped at once, audited `ha.fence.not_owner`. A
+  guest in `owned_other` is never stopped by this rule; a `pending` guest
+  never.
 - **The watchdog:** B5.
 - **A clock jump:** every Q the agent compares how far the wall clock
   and the monotonic clock moved; if they differ by more than 2 s, it
@@ -1063,8 +1143,10 @@ stops within L of the loss of quorum.
   `watchdogd` runs (`pgrep -x watchdogd`, by absolute path) and health
   says why.
 - **When:** armed before the first HA guest starts on the node (a start
-  is refused with `ha_no_watchdog`, proposed, `503`, if arming fails);
-  disarmed when no HA guest runs any more. The pat rule is B3's.
+  is refused with `ha_no_watchdog`, proposed, `503`, if arming fails), and
+  before HA is turned on for a running guest (B4, review fix F2: the
+  change is refused if arming fails); disarmed when no HA guest runs any
+  more. The pat rule is B3's.
 - **What it is for:** the agent stuck or dead while runners keep their
   guests alive (guests outlive the agent, probe facts A.2), and a hard
   stop that hangs. Both end in a host reset at most W − S after the
@@ -1281,13 +1363,18 @@ frozen host). Steps:
    difference ε (B3).
 4. N's agent's deadline is never later than N's `skep-cluster`'s lease
    (B1's rule on one host).
-5. Since `guest.ha` (`on`) applied, N's agent has the `ha` flag on G
-   (B4's order), so G is among the guests it fences.
+5. Since `guest.ha` (`on`) applied, N's agent has the `ha` flag
+   `pending` or `on` for G (B4's sequences, review fix F2: the flag is
+   `pending` before the entry is sent, and a `pending` or `on` flag is
+   cleared only after an off was applied or the on refused), so G is
+   among the guests it fences.
 6. After t_r, N received no grant that lists G: the leader grants N
    nothing while it fails N's guests over, and a later grant (from it or
    from a newer leader after its barrier) is computed from a state in
    which N does not own G; N's agent refuses to start G without it and
-   hard-stops G if it runs while a valid answer does not list it (B4).
+   hard-stops G if it runs while a valid answer at or after its
+   `ha_index` lists it as owned by nobody here (B4). (Step 7 alone already
+   suffices for the claim; this is the second guard.)
 7. At its deadline − S, N's agent hard-stops G (B4); if the agent or the
    stop is stuck, the watchdog is not patted after deadline − S and
    resets the host at most at deadline − S + W (B3, B5).
@@ -1447,8 +1534,8 @@ and restore transforms (B13). Snapshot format 10 (B9).
 | Operation (proposed) | Where | Open to | Purpose |
 |---|---|---|---|
 | `lease` | `skep-cluster` socket | root | B1: the agent's question |
-| `ha-read` | `skep-cluster` socket | API account | The level-2 state of this node's guests (owned, targets, pending activations, moves, pause), long poll up to 5 s on a change, as `users-read` |
-| `ha-write` | `skep-cluster` socket | API account | Writes the level-2 entries a node's `skep-api` writes (B9); `callerActor`'s rules as other writes |
+| `ha-read` | `skep-cluster` socket | API account | The level-2 state of this node's guests (owned, with the index of the entry that made this node the owner, B4; targets, pending activations, moves, pause), long poll up to 5 s on a change, as `users-read` |
+| `ha-write` | `skep-cluster` socket | API account | Writes the level-2 entries a node's `skep-api` writes (B9); `callerActor`'s rules as other writes; the answer carries the applied entry's index (B4, review fix F2) |
 | `lease-renew` | peer, 8444 | member keys | B2 step 1 |
 | `lease-confirm` | peer, 8444 | member keys | B2 step 3 |
 | `join-levels` | peer, 8444 | pending keys | B10 |
@@ -1488,7 +1575,7 @@ Every route takes `?node=` as every guest route does (ADR 0013 amendment
 | Code | HTTP | When |
 |---|---|---|
 | `replication_refused` | 409 | B7.1 |
-| `ha_refused` | 409 | A8's checks fail, or HA is paused for the change asked |
+| `ha_refused` | 409 | A8's checks fail, or HA is paused for the change asked; `no_lease` and `no_watchdog` when the agent's checks before the flag fail (B4, review fix F2) |
 | `move_refused` | 409 | B11 |
 | `backup_refused` | 409 | A5's refusals, a directory that fails B12.2's check |
 | `restore_refused` | 409 | B12.4's refusals; a file whose checksums fail |
@@ -1510,7 +1597,7 @@ Each carries `details.reason` with the reasons named in its section.
 | `guest.activate` | API account | B11 M7, B6 |
 | `guest.to_replica` | API account | B11 M10 |
 | `guest.set_aside`, `guest.set_aside.discard` | API account | A13 |
-| `guest.ha.set` | API account | B4 |
+| `guest.ha.set` | API account | B4: `pending` (with the lease and watchdog checks), `on` with its index, `off` (review fix F2) |
 | `guest.backup`, `guest.restore` | API account | B12 |
 | `GET /internal/v1/ha` | API account, root | Lease deadline, watchdog state, boot time, set-aside copies, replicas with their base |
 
@@ -1575,7 +1662,8 @@ it does today.
 
 #### B17.12 `agent.db` (one migration per step that needs it, proposed)
 
-`ha` (0/1) and `ha_state` (`activating`, `leaving` or NULL) on
+`ha` (`off`, `pending` or `on`), `ha_index`, `ha_operation_id` (review
+fix F2, B4) and `ha_state` (`activating`, `leaving` or NULL) on
 `virtual_machines` and `containers`; tables `replicas` (guest ID, kind,
 dataset, base snapshot and GUID, definition JSON, received at) and
 `set_aside` (guest ID, dataset, definition JSON, set aside at, reason).
