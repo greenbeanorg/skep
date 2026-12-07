@@ -25,6 +25,11 @@ const (
 	propTemplateID  = "skep:template_id"
 	// propSnapshotID is set on snapshots, which take user properties.
 	propSnapshotID = "skep:snapshot_id"
+	// propReplication names the guest on its replication snapshots, and
+	// propReplicaOf on every dataset of a replica (ADR 0014 B7.3, D3 and
+	// D4 of step 9a-2a).
+	propReplication = "skep:replication"
+	propReplicaOf   = "skep:replica_of"
 )
 
 // Volume limits (ADR 0009 decision 3).
@@ -152,9 +157,10 @@ var datasetColumns = strings.Join([]string{
 	"name", "type", "volsize", "used", "referenced", "refreservation", "volmode", "volblocksize",
 	"createtxg", "origin", "clones", "encryption", "keystatus", "compression", "compressratio",
 	propVMID, propDiskID, propContainerID, propTemplateID, propSnapshotID, "refquota",
+	"guid", "userrefs", propReplication, propReplicaOf,
 }, ",")
 
-const datasetFields = 21
+const datasetFields = 25
 
 // listDatasets lists a dataset, recursively when asked. A dataset that
 // does not exist yields an empty list.
@@ -239,6 +245,10 @@ func parseDatasets(out []byte) ([]Dataset, error) {
 		if d.CreateTxg, err = parseBytes(f[8]); err != nil {
 			return nil, fmt.Errorf("zfs list: %s: %w", f[0], err)
 		}
+		if d.UserRefs, err = parseBytes(f[22]); err != nil {
+			return nil, fmt.Errorf("zfs list: %s: %w", f[0], err)
+		}
+		d.GUID, d.Replication, d.ReplicaOf = dash(f[21]), dash(f[23]), dash(f[24])
 		list = append(list, d)
 	}
 	return list, sc.Err()
@@ -409,6 +419,10 @@ func (h *host) DestroyVM(ctx context.Context, pool, vmID string) ([]Dataset, err
 	}
 	if clones := clonesOf(snaps); len(clones) > 0 {
 		return nil, hasClones(clones)
+	}
+	// A held replication snapshot would make destroy -r fail (D21).
+	if err := h.releaseReplication(ctx, snaps, vmID); err != nil {
+		return nil, err
 	}
 	if _, err := h.run.Run(ctx, zfsBinary, "destroy", "-r", name); err != nil {
 		return nil, err

@@ -47,6 +47,9 @@ type Ops struct {
 	// Filters puts and keeps the anti-spoofing filter on guest ports
 	// (ADR 0011).
 	Filters PortFilters
+	// Repl is replication's ZFS side (ADR 0014 B7); nil in the
+	// development fake, which leaves replication out.
+	Repl Replication
 }
 
 // ZFS creates, lists, and destroys the datasets of VMs inside the
@@ -186,6 +189,14 @@ type Dataset struct {
 	ContainerID string
 	TemplateID  string
 	SnapshotID  string
+	// GUID is ZFS's guid, which a received snapshot keeps; UserRefs, on
+	// a snapshot, is its number of holds. Replication is skep:replication
+	// (a replication snapshot's guest) and ReplicaOf skep:replica_of (a
+	// replica's guest).
+	GUID        string
+	UserRefs    int64
+	Replication string
+	ReplicaOf   string
 }
 
 // IsSnapshot reports whether the dataset is a snapshot.

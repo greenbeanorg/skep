@@ -14,6 +14,7 @@ import (
 var StatusForCode = map[string]int{
 	models.CodeInvalidRequest:       http.StatusBadRequest,
 	models.CodeResourceBusy:         http.StatusConflict,
+	models.CodeReplicationRefused:   http.StatusConflict,
 	models.CodeIdempotencyConflict:  http.StatusConflict,
 	models.CodeNotCancellable:       http.StatusConflict,
 	models.CodeQueueFull:            http.StatusServiceUnavailable,

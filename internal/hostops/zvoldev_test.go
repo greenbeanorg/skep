@@ -307,9 +307,11 @@ func TestEnsureVolumeDeviceRestoresDevWhenNoneFails(t *testing.T) {
 // realUnencryptedZvol is `zfs list -H -p -t filesystem,volume -o <the
 // columns hostops lists>` of an unencrypted zvol on FreeBSD 15.1-p7
 // (zfs-2.4.2, langrishe, 2026-11-22), renamed to the test's dataset and
-// owner: keystatus is "-".
+// owner: keystatus is "-". The four columns added for replication (guid,
+// userrefs, skep:replication, skep:replica_of) are as ZFS prints them for a
+// volume: a guid, then "-".
 const realUnencryptedZvol = devDS + "\tvolume\t1073741824\t57344\t57344\t0\tdev\t16384\t669\t-\t-\toff\t-\ton\t1.00\t" +
-	vmA + "\t" + diskA1 + "\t-\t-\t-\t-\n"
+	vmA + "\t" + diskA1 + "\t-\t-\t-\t-\t3809885041642041533\t-\t-\t-\n"
 
 func TestEnsureVolumeDeviceRepairsRealUnencryptedOutput(t *testing.T) {
 	list, err := parseDatasets([]byte(realUnencryptedZvol))

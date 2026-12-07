@@ -55,7 +55,9 @@ func (s *Service) checkDisks(ctx context.Context, vm models.VM, plan diskPlan, d
 		}
 		for _, d := range found {
 			base, short, _ := strings.Cut(d.Name, "@")
-			if !removing[base] {
+			if !removing[base] || hostops.IsReplicationSnapshot(d, vm.ID) {
+				// The VM's replication snapshots go with the disk (D19
+				// of step 9a-2a).
 				continue
 			}
 			if d.SnapshotID == "" || short != hostops.SnapshotPrefix+d.SnapshotID {

@@ -308,6 +308,10 @@ func (h *host) DestroyJailRoot(ctx context.Context, pool, containerID string) ([
 	if _, err := h.removeLeftoverDevfs(containerID, filepath.Join(mp, containerID)); err != nil {
 		return nil, err
 	}
+	// A held replication snapshot would make destroy -r fail (D21).
+	if err := h.releaseReplication(ctx, snaps, containerID); err != nil {
+		return nil, err
+	}
 	if _, err := h.run.Run(ctx, zfsBinary, "destroy", "-r", ds); err != nil {
 		return nil, err
 	}
