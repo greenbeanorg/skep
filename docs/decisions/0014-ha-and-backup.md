@@ -351,8 +351,8 @@ as every Skep entry does (ADR 0013 B5, B10).
 | Replica ready, per guest and target | `guest.replica_ready` | `guest_id`, `target`, `ready` (bool), `base` (the snapshot name), `missing_bridges` (the guest's bridges the target's `network.bridges` does not list, B7.6) | The **target's** `skep-api`, after its agent has received a first full copy (ready) or has lost or discarded its replica (not ready), and again when `missing_bridges` changes | Refused unless the writer's node is the guest's current target. Written on a change of state only, never per increment (freshness is not replicated) |
 | A guest's HA setting | `guest.ha` | `guest_id`, `on` (bool), `meant_to_run` (bool) | The owner's `skep-api` (`ha:manage` for `on`; any start or stop through Skep for `meant_to_run`) | `on: true` refused unless A8 holds at apply: three or more voters; `replica_ready` true for the guest's target; that `replica_ready`'s `missing_bridges` is empty (B7.6). `meant_to_run` changes are refused while the guest is moving |
 | A guest's daily backup job | `guest.backup_job` | `guest_id`, `enabled`, `keep` (1–365) | The owner's `skep-api`, for a caller with `backup:manage` | Refused unless the guest exists and the writer's node owns it. The setting follows the guest across moves and failovers |
-| A move under way | `guest.moving` | `guest_id`, `move_id`, `from`, `to`, `was_running`, `phase` (`started` or `ended`) | The owner's `skep-api` (B11) | `started` refused unless: quorum (implied by the commit); the writer owns the guest; `to` is its target with `replica_ready`; no move under way; HA not failing it over. `ended` clears the mark |
-| The owner change | `guest.owner` | `guest_id`, `from`, `to`, `reason` (`move` or `failover`), `move_id` or the fence's `granted_at_index` | The owner's `skep-api` (a move, B11) or the leader's `skep-cluster` (a failover, B6, actor `ha`) | Refused unless: the guest's owner is `from`; `to` is a member in state `member` with `replica_ready` for the guest; for `move`, the move under way has that `move_id`; for `failover`, HA is on for the guest and HA is not paused. Sets owner to `to`, sets **activation pending**, sets the replication target to `from` with `replica_ready` false (the old copy becomes the replica after a move, or after the set-aside copy is discarded after a failover, A13) |
+| A move under way | `guest.moving` | `guest_id`, `move_id`, `from`, `to`, `was_running`, `phase` (`started` or `ended`), and for `ended` a `reason`: `completed`, `aborted` or `owner_lost` (review fix F1) | `started` and `aborted`: the owner's `skep-api` (A's, B11); `completed`: the new owner's `skep-api` (B's, M9); `owner_lost`: the leader's `skep-cluster` (B6 step 1) | `started` refused unless: quorum (implied by the commit); the writer owns the guest; `to` is its target with `replica_ready`; no move under way; HA not failing it over. **(review fix F1)** `ended` with `aborted` or `owner_lost` refused unless the guest's owner is still `from` **and** the move under way has that `move_id`; `ended` with `completed` refused unless the guest's owner is `to`, its activation is no longer pending, and the move under way has that `move_id`. `ended` clears the mark |
+| The owner change | `guest.owner` | `guest_id`, `from`, `to`, `reason` (`move` or `failover`), `move_id` or the fence's `granted_at_index` | The owner's `skep-api` (a move, B11) or the leader's `skep-cluster` (a failover, B6, actor `ha`) | Refused unless: the guest's owner is `from`; `to` is a member in state `member` with `replica_ready` for the guest; for `move`, the move under way has that `move_id`; for `failover`, HA is on for the guest and HA is not paused. Sets owner to `to`, sets **activation pending**, sets the replication target to `from` with `replica_ready` false (the old copy becomes the replica after a move, or after the set-aside copy is discarded after a failover, A13). The state keeps the reason and the entry's index with the owner (B4, B6). **(review fix F1)** The `move_id` condition is what makes a move's owner change and its abort exclusive: `guest.owner` (`move`) and `guest.moving` `ended` (`aborted` or `owner_lost`) of one move each require the move under way with that `move_id` and the owner still `from`, and each, applied, ends one of the two conditions; so whichever Raft applies first makes the other refused, on every node alike |
 | The activation done | `guest.activated` | `guest_id`, `node` | The new owner's `skep-api` after its agent's activation task succeeded | Refused unless the writer's node owns the guest and activation is pending; clears it |
 | HA paused | (no entry: set by `recover`'s transform, B13) | – | – | – |
 | HA resumed | `ha.resume` | `confirmed` (the dropped node IDs the operator confirmed off or wiped), `typed` (the cluster ID as typed) | `skep-api`, for a caller with `ha:manage` | Refused unless HA is paused and `confirmed` lists every member dropped by the recover that paused it; clears the pause |
@@ -717,7 +717,7 @@ copy, then move.
 
 | # | Step | Where | What is true after it |
 |---|---|---|---|
-| M1 | Entry `guest.moving` (`started`, `move_id`, `was_running`) | A's `skep-api` → leader | The guest is marked moving: no failover of it (B6), no `meant_to_run` change, no replication run, no second move |
+| M1 | Entry `guest.moving` (`started`, `move_id`, `was_running`). A goes on to M2 only once it has seen the entry applied (review fix F1) | A's `skep-api` → leader | The guest is marked moving: no failover of it (B6), no `meant_to_run` change, no replication run, no second move |
 | M2 | Stop the guest if it runs: graceful with its stop timeout, then force (the existing stop and force-stop tasks) | A's agent | The guest is stopped on A |
 | M3 | Agent task `guest.leave` (proposed): the guest's row is marked `leaving`; the agent refuses every start of it from now | A's agent | The guest is not startable on A |
 | M4 | The final increment: `@skep-repl-<n+1>`, sent as B7.4 and B8; B's agent records it as the replica's base, with the definition at that snapshot | A's agent → B's agent | B's replica equals A's stopped guest |
@@ -725,8 +725,8 @@ copy, then move.
 | M6 | Entry `guest.owner` (`from` A, `to` B, `reason` `move`, `move_id`) | A's `skep-api` → leader | **One entry moves ownership** (A7). Owner B, activation pending, replication target A with `replica_ready` false |
 | M7 | Agent task `guest.activate` (proposed): (a) the guest's rows written from the replica record with state `activating` (not startable), B7.6's rules applied; (b) `zfs rename` of `replica/<id>` to `vm/<id>` or `jail/<id>`; (c) the guest's own properties set (`volmode=dev`, `canmount`, `readonly=off`, `skep:vm_id`/`skep:container_id`, `skep:replica_of` removed); (d) in one SQLite transaction: rows marked provisioned, state cleared, replica record deleted. Then entry `guest.activated` | B's agent; B's `skep-api` | The guest is B's, startable on B |
 | M8 | Start on B if `was_running` (the move's actor; an HA guest needs B's lease to list it, B4) | B's agent | Running on B if it ran before |
-| M9 | Entry `guest.moving` (`ended`) | B's `skep-api` | The move is over |
-| M10 | Agent task `guest.to_replica` (proposed), driven by state, not by the move: A's `skep-api` sees its agent holding a guest whose owner is another node with activation done; (a) `zfs rename` of `vm/<id>` or `jail/<id>` to `replica/<id>`; (b) B7.3's replica properties set; (c) in one transaction: the replica record written from the row, the guest's rows deleted. Then A's `skep-api` writes `guest.replica_ready` (A, ready, base = the final snapshot) | A's agent; A's `skep-api` | A holds the replica (A7: "the old node's copy becomes the replica") |
+| M9 | Entry `guest.moving` (`ended`, reason `completed`) | B's `skep-api` | The move is over |
+| M10 | Agent task `guest.to_replica` (proposed), driven by state, not by the move: A's `skep-api` sees its agent holding a guest whose owner is B by `guest.owner` (`move`) from A, **whether or not B's activation is done** (review fix F1's walk, B11.2 row M6–M7: waiting for the activation would strand an HA guest whose new owner is lost before M7); (a) `zfs rename` of `vm/<id>` or `jail/<id>` to `replica/<id>`; (b) B7.3's replica properties set; (c) in one transaction: the replica record written from the row, the guest's rows deleted. Then A's `skep-api` writes `guest.replica_ready` (A, ready, base = the final snapshot) | A's agent; A's `skep-api` | A holds the replica (A7: "the old node's copy becomes the replica") |
 
 Steps M7 and M10 each consist of a dataset rename and database rows; each
 sub-step is idempotent and checked at the agent's start: a row in state
@@ -734,32 +734,73 @@ sub-step is idempotent and checked at the agent's start: a row in state
 dataset's `skep:replica_of` and `skep:vm_id`/`skep:container_id`
 properties say which side of the rename it is on).
 
+**The abort (review fix F1).** A move that has not reached M6 is aborted
+in one order only, whoever starts the abort (A's `skep-api` after its
+timeout, A's `skep-api` at its start, or the leader for a lost owner,
+B6 step 1):
+
+1. The entry `guest.moving` (`ended`, reason `aborted`, or `owner_lost`
+   from the leader) with the move's `move_id`. Its apply refuses unless
+   the owner is still A and the move under way has that `move_id` (B9).
+2. A's `skep-api` waits until it has **seen that entry applied** in its
+   node's state. If the outcome is unknown, it repeats the entry with the
+   same operation ID (a no-op if it was applied, ADR 0013 B11) until it
+   sees one of two states: the move ended with A still the owner (go on to
+   3), or the owner B (the abort was refused because M6 applied first: go
+   on as after M6, M10).
+3. Only then does A's `skep-api` submit `guest.leave.cancel` (proposed),
+   which makes the guest startable on A again. The task is a no-op on a
+   row that is not `leaving`; while an earlier `guest.leave` still holds
+   the guest the agent answers `resource_busy` and A repeats.
+
+A's `skep-api` never submits `guest.leave.cancel` while M6's outcome or
+the abort's outcome is unknown to it. If, at its start, A's `skep-api`
+finds its agent's row `leaving`, the owner A and **no** move under way
+(the leader wrote `owner_lost` while A was down, and no failover
+followed: the guest is not under HA, or HA is paused), step 2 is already
+true and it goes to step 3. If the owner is another node after a failover,
+the copy is set aside instead (B6).
+
 #### B11.2 What is true if a node dies between two steps
 
-"Startable" means an agent would start the guest if asked.
+"Startable" means an agent would start the guest if asked. **(review fix
+F1)** The last column answers, for each step, "what if the entry or task
+sent at this step has an outcome the sender does not know (a lost
+answer, a restart of the sender)". The rule throughout: the sender
+repeats an entry with the same operation ID (a no-op if it was applied,
+ADR 0013 B11) or asks its agent for a task's result, and goes on only
+from a state it has seen; no step that makes a copy startable is taken
+on an unknown outcome.
 
-| Between | A dies | B dies | Startable on | Recovery |
-|---|---|---|---|---|
-| before M1 | nothing changed | nothing changed | A | – |
-| M1–M2 | The guest stops with A (if A is lost and the guest is HA, B6 ends the move first, then fails it over from B's replica at the old base) | The move cannot reach M4; A's `skep-api` aborts after its timeout: entry `guest.moving` `ended` (reason `aborted`), guest stays on A | A | A's `skep-api` at its start aborts a move of its own that has not reached M6 |
-| M2–M3 | as above | as above | A (stopped) | Abort: the guest stays stopped on A; the audit says the move stopped it |
-| M3–M4 (during the stream) | as above; B's agent discards the partial receive | The stream ends; A aborts; `guest.leave` is undone (`guest.leave.cancel`, proposed) | none during the step; A after the abort | The abort cancels M3 before it writes `ended` |
-| M4–M5 | as above | as above | none (A `leaving`) until abort | as above |
-| M5–M6 | as above | as above | none until abort | as above |
-| M6 (the commit) | Atomic: owner A or owner B, never both | | – | – |
-| M6–M7 | A's copy is `leaving` and is converted when A returns (M10) | B's activation is pending; if B is lost and the guest is HA, the failover's target is A, whose `replica_ready` is false: the guest is **stranded** (health) until A has done M10, then failed over to A from the final copy | none | B's `skep-api` at its start finishes every pending activation of its own (M7) |
-| inside M7 | as above | Sub-steps finished at B's agent's start | none | – |
-| M7–M8 | as above | Activated, not started; at B's start the move (still `started`, `was_running`) is finished by B's `skep-api` | B | – |
-| M8–M9 | as above | Running on B; `ended` written at B's next start | B | – |
-| M9–M10 | M10 runs when A returns | – | B | – |
-| inside M10 | Sub-steps finished at A's agent's start | – | B | – |
+| Between | A dies | B dies | Startable on | Recovery | An entry or task sent, outcome unknown |
+|---|---|---|---|---|---|
+| before M1 | nothing changed | nothing changed | A | – | M1 (`started`): A repeats it until it sees it applied or refused, and does nothing else meanwhile; an M1 that applies late only marks the guest moving, and A's `skep-api` then goes on or aborts it (B11.1's abort) |
+| M1–M2 | The guest stops with A. If A is lost and the guest is HA, B6 ends the move first (`ended`, reason `owner_lost`, applied only while the owner is A and that `move_id` is under way), then fails it over from B's replica at the old base | The move cannot reach M4; A's `skep-api` aborts after its timeout by B11.1's abort; the guest stays on A | A | A's `skep-api` at its start aborts, by B11.1's abort, a move of its own whose owner is still A | M2 (the stop task): A asks its agent for the guest's state and repeats the stop (a stop of a stopped guest changes nothing) |
+| M2–M3 | as above | as above | A (stopped) | Abort: the guest stays stopped on A; the audit says the move stopped it | M3 (`guest.leave`): A asks its agent whether the row is `leaving`, and repeats the task (it is idempotent). Whatever the answer, an abort from here on takes B11.1's order, whose cancel is a no-op on a row that is not `leaving` |
+| M3–M4 (during the stream) | as above; B's agent discards the partial receive | The stream ends; A aborts by B11.1's abort: `ended` (`aborted`) first, `guest.leave.cancel` only after A has seen it applied | none during the step; A after the cancel | A's `skep-api`, at its start or after its timeout, aborts in B11.1's order; never the cancel first | M4 (the stream): a stream whose end A did not see counts as failed; M5 decides from B's base, and A sends again or aborts |
+| M4–M5 | as above | as above | none (A `leaving`) until the cancel | as above | none (M5 is a read through forwarding, repeated) |
+| M5–M6 | as above | as above | none until the cancel | as above | – (M6 is the next row) |
+| **M6 sent, outcome unknown** (review fix F1) | When A's `skep-api` starts again it reads the state before anything else: owner B → go on as after M6 (M10); owner A and the move still under way → abort by B11.1's order (if M6 is still in a log, it is refused at apply once `ended` has applied, B9); owner A and no move under way (the leader wrote `owner_lost`) → the cancel (B11.1's abort, last paragraph); owner another node after a failover → set aside (B6) | A's `skep-api` keeps reading the state, with no timeout that cancels: owner B → as row M6–M7, B dies; owner A and the move still under way after its timeout → abort by B11.1's order | none until A has seen the outcome | A never submits `guest.leave.cancel` until it has seen either `ended` applied with the owner A, or the owner B | M6 itself: A repeats it with the same operation ID, or aborts; B9's `move_id` rule makes exactly one of the two apply |
+| M6 (the commit) | Atomic: owner A or owner B, never both | | – | – | – |
+| M6–M7 | A's copy is `leaving` and is converted when A returns (M10) | B's activation is pending. If B is lost and the guest is HA, the failover's target is A: A's `skep-api` does M10 as soon as it sees owner B (review fix F1's walk: M10 no longer waits for the activation), which writes `replica_ready` for A from the final copy; then, after B's fence time, B6 fails the guest over to A from that copy, which loses nothing. Until M10 is done on A, the guest is **stranded** (health) | none | B's `skep-api` at its start finishes every pending activation of its own (M7) | – (no entry or task is sent between the two) |
+| inside M7 | as above | Sub-steps finished at B's agent's start | none | – | `guest.activate`: B asks its agent; every sub-step is idempotent and finished from the datasets (B11.1) |
+| M7–M8 | as above | Activated, not started; at B's start the move (still `started`, `was_running`) is finished by B's `skep-api` | B | – | `guest.activated`: B repeats it with the same operation ID; its apply refuses unless activation is pending, so a late or repeated one changes nothing |
+| M8–M9 | as above | Running on B; `ended` written at B's next start | B | – | The start: B asks its agent whether the guest runs before it starts it again (B4's start rule applies to an HA guest either way) |
+| M9–M10 | M10 runs when A returns | – | B | – | `ended` (`completed`): B repeats it with the same operation ID; a refusal because no move with that `move_id` is under way means it was applied |
+| inside M10 | Sub-steps finished at A's agent's start | – | B | – | `guest.to_replica`: A asks its agent; idempotent. `guest.replica_ready`: repeated with the same operation ID |
+| the abort's `ended` sent, outcome unknown (review fix F1) | A's `skep-api` at its start: as row "M6 sent, outcome unknown" | as above | none until A has seen the outcome | A repeats `ended` until it sees it applied (then the cancel) or the owner B (the abort was refused because M6 applied first: M10) | – |
 
 **Never startable on two nodes:** before M6 only A's copy can be a guest
 (B's is a replica record, which no task starts); from M3 A's copy is not
-startable; after M6 only B owns it, and A's copy is `leaving`. **Never
-startable on none for longer than the move:** the window is M3 to M7 (or
-to the abort), and every crash in it is finished or aborted at the next
-start of the node that holds the step. The arguments are in B16.
+startable, and becomes startable again only by `guest.leave.cancel`,
+which A's `skep-api` submits only after it has seen, in the applied
+state, the move ended with A still the owner; from that state on, no
+`guest.owner` (`move`) of that move can apply (B9), so B's replica never
+becomes the guest. After M6 only B owns it, and A's copy is `leaving`
+until M10 makes it a replica. **Never startable on none for longer than
+the move:** the window is M3 to M7 (or to the cancel), and every crash in
+it is finished or aborted at the next start of the node that holds the
+step. The arguments are in B16 (B16.1's last paragraph, B16.4).
 
 **User snapshots:** with open point 3's recommendation, a move is refused
 while the guest has user snapshots, unless the operator asks for them to
@@ -1063,7 +1104,10 @@ not paused:
 
 1. For each guest G owned by N with HA on: if G is moving and the move
    has not reached its owner change (M6), the leader writes `guest.moving`
-   `ended` (reason `owner_lost`) first.
+   `ended` (reason `owner_lost`) first, and goes on with G only once it
+   has seen that entry applied. If it is refused because A's M6 applied
+   first, G's owner is now the move's target and this step does not
+   apply to G (review fix F1: the two exclude each other, B9).
 2. G's **target** T (one per guest, A4; the brief's "order of eligible
    members" becomes "the guest's target", since A4 names one) is
    eligible when: T is a member in state `member`, T ≠ N, the leader
@@ -1258,7 +1302,8 @@ that resets the host when not patted and stays armed when the agent dies
 (**to be confirmed on the lab**, WD4, WD5), or, with the A10 exception,
 an agent that is not stuck; the agent's start rule being the only way a
 guest starts (root starting bhyve or a jail by hand is outside Skep);
-K1–K3. A **planned move** (B11) never has two startable copies: B11.2.
+K1–K3. A **planned move** (B11) never has two startable copies: B11.2
+and B16.4.
 
 #### B16.2 A replica never overwrites a live guest
 
@@ -1287,8 +1332,11 @@ confirmed on the lab**).
 #### B16.3 A move never loses the guest
 
 1. Before M6, A's datasets are the guest; the move never destroys or
-   renames them before M10, and M10 runs only after B has activated
-   (`guest.activated`).
+   renames them before M10, and M10 runs only after M6 has applied (owner
+   B by `guest.owner` (`move`) from A). From then B's replica, confirmed
+   equal at M5, is the guest or becomes it at M7 (review fix F1's walk:
+   M10 no longer waits for the activation; it renames, it does not
+   destroy).
 2. At M5, B's replica is confirmed equal to A's stopped guest (the final
    snapshot's name and GUID).
 3. M6 is one entry; after it, B's replica becomes the guest by M7, whose
@@ -1302,6 +1350,37 @@ confirmed on the lab**).
 
 **It rests on:** `zfs rename` within a pool being atomic (**to be
 confirmed on the lab**); SQLite transactions; the start sweeps.
+
+#### B16.4 A move's abort never makes two startable copies (review fix F1)
+
+**Claim:** at no moment are A's copy and B's copy of a moving guest both
+startable, whatever is lost, restarted or unknown.
+
+1. B's copy is startable only after M7, which B's agent runs only for a
+   guest B owns with activation pending: only after `guest.owner`
+   (`move`, the move's `move_id`) has applied (B11.1, M7; B6 for a
+   failover, which B16.1 covers).
+2. A's copy, once `leaving` (M3), is startable again only after
+   `guest.leave.cancel`, which A's `skep-api` submits only after it has
+   seen, in its node's applied state, the owner A and no move with that
+   `move_id` under way (B11.1's abort, steps 2 and 3).
+3. That state is reached only by an applied `guest.moving` `ended`
+   (`aborted` or `owner_lost`) of that `move_id`, whose apply requires the
+   owner A and the move under way (B9). After it, `guest.owner` (`move`)
+   of that `move_id` is refused at apply (B9: no move under way with that
+   `move_id`), and `move_id`s are not reused.
+4. Raft applies entries in one order on every node, so on every node
+   either M6 applied (then `ended` is refused, A's `skep-api` sees the
+   owner B and never cancels) or `ended` applied (then M6 is refused and
+   B's copy never becomes the guest of that move). An unknown outcome
+   leaves A waiting in step 2, with A's copy not startable.
+5. A later move is a new `move_id`, started by A only from a state in
+   which A owns the guest, its row is not `leaving`, and no move is under
+   way. ∎
+
+**It rests on:** Raft's single order of applied entries; A's `skep-api`
+acting only on its node's applied state, never on a timeout's guess; the
+agent refusing every start of a `leaving` row (M3).
 
 ### B17. States and inventories
 
@@ -1427,7 +1506,7 @@ Each carries `details.reason` with the reasons named in its section.
 | `guest.replicate` | API account | Snapshot, send (as the stream's source), prune |
 | `/internal/v1/replicas/{id}/receive` | API account | The receive end of B8 (a stream, not a task, with an audit entry) |
 | `guest.replica.discard` | API account | Destroy a replica |
-| `guest.leave`, `guest.leave.cancel` | API account | B11 M3 |
+| `guest.leave`, `guest.leave.cancel` | API account | B11 M3; the cancel only in B11.1's abort order (review fix F1) |
 | `guest.activate` | API account | B11 M7, B6 |
 | `guest.to_replica` | API account | B11 M10 |
 | `guest.set_aside`, `guest.set_aside.discard` | API account | A13 |
