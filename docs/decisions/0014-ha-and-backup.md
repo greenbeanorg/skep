@@ -1118,6 +1118,31 @@ stops within L of the loss of quorum.
   treats its deadline as passed (hard stop of HA guests) and waits for a
   fresh answer. A false alarm (for example an `ntpd` step after a long
   outage) costs a stop, never safety.
+- **`skep_cluster` stopped or crashed on a node with HA guests running
+  (review fix F3).** The agent then gets no answer and keeps the deadline
+  it has (B1). So within L − S = 25 s of `skep-cluster`'s last answer
+  (sooner if its last grant was older) the agent hard-stops every running
+  HA guest, and once the node's fence time has passed (L + M after the
+  leader's last grant) the leader fails them over: they are started on
+  their targets from the **last replicated copy**, and what they wrote
+  since is lost on the new owner (the old copy is set aside when the node
+  returns, A13). **`service skep_cluster stop` on a node with running HA
+  guests is a failover with data loss, not a pause.** What tells the
+  operator:
+  - the documentation's HA page and the `skep_cluster` rc.d script's
+    comment say it in those words, and say to move the HA guests away
+    (9b) or stop them first;
+  - the agent's health check `ha_lease` (B17.10) is critical from the
+    first missed answer while HA guests run, with the text "skep-cluster
+    does not answer: this node's HA guests will be hard-stopped by T and
+    started on their targets from the last copy (data since then is
+    lost)";
+  - `skep-setup upgrade` restarts `skep_cluster` with the other services,
+    and under C5 refuses while HA guests run on the node ("move or stop
+    the HA guests first: an upgrade would fence them"), so an upgrade
+    never causes it (answered, C5). The rc.d script's `stop` itself is not
+    changed: a stop must stay possible. A node-level "HA suspended for an
+    upgrade" is in the backlog (C5; review fix F4).
 - **Stops without quorum are allowed** (A12). The stop writes the
   agent's `desired_state` first, as today (`internal/vm/actions.go:199-203`);
   the owner's `skep-api` writes `meant_to_run` false from it when it has
@@ -1636,7 +1661,7 @@ The lease's numbers (B3) are constants, not settings (A11).
 | Check | Process | Status |
 |---|---|---|
 | `ha_watchdog` | agent | ok; degraded with the A10 exception; critical when HA guests are owned and the watchdog cannot be armed |
-| `ha_lease` | agent | ok; warning while no lease is held and HA guests are owned; critical while ending |
+| `ha_lease` | agent | ok; warning while no lease is held and HA guests are owned; critical while ending, and from the first missed answer while HA guests run, with B4's text that they will be fenced and failed over (review fix F3) |
 | `set_aside` | agent | warning, naming each set-aside or before-restore copy |
 | `replication` | agent of the owner | warning for a guest whose replica is older than three intervals |
 | `backup` | agent | critical when `backup.directory` fails its check; warning when a daily job failed |
@@ -1944,6 +1969,13 @@ force power-off of 5 s). L2 and L8 measure it.
   lease, from `skep-cluster` directly (A17), never from `skep-api`.
 - A host with HA guests depends on a watchdog that Skep cannot test
   without resetting the host.
+- A node whose `skep_cluster` is stopped, or has crashed, for longer than
+  L − S (25 s) hard-stops its running HA guests, and after its fence time
+  they are started on their targets from the last copy: stopping
+  `skep_cluster` on such a node is a failover with data loss, not a
+  pause. The documentation and the health check `ha_lease` say so;
+  `skep-setup upgrade` refuses while HA guests run on the node (C5)
+  (review fix F3).
 - Operators must keep bridge names consistent across members for HA
   guests with NICs, and must copy backup files to the member where they
   restore.
