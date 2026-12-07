@@ -18,7 +18,9 @@ import (
 
 // withoutJoinLevels makes every node of the test answer join-levels as a
 // build before step 9a-1 does: the transport refuses an operation its table
-// does not have as forbidden.
+// does not have as forbidden. The table is read by every listener, so it is
+// changed only while none serves: call it before newHarness, whose cleanup
+// stops every node (and so waits for its listener) before this one's runs.
 func withoutJoinLevels(t *testing.T) {
 	t.Helper()
 	shipped := raftnet.Operations
@@ -51,11 +53,9 @@ func peersOf(adm joincode.Admission, self string) []joincode.Node {
 	return out
 }
 
-// D5, D6, D14 (step 9a-1), ADR 0014 B10 rows 1 and 3 at level 1: a host
-// of this build joins with join-levels and its highest level 2, and the
-// leader logs it; against a leader whose build does not know join-levels
-// (forbidden, through the transport's table) it falls back to the join call,
-// which is accepted, and says so in the attempts; the leader logs "join".
+// D5, D6, D14 (step 9a-1), ADR 0014 B10 row 1 at level 1: a host of this
+// build joins with join-levels and its highest level 2, and the leader
+// logs it.
 func TestJoinLevelsAtLevelOne(t *testing.T) {
 	h := newHarness(t)
 	nodes := h.cluster("smith", "langrishe")
@@ -66,7 +66,17 @@ func TestJoinLevelsAtLevelOne(t *testing.T) {
 	if stateOf(leader, nodes[1].id) != clusterstate.StateMember {
 		t.Fatal("langrishe is not a member")
 	}
+}
+
+// D5, D6, D14 (step 9a-1), ADR 0014 B10 row 3 at level 1: against a leader
+// whose build does not know join-levels (forbidden, through the transport's
+// table) a host of this build falls back to the join call, which is
+// accepted, and says so in the attempts; the leader logs "join".
+func TestJoinFallsBackToJoinAtLevelOne(t *testing.T) {
 	withoutJoinLevels(t)
+	h := newHarness(t)
+	h.cluster("smith", "langrishe")
+	leader := h.leader()
 	star := h.node("star")
 	h.start(star)
 	out := h.join(star, h.admit(leader, star))
