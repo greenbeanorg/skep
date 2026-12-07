@@ -467,6 +467,13 @@ func ReplicationNames(list []Dataset, guestID string) []string {
 	return out
 }
 
+// ValidTreeName reports whether rel names a dataset of a guest's tree of
+// the kind: "" for the top, "disk<slot>" for a VM's disk.
+func ValidTreeName(kind, rel string) bool {
+	_, err := childName("t", kind, rel)
+	return err == nil
+}
+
 // childName is a dataset of a guest's tree by its name relative to the top:
 // "" for the top, "disk<slot>" for a VM's disk. Anything else is refused.
 func childName(top, kind, rel string) (string, error) {

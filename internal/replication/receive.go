@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"time"
 
 	"github.com/greenbeanorg/skep/internal/audit"
@@ -134,7 +133,7 @@ func checkHeader(h Message) error {
 	}
 	seen := map[string]bool{}
 	for i, d := range h.Datasets {
-		disk := strings.HasPrefix(d.Rel, "disk") && h.Kind == hostops.OwnerVM
+		disk := d.Rel != "" && hostops.ValidTreeName(h.Kind, d.Rel)
 		switch {
 		case seen[d.Rel], h.Base.GUIDs[d.Rel] == "":
 			return bad("datasets")
