@@ -1,14 +1,26 @@
 # ADR 0014: HA and backup (Milestone 9)
 
-- Status: **Proposed** (2026-12-07). Andy decided the direction on
+- Status: **Accepted** (Andy, 2026-12-07, by sending the prompt of the
+  run that recorded his answers). Andy decided the direction on
   2026-12-06 (19 decisions, "yes to all"), recorded in Part A. Part B is
   the design, written from the review chat's design brief after its
   statements were checked against the code and the Raft library
   ([0014-evidence/m9-design-facts-20261207.md](0014-evidence/m9-design-facts-20261207.md));
   where the brief was wrong, Part B says what is true and designs from
-  that. Part C holds the points Andy must still decide. Nothing in this
-  ADR is built. The review chat and Andy review it before anything is
-  built; only Andy accepts it.
+  that. The review chat reviewed it (fixes F1 to F5, worked in and marked
+  "(review fix F<n>)"); Andy answered the fourteen points of Part C on
+  2026-12-07 ("yes to all" to the review chat's recommendations): C1 the
+  relay through `skep-api`; C2 Skep's own round, `lease-confirm`; C3 user
+  snapshots never travel; C4 the A10 exception for 9c-1, then `ichwd`,
+  falling back to a Proxmox watchdog device, with the gate on L5 and L6
+  before 9c-3 merges; C5 the upgrade refuses and the shutdown stops HA
+  guests gracefully; C6 `stand-down` with the epoch on the wire for that
+  one message; C7 R 5 s, L 35 s, M 25 s; C8 one target per guest; C9 a
+  stop without quorum can be overridden by a failover; C10 the target's
+  MAC checks; C11 media dropped at activation; C12 lab approvals per
+  step, the lab bridge Andy's to add; C13 the frozen host accepted; C14
+  A17's refinement confirmed. Passages changed by an answer are marked
+  "(answered, C<n>)". Nothing in this ADR is built.
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
   (code, documents, library; cited "probe facts X.n"),
@@ -17,7 +29,8 @@
   [m9-design-facts-20261207.md](0014-evidence/m9-design-facts-20261207.md)
   (the brief's checks; cited "design facts n").
 - Form: as ADR 0013. Part A (decisions in direction), Part B (the
-  design), Part C (open points and what 0.3 will not have).
+  design), Part C (Andy's answers to the design's open points, and what
+  0.3 will not have).
 - Names: a Go identifier, file and line is written only where it exists
   today. Every new name (entry type, operation, route, error code,
   configuration key, health check, task type, table, column) is a
@@ -55,7 +68,7 @@ member runs 0.3 and the level is raised by hand.
 The one finding that changes the brief's design: the Raft library's
 `VerifyLeader` does not prove what the brief needed (design facts 2). A
 leader therefore confirms its leadership for lease grants with a round of
-its own (B2), and Part C, open point 2, puts the choice to Andy.
+its own (B2); Andy chose it (answered, C2).
 
 ## Context: what exists today
 
@@ -91,9 +104,10 @@ Checked against main `bb85bef` (probe facts, design facts):
 
 ## Part A — Decided in direction by Andy, 2026-12-06
 
-These 19 decisions are fixed. Part B carries them out; where it cannot
-carry one out as written, Part C says so. A17 has a refinement from the
-brief (marked) for Andy to confirm.
+These 19 decisions are fixed. Part B carries them out; where it could
+not carry one out as written, Part C said so, and Andy's answers there
+change none of them. A17's refinement from the brief is confirmed
+(answered, C14).
 
 ### A1. What HA means in 0.3
 
@@ -201,6 +215,12 @@ agent (probe facts A.2); only a reset from outside the agent makes the
 fence certain. The exception exists for hosts without a watchdog device,
 and says what it costs.
 
+Note (answered, C4 and C5): "working" means armed successfully, no
+`watchdogd`, and the reset tested once per host model by the operator
+(B5). An agent **stopped** for an upgrade or a host shutdown is handled
+by C5's rules (the upgrade refuses while HA guests run; the shutdown
+stops them gracefully, then disarms), not by a reset.
+
 ### A11. Timing is fixed in 0.3
 
 A node counts as lost about a minute after its last renewal; its guests
@@ -220,6 +240,10 @@ guests on the remaining node stop too.
 Reason: this is ADR 0013 A5's announced tightening. An HA guest may have
 been started elsewhere by the majority; only a node with quorum can know
 it has not.
+
+Note (answered, C9): a stop without quorum can be overridden by a
+failover if the node is fenced before the stop is replicated; accepted
+and documented (B4).
 
 ### A13. No automatic move back
 
@@ -273,8 +297,9 @@ should stop. Starts and copies still go through `skep-api` to the agent.
 Reason: `skep-api` is stopped during upgrades (ADR 0013 A3) and parses
 browser traffic; the fence must not depend on it.
 
-**Refinement from the brief (for Andy to confirm):** the agent asks and
-nobody tells it. The channel is the agent calling `skep-cluster`'s
+**Refinement from the brief, confirmed by Andy on 2026-12-07 (answered,
+C14):** the agent asks and nobody tells it; nothing calls the agent for
+the lease. The channel is the agent calling `skep-cluster`'s
 existing Unix socket, which already admits root by the kernel's peer
 credentials (design facts 1); the agent's own socket gets no new caller.
 The answer is a duration and a list, never a command. The accepted risk
@@ -415,7 +440,8 @@ it: the refusal raises the health check `stalled` as a stalled apply does.
 - **The Raft timings stay** (heartbeat and election 1 s, lease 500 ms,
   pre-vote on). They are measured under guest load in 9c's lab run (probe
   facts N11). B3's numbers assume a leader change takes at most 10 s; if
-  the measurement says otherwise, B3 is revisited before 9c-3 merges.
+  the measurement says otherwise, B3 is revisited before 9c-3 merges
+  (answered, C7).
 
 ---
 
@@ -491,8 +517,9 @@ not apply to the replica fails, and the replica is sent again in full
    destroy by hand fails instead of breaking the chain. **To be confirmed
    on the lab:** hold and release on ZFS 2.4.2 (no pool feature is needed;
    lab facts Z show no `feature@hold`, as expected).
-5. **User snapshots do not travel** (`-i`, not `-I`; no `-R`) — this is
-   open point 3 of Part C; the design is written for "they do not".
+5. **User snapshots do not travel** (`-i`, not `-I`; no `-R`) (answered,
+   C3). After a failover the guest has none on its new node; they stay in
+   the set-aside copy until it is discarded (A13).
 6. **Compression:** streams are sent without `-c` in 0.3 (the lab's dry
    runs show an uncompressed stream, design facts 5); `-c` is a later
    optimisation, not a decision.
@@ -527,12 +554,12 @@ Each node-particular part has its rule (probe facts E.4; design facts
 | Pool | The target's `replication.pool` | Replaced at activation; the disk rows name the target's pool row |
 | Bridge names | Must exist in the target's `network.bridges` | The target's agent reports, with each received copy, which of the guest's bridges its configuration lists; HA (A8) and a move are refused while one is missing. Skep checks the name, not the wiring (A8) |
 | VLAN | Not used (VLAN tags are refused today) | – |
-| MAC addresses | Kept | At activation the target's agent checks MAC uniqueness in its own `agent.db` (`internal/database/vmstore.go:187-235`); a clash refuses the activation (`activation_refused`, reason `mac_in_use`) and the guest stays stranded, named by health. **Cluster-wide MAC uniqueness** is not checked today (the inventory has no MAC, probe facts E.4); 9a adds each guest's MACs to the replica record and the target refuses to accept a replica whose MAC clashes with one of its own guests at the first copy, so the clash is found before it matters |
+| MAC addresses | Kept | At activation the target's agent checks MAC uniqueness in its own `agent.db` (`internal/database/vmstore.go:187-235`); a clash refuses the activation (`activation_refused`, reason `mac_in_use`) and the guest stays stranded, named by health. **Cluster-wide MAC uniqueness** is not checked today (the inventory has no MAC, probe facts E.4); 9a adds each guest's MACs to the replica record and the target refuses to accept a replica whose MAC clashes with one of its own guests at the first copy, so the clash is found before it matters, and the activation checks again (answered, C10; a cluster-wide registry is in the backlog) |
 | Tap, epair, nmdm names | Made at start | Nothing travels |
-| ISO media | Not carried | A VM with media attached is replicated; at activation the media reference is dropped and recorded in the activation's audit ("media M was attached on N and is not on this node") |
+| ISO media | Not carried | A VM with media attached is replicated; at activation the media reference is dropped and recorded in the activation's audit ("media M was attached on N and is not on this node") (answered, C11) |
 | Template | Not needed (A4) | `containers.template_id` is set to NULL at activation (a foreign key to a local row, design facts 8.2); the original template ID is kept in the replica record for the audit |
 | Clone source | Not needed (A4) | `cloned_from_snapshot_id` set to NULL at activation (a foreign key, design facts 8.2) |
-| User snapshots | Not carried (open point 3) | Their rows are not created on the target |
+| User snapshots | Not carried (answered, C3) | Their rows are not created on the target |
 | Firmware | From the target's package | The firmware name travels; the target's `FirmwareDir` must have it, else the activation is refused (`activation_refused`, reason `firmware_missing`) |
 | UEFI variables | Carried | Written into the target's state directory at activation |
 | Guest ID, name | Kept | The ID is cluster-wide; the name is the inventory's (no reservation is made: the guest keeps its entry) |
@@ -589,8 +616,10 @@ read) and a cancel (a context per stream and close codes).
 **What this path means for privilege, stated plainly:** an unprivileged
 `skep-api` handles guest disk contents in transit, which it cannot read
 today (it can read and change guest data only through the agent's
-ordinary operations, ADR 0013 B2). The alternatives are open point 1 of
-Part C. **Recommended: this relay**, because a compromised `skep-api`
+ordinary operations, ADR 0013 B2), and **a compromised `skep-api` can
+corrupt a replica unseen**. **Andy chose this relay (answered, C1)**;
+encryption of the streams between the agents (C1's option (c)) is in the
+backlog. The reason: a compromised `skep-api`
 already reaches every guest's data through ordinary operations as any
 user (ADR 0013 B2 and amendments 8–10), so the relay adds tampering with
 replicas in transit to what it can already do, and nothing to what root
@@ -802,16 +831,15 @@ the move:** the window is M3 to M7 (or to the cancel), and every crash in
 it is finished or aborted at the next start of the node that holds the
 step. The arguments are in B16 (B16.1's last paragraph, B16.4).
 
-**User snapshots:** with open point 3's recommendation, a move is refused
-while the guest has user snapshots, unless the operator asks for them to
-be discarded with the old copy at M10 (`discard_snapshots: true`); the
-text says so.
+**User snapshots (answered, C3):** a move is refused while the guest has
+user snapshots, unless the operator asks for them to be discarded with
+the old copy at M10 (`discard_snapshots: true`); the text says so.
 
 ---
 
 ## 9c: fencing and automatic restart
 
-### B1. The lease's direction: the agent asks (refines A17)
+### B1. The lease's direction: the agent asks (refines A17; answered, C14)
 
 **Nobody tells the agent anything.** The agent asks its own node's
 `skep-cluster` how long the node's lease is still good, and acts on its
@@ -880,7 +908,7 @@ stay in flight: at least 10 s with Skep's transport, and not bounded by
 one timeout with pipelining (design facts 2.3, 2.5). With `VerifyLeader`,
 a new leader that waits only L is **not safe**.
 
-**The design (proposed, open point 2 in Part C):** the leader confirms
+**The design (answered, C2: Skep's own round):** the leader confirms
 its leadership for grants with **a round of its own**, a peer operation
 `lease-confirm` (proposed) on 8444:
 
@@ -928,8 +956,9 @@ status round that already runs every 10 s between every pair of nodes
 
 ### B3. The numbers, and what each safety property rests on
 
-A11 fixes only "about a minute" and "about two minutes". Proposed, fixed
-in 0.3 (no setting):
+A11 fixes only "about a minute" and "about two minutes". Fixed in 0.3
+(no setting); Andy accepted these numbers, to be revisited after L19 in
+9c-3 (answered, C7):
 
 | Name | Value | What it is |
 |---|---|---|
@@ -1149,7 +1178,8 @@ stops within L of the loss of quorum.
   quorum again. **Known limit, a consequence of A12:** if the node is
   fenced before that, the majority starts the guest elsewhere from the
   last replicated `meant_to_run` (true), and the operator's stop is
-  overridden. The documentation says so.
+  overridden. The documentation says so (answered, C9: accepted and
+  documented).
 
 ### B5. The watchdog (A10)
 
@@ -1182,7 +1212,9 @@ stops within L of the loss of quorum.
   start succeeded, and no `watchdogd`. **Skep cannot prove that the
   watchdog resets the host** without resetting it; `ok` means the
   driver accepted the arm. The documentation says to test the reset once
-  per host model (lab: WD4).
+  per host model (lab: WD4). A10's "working watchdog" means exactly this:
+  armed successfully, no `watchdogd`, the reset tested once per host model
+  by the operator (answered, C4).
 - **The exception (A10):** `ha.allow_without_watchdog` (proposed,
   agent.json, default `false`). When `true`, the node is eligible without
   a watchdog, and health `ha_watchdog` is **degraded** for as long as it
@@ -1196,11 +1228,19 @@ stops within L of the loss of quorum.
     once, until the agent's first check (at most Q = 1 s) sees a passed
     deadline or a clock jump and hard-stops them (≤ 5 s more). If the
     others started those guests meanwhile, **both copies run for up to
-    about 6 s.** Whether the host's monotonic clock advances during a
+    about 6 s.** Accepted and documented (answered, C13). Whether the host's monotonic clock advances during a
     Proxmox pause, and whether a virtual watchdog counts during it: **to
     be confirmed on the lab** (design facts 1 and 4).
-  - The agent's planned restarts (upgrade) and a host shutdown with HA
-    guests running: open point 5 of Part C.
+  - The agent's planned restarts and a host shutdown with HA guests
+    running (answered, C5): `skep-setup upgrade` refuses while HA guests
+    run on the node ("move or stop the HA guests first"); at a host
+    shutdown the agent, at its stop, stops its HA guests gracefully
+    without changing `meant_to_run` (so A14 starts them after the boot),
+    then disarms the watchdog. What FreeBSD's shutdown does to runners,
+    bhyve and jails with Skep's rc order is to be confirmed on the lab
+    (L18). A node-level "HA suspended for an upgrade" is in the backlog.
+    A stopped or crashed `skep_cluster` is not covered by these rules: it
+    is a failover (B4, review fix F3).
 
 ### B6. Failover is a replicated decision
 
@@ -1216,7 +1256,8 @@ not paused:
    first, G's owner is now the move's target and this step does not
    apply to G (review fix F1: the two exclude each other, B9).
 2. G's **target** T (one per guest, A4; the brief's "order of eligible
-   members" becomes "the guest's target", since A4 names one) is
+   members" becomes "the guest's target", since A4 names one; answered,
+   C8: several targets are in the backlog) is
    eligible when: T is a member in state `member`, T ≠ N, the leader
    granted T a lease within the last L, `replica_ready` is true for G on
    T, and T reported `ha_watchdog` `ok` or the exception (B5).
@@ -1311,8 +1352,8 @@ in 0.3 (backlog).
   **is** checked on the wire for **one message, `stand-down`, in one
   direction (kept to dropped), and only to stop** — never to accept a
   member, an entry or a vote. Raft RPCs, the existing removed notice and
-  every other peer operation stay as they are. This is open point 6 of
-  Part C.
+  every other peer operation stay as they are. Andy changed decision 3
+  for this one message (answered, C6); ADR 0013 says so at decision 3.
 - **Not closed by it:** dropped hosts that never reach a kept member (a
   real cut between the two sides) keep running their old cluster; the
   kept side's pause protects against running a guest twice until the
@@ -1343,7 +1384,8 @@ resources and the data inside them. M9 adds:
   `agent.json`.
 - **A compromised `skep-api`** (B8): reads and can change guest disk
   contents in transit, for every stream to or from its node (relay), and
-  can corrupt a replica so that a later failover starts a damaged guest;
+  can corrupt a replica so that a later failover starts a damaged guest
+  (the risk Andy accepted with the relay, answered, C1);
   submits tasks as `ha`, `replication` or `backup` on its own agent
   (activations, set-asides, starts within the agent's lease rule, backups
   into the backup directory); writes every level-2 entry its node's
@@ -1411,8 +1453,9 @@ single-server configuration changes (design facts 2.6); monotonic clocks
 that do not stop while the host runs and whose rates differ by at most
 1000 ppm (**to be confirmed on the lab**, design facts 8.4); a watchdog
 that resets the host when not patted and stays armed when the agent dies
-(**to be confirmed on the lab**, WD4, WD5), or, with the A10 exception,
-an agent that is not stuck; the agent's start rule being the only way a
+(**to be confirmed on the lab**, WD4, WD5; answered, C4: 9c-3 is not
+merged until L5 and L6 have passed on a lab host), or, with the A10
+exception, an agent that is not stuck; the agent's start rule being the only way a
 guest starts (root starting bhyve or a jail by hand is outside Skep);
 K1–K3. A **planned move** (B11) never has two startable copies: B11.2
 and B16.4.
@@ -1706,7 +1749,7 @@ lab case in the step named.
 | L1 | `LOCAL_PEERCRED` on a connected client socket returns the listening process's credentials | B1 | A throwaway client on a lab VM printing the server's UID of `cluster.sock` (read-only) | 9c-1 |
 | L2 | Which clock Go's monotonic time uses on FreeBSD, and whether it advances while Proxmox pauses the VM | B1, B5 | `qm suspend`/`qm resume` of star on garrett for 20 s, a throwaway program printing wall and monotonic time each second | 9c-2 |
 | L3 | The `watchdog(4)` ioctl and the timeout's form (powers of two of nanoseconds; 2^34 ns ≈ 17.2 s) | B3 (W), B5 | Read `/usr/include/sys/watchdog.h` (read-only); arm and disarm once | 9c-2 |
-| L4 | `ichwd(4)` attaches to q35's built-in TCO timer; or which Proxmox watchdog device has a FreeBSD driver | B5, open point 4 | `kldload ichwd` on star, `dmesg`, `/dev/fido`; else a Proxmox `watchdog:` device on star | 9c-2 |
+| L4 | `ichwd(4)` attaches to q35's built-in TCO timer; or which Proxmox watchdog device has a FreeBSD driver | B5, C4 | `kldload ichwd` on star, `dmesg`, `/dev/fido`; else a Proxmox `watchdog:` device on star | 9c-2 |
 | L5 | An unpatted watchdog resets the Proxmox VM | B3 (K2), B5, B16.1 | Arm on star, stop patting, observe the reset | 9c-2 |
 | L6 | The timer stays armed when the process that armed it exits or is killed | B5, B16.1 | Arm from a throwaway program, `kill -9` it, observe the reset | 9c-2 |
 | L7 | The attached driver's timeout range (W between 12 and 20 s) | B3 | The driver's sysctls and manual page after L4 | 9c-2 |
@@ -1720,7 +1763,7 @@ lab case in the step named.
 | L15 | `zfs rename` within a pool is atomic across a crash | B11, B16.3 | Power off a lab VM during a rename loop (needs the power-off approval) or accept from ZFS's design | 9b-1 (or 9c-3 with the power-off) |
 | L16 | How long `jail -R` takes, including a jail with a process in an uninterruptible wait | B4, K1 | A test jail with a process blocked on a FIFO or a stopped NFS mount | 9c-1 |
 | L17 | Throughput of the relay path (agent → API → 8445 → API → agent) for a stream of gigabytes | B8 | A replication of a test VM's disk, timed | 9a-2 |
-| L18 | What a host shutdown does to runners, bhyve and jails with Skep's rc order, and the effect of an armed watchdog during it (probe facts N4, N5) | open point 5 | A reboot of a lab VM with an HA test guest running | 9c-3 |
+| L18 | What a host shutdown does to runners, bhyve and jails with Skep's rc order, and the effect of an armed watchdog during it (probe facts N4, N5) | B5, C5 | A reboot of a lab VM with an HA test guest running | 9c-3 |
 | L19 | Raft's leader change under guest load stays within E = 10 s (probe facts N11) | B3 (K5), B14 | Leader kills under a time-bounded guest load | 9c-3 |
 
 ### B19. What an older build does with each new thing
@@ -1764,24 +1807,34 @@ give and the step's lab prompt must ask for.
 | **9a-3** Backup | The file format, writer and reader; B12.2's directory checks; by hand; restore as new and over the original; daily job with keep N (`guest.backup_job`); Skep's state copied; routes and `skepctl backup`; health `backup` | NFS is not lab-tested | A backup of a jail and a VM by hand; restore of each as new on another member and over the original; keep 2 over three days compressed into three runs; a directory owned by another user refused; a corrupted file refused | **A backup directory on each lab VM** (root-owned, under `/var`); test guests |
 | **9a-4** Web for 9a | `/backups`; replication and backup on the guest pages | – | `web/lab/run.sh` cases for the two pages | Test guests (as 9a-2) |
 | **9b-1** Planned move | `guest.moving`, `guest.owner` (`move`), `guest.activated`; `guest.leave`, `guest.activate`, `guest.to_replica`; the start sweeps; reconciliation's rules; `POST …/move`; `skepctl … move`; the move on the guest pages | HA (`PUT …/ha` 409); failover; set-aside | A jail and a VM moved both ways, running and stopped; the agent or `skep-api` killed between each pair of steps of B11.2 (a time-bounded kill loop); a move refused without quorum (pf) | Test guests; **pf** (the partition-test rule, the prompt says so) |
-| **9c-1** Leases and the start rule | `lease-renew`, `lease-confirm` (B2), the `lease` socket operation and the agent's client with the peer check; the `ha` flag, `guest.ha` with A8's checks; the agent's start rule (A12), hard stop (`KillBhyve`, `HardRemoveJail`), clock-jump rule; `ha_lease`; `GET/PUT …/ha` | Failover (nobody starts a fenced node's guests); HA only with `ha.allow_without_watchdog` until 9c-2 | Each node cut off in turn (pf): its HA test guests stop by the deadline, non-HA ones keep running; the leader's `skep_cluster` killed: no healthy node stops its guests (K5); a stuck agent (`SIGSTOP`) without watchdog: guests keep running (the exception's cost, shown); L1, L9, L16 | Test guests; pf; **the A10 exception set in agent.json on the lab VMs** (a temporary edit, restored) |
-| **9c-2** Watchdog | `/dev/fido` arm, pat, disarm; the `watchdogd` refusal; `ha_watchdog`; eligibility (A10) | Failover | L2–L8; a stuck agent with an HA guest running resets star within W − S after the deadline | **A watchdog driver on star** (`kldload ichwd` or a Proxmox `watchdog:` device on star through garrett); **an armed watchdog on star**; **resets of star** (each a reboot); smith and langrishe only if Andy adds a device (A19) |
-| **9c-3** Failover, return, boot | Fence times on the leader, `guest.owner` (`failover`), activation and start as `ha` on the target, `ha_stranded`, set-aside and discard (A13), boot start (A14), the returning node's rules; `/ha` page | Recover's pause (9c-4) | star powered off with an HA test guest: started on its target within about two minutes; star back: copy set aside, named, discarded, then replica target; a leader's loss during a failover; a stranded guest (target down); a host reboot: HA guest started after quorum and lease; L15, L18, L19 (Raft timings under load) | **A power-off of star through garrett**; **a reboot of a lab VM** (A14, L18); a time-bounded guest load; the watchdog on star (as 9c-2); pf |
+| **9c-1** Leases and the start rule | `lease-renew`, `lease-confirm` (B2), the `lease` socket operation and the agent's client with the peer check; the `ha` flag, `guest.ha` with A8's checks; the agent's start rule (A12), hard stop (`KillBhyve`, `HardRemoveJail`), clock-jump rule; `ha_lease`; `GET/PUT …/ha` | Failover (nobody starts a fenced node's guests); HA only with `ha.allow_without_watchdog` until 9c-2 | Each node cut off in turn (pf): its HA test guests stop by the deadline, non-HA ones keep running; the leader's `skep_cluster` killed: no healthy node stops its guests (K5); a stuck agent (`SIGSTOP`) without watchdog: guests keep running (the exception's cost, shown); L1, L9, L16 | Test guests; pf; **the A10 exception set in agent.json on the lab VMs** (a temporary edit, restored; answered, C4 (c)) |
+| **9c-2** Watchdog | `/dev/fido` arm, pat, disarm; the `watchdogd` refusal; `ha_watchdog`; eligibility (A10) | Failover | L2–L8; a stuck agent with an HA guest running resets star within W − S after the deadline | **A watchdog driver on star**: first `kldload ichwd`, falling back to a Proxmox `watchdog:` device on star through garrett, each with its own approval in the step's prompt (answered, C4 (a) then (b)); **an armed watchdog on star**; **resets of star** (each a reboot); smith and langrishe only if Andy adds a device (A19). If neither (a) nor (b) works, that goes back to Andy before 9c-3 is built (C4) |
+| **9c-3** Failover, return, boot (**not merged until L5 and L6 have passed** on a lab host, answered, C4) | Fence times on the leader, `guest.owner` (`failover`), activation and start as `ha` on the target, `ha_stranded`, set-aside and discard (A13), boot start (A14), the returning node's rules; `/ha` page | Recover's pause (9c-4) | star powered off with an HA test guest: started on its target within about two minutes; star back: copy set aside, named, discarded, then replica target; a leader's loss during a failover; a stranded guest (target down); a host reboot: HA guest started after quorum and lease; L15, L18, L19 (Raft timings under load) | **A power-off of star through garrett**; **a reboot of a lab VM** (A14, L18); a time-bounded guest load; the watchdog on star (as 9c-2); pf |
 | **9c-4** Recover and HA | `ha_paused` in the recover and restore transforms, `ha.resume` with its confirmation, `stand-down` (B13); `ha_paused` health; resume on `/ha` and in `skepctl` | – | 8g-2's C6 with HA test guests: recover smith alone, langrishe and star started on their old state reach smith and stand down, their HA guests stop; no failover until the resume; resume refused without every confirmation | pf; service stops and starts on the lab VMs as in 8g-2; test guests |
 
 Every lab prompt also keeps CLAUDE.md's standing rules (the VMs' state
 checked first, `virtual_interrupt_delivery` 0 at the start and the end,
 no `hearst`, blazanov untouched by A19).
 
+**Approvals (answered, C12):** the approvals in the last column are
+given per step in that step's prompt, never once for all. A bridge on
+the lab hosts is Andy's to add; until then the lab's HA guests have no
+NIC, and A8's bridge-name check is covered by unit tests.
+
 ---
 
-## Part C — Open points
+## Part C — Answers (Andy, 2026-12-07)
 
-Each with its options, what each costs, and a recommendation. Points 2,
-4, 5 and 6 touch Part A's decisions or rest on facts the design could
-not settle.
+These were the design's open points. Each keeps its options, what each
+costs, and the review chat's recommendation as they were put to Andy; he
+answered all fourteen on 2026-12-07 with "yes to all" to the review
+chat's recommendations, and accepted the ADR by sending the prompt of the
+run that recorded them. Points 2, 4, 5 and 6 touched Part A's decisions
+or rested on facts the design could not settle; no answer changes a
+decision of Part A. Each answer names the sections it changed, which are
+marked "(answered, C<n>)" there.
 
-**1. The stream's path (B8).**
+**C1. The stream's path (B8).**
 - (a) **Relay through `skep-api`** on 8445, as the console. Cost: an
   unprivileged `skep-api` handles guest disk contents in transit, and a
   compromised one can corrupt a replica unseen (B15). Keeps ADR 0004's
@@ -1793,11 +1846,15 @@ not settle.
   agent, its pin published in the replicated state by root at init).
   Cost: a new key and pin type, rotation, and the code; protects contents
   from `skep-api` in transit (not from root on either end).
-- **Recommendation: (a)** for 0.3: a compromised `skep-api` already reads
+- Recommendation: (a) for 0.3: a compromised `skep-api` already reads
   and changes guest data through ordinary operations as any user (ADR
   0013 B2, amendments 8–10). (c) as hardening in the backlog.
+- **Answer (Andy, 2026-12-07): (a)**, the relay through `skep-api` on
+  8445, with the risk stated: an unprivileged `skep-api` handles guest
+  disk contents in transit, and a compromised one can corrupt a replica
+  unseen. (c) goes to the backlog (`docs/backlog.md`). Changed: B8, B15.
 
-**2. How a leader confirms its leadership for a grant (B2; the brief
+**C2. How a leader confirms its leadership for a grant (B2; the brief
 corrected).** The brief assumed `raft.VerifyLeader`; the library's
 source shows a deposed leader can pass it after a newer leader's
 election (design facts 2.5).
@@ -1813,9 +1870,11 @@ election (design facts 2.5).
 - (c) **Grants in the log.** Cost: with R = 5 s, about 52000 entries a
   day in a three-node cluster, each in every node's cluster audit (ADR
   0013 B10); or a low rate with a long lease, which misses A11's minute.
-- **Recommendation: (a).** No decision of Part A changes.
+- Recommendation: (a). No decision of Part A changes.
+- **Answer (Andy, 2026-12-07): (a)**, Skep's own round, `lease-confirm`.
+  Changed: Summary, B2.
 
-**3. Whether user snapshots travel (B7.4, B11).**
+**C3. Whether user snapshots travel (B7.4, B11).**
 - (a) **Never:** replication sends only replication snapshots (`-i`);
   after a failover the guest has no snapshots on its new node; a move is
   refused while the guest has user snapshots unless the operator asks for
@@ -1827,12 +1886,16 @@ election (design facts 2.5).
   snapshots on the target.
 - (c) **All:** a full re-seed whenever the set changes. Cost: full
   streams of every guest with snapshots.
-- **Recommendation: (a)** for 0.3. (The brief proposed "no" for
-  replication and "yes" for a move; a move can carry only the snapshots
-  newer than the replica's base without a full send, which is (b)'s
-  partial set.)
+- Recommendation: (a) for 0.3. (The brief proposed "no" for replication
+  and "yes" for a move; a move can carry only the snapshots newer than the
+  replica's base without a full send, which is (b)'s partial set.)
+- **Answer (Andy, 2026-12-07): (a)**, they never travel. A move is
+  refused while the guest has user snapshots unless the operator asks for
+  them to be discarded; after a failover the guest has none on its new
+  node (they are in the set-aside copy until it is discarded). Changed:
+  B7.4, B7.6, B11.2, "What 0.3 will not have".
 
-**4. The watchdog facts still to be confirmed, and the device on star
+**C4. The watchdog facts still to be confirmed, and the device on star
 (A10, A19).** Nothing about `watchdog(4)` is in the repository (design
 facts 4): the ioctl, the timeout's form, whether `ichwd` attaches on a
 q35 machine, whether an unpatted watchdog resets a Proxmox VM, whether
@@ -1845,35 +1908,52 @@ the timer survives the arming process (L3–L8).
   confirmed.
 - (c) **A10's exception on the lab** for 9c-1 only, until (a) or (b)
   works. Cost: 9c-1's lab shows the unsafe case only.
-- **Recommendation:** (c) for 9c-1, then (a), falling back to (b), in
-  9c-2. **Also for Andy:** A10 says "a working watchdog"; Skep can check
-  only that the driver accepts an arm, not that it resets the host
-  without resetting it. The design takes "working" to mean "armed
-  successfully, no `watchdogd`, and the operator has tested the reset once
-  per host model" (B5). If the reset (L5) or the survival of the timer
-  (L6) fails on the lab, B16.1 does not hold with the watchdog alone, and
-  9c-3 must not merge until it does.
+- Recommendation: (c) for 9c-1, then (a), falling back to (b), in 9c-2.
+  Also put to Andy: A10 says "a working watchdog"; Skep can check only
+  that the driver accepts an arm, not that it resets the host without
+  resetting it. The design takes "working" to mean "armed successfully,
+  no `watchdogd`, and the operator has tested the reset once per host
+  model" (B5). If the reset (L5) or the survival of the timer (L6) fails
+  on the lab, B16.1 does not hold with the watchdog alone, and 9c-3 must
+  not merge until it does.
+- **Answer (Andy, 2026-12-07): (c)**, the A10 exception for step 9c-1,
+  **then (a)** `kldload ichwd` on star, **falling back to (b)** a Proxmox
+  watchdog device, in step 9c-2, each with its own approval in that
+  step's prompt. "Working" means what B5 says (armed successfully, no
+  `watchdogd`, the reset tested once per host model by the operator).
+  **The gate stands: step 9c-3 is not merged until an unpatted watchdog
+  has reset a lab host (L5) and the timer has survived the arming process
+  (L6). If neither (a) nor (b) can be made to work on the lab, that goes
+  back to Andy before 9c-3 is built.** Changed: A10 (a note), B5, B16.1,
+  B18, B20.
 
-**5. Agent restarts and host shutdown with HA guests running (B5).** An
+**C5. Agent restarts and host shutdown with HA guests running (B5).** An
 armed watchdog is not patted while the agent is down.
 - **Upgrade** (`skep-setup upgrade` restarts the agent): (a) the upgrade
-  refuses while HA guests run on the node ("move or stop them first"),
-  recommended; cost: an HA node's upgrade needs its HA guests moved
-  first, which 9b provides. (b) Allow it, relying on the agent being back
-  within W; cost: a slow restart resets the host (safe, abrupt).
+  refuses while HA guests run on the node ("move or stop them first");
+  cost: an HA node's upgrade needs its HA guests moved first, which 9b
+  provides. (b) Allow it, relying on the agent being back within W; cost:
+  a slow restart resets the host (safe, abrupt).
 - **Host shutdown:** (a) the agent, at its stop, stops its HA guests
   gracefully (without changing `meant_to_run`, so A14 starts them after
-  the boot), then disarms; recommended; cost: the shutdown waits for the
-  guests' graceful stop within its timeouts (`rcshutdown_timeout` 90 s,
+  the boot), then disarms; cost: the shutdown waits for the guests'
+  graceful stop within its timeouts (`rcshutdown_timeout` 90 s,
   `kern.init_shutdown_timeout` 120 s, lab facts S). (b) The agent leaves
   the watchdog armed; cost: a reset during a slow shutdown. What FreeBSD's
   shutdown does to bhyve and jails with Skep's rc order is to be confirmed
   on the lab (L18).
-- **Recommendation: (a) and (a).** This touches A10 ("a stuck agent means
-  a host reset"): a **stopped** agent is treated by these rules, not by a
+- Recommendation: (a) and (a). This touches A10 ("a stuck agent means a
+  host reset"): a **stopped** agent is treated by these rules, not by a
   reset.
+- **Answer (Andy, 2026-12-07): (a) and (a).** `skep-setup upgrade`
+  refuses while HA guests run on the node; at a host shutdown the agent
+  stops its HA guests gracefully without changing `meant_to_run`, then
+  disarms. **And a backlog row (review fix F4):** a node-level "HA
+  suspended for an upgrade", so that an HA node can be upgraded without
+  stopping or moving its guests. Changed: A10 (a note), B4 (review fix
+  F3's bullet), B5, B18 (L18), Consequences.
 
-**6. `stand-down` and Andy's decision 3 of 2026-12-03 (B13).** A15
+**C6. `stand-down` and Andy's decision 3 of 2026-12-03 (B13).** A15
 requires that "a dropped host that hears from a kept member stops its
 cluster service and its HA guests". The existing removed notice cannot
 do it in the dropped-majority case: it carries no epoch and is believed
@@ -1886,42 +1966,58 @@ only when no node accepts the key (design facts 7).
 - (b) **Keep decision 3:** no epoch on the wire. Cost: A15's sentence
   cannot be carried out; dropped hosts that reach the kept side keep
   their old cluster running, and only the pause and the procedure protect.
-- **Recommendation: (a).** Andy decides, because it changes his decision
-  3.
+- Recommendation: (a). Put to Andy because it changes his decision 3.
+- **Answer (Andy, 2026-12-07): (a).** Andy's decision 3 of 2026-12-03 is
+  changed for this one message: the epoch is checked on the wire, kept to
+  dropped, only to stop. ADR 0013 records it with one sentence at
+  decision 3 (review fix F5). Changed: B13, Consequences;
+  `0013-clustering.md` (one sentence).
 
-**7. The numbers (B3).** The brief's R = 10 s, L = 30 s, M = 30 s become
+**C7. The numbers (B3).** The brief's R = 10 s, L = 30 s, M = 30 s become
 R = 5 s, L = 35 s, M = 25 s, so that a leader change of up to 10 s does
 not stop a healthy node's HA guests (K5) while L + M stays a minute (A11).
 Options: (a) as proposed; (b) the brief's numbers, accepting that a leader
 change longer than about 3 s stops HA guests on healthy nodes; (c) longer
-L and M, beyond "about a minute". **Recommendation: (a)**; revisit after
-L19 (Raft timings under load) in 9c-3.
+L and M, beyond "about a minute". Recommendation: (a); revisit after L19
+(Raft timings under load) in 9c-3.
+- **Answer (Andy, 2026-12-07): (a)**, R 5 s, L 35 s, M 25 s; revisit
+  after L19. Changed: B3, B14.
 
-**8. One target per guest (A4, B6).** The brief's "first eligible in the
+**C8. One target per guest (A4, B6).** The brief's "first eligible in the
 guest's order" assumed several eligible members; A4 names one target, so
 the failover goes to it or the guest is stranded. Options: (a) one target
 in 0.3, as A4; (b) several targets (several replicas per guest). Cost of
 (b): streams and storage multiplied, an order to choose from.
-**Recommendation: (a);** several targets in the backlog.
+Recommendation: (a); several targets in the backlog.
+- **Answer (Andy, 2026-12-07): (a)**, one target per guest in 0.3;
+  several targets in the backlog. Changed: B6.
 
-**9. A stop without quorum and `meant_to_run` (B4).** A12 lets a node
+**C9. A stop without quorum and `meant_to_run` (B4).** A12 lets a node
 without quorum stop an HA guest, but the stop cannot be replicated until
 quorum returns; if the node is fenced first, the guest is started
 elsewhere. Options: (a) accept and document, recommended; (b) refuse
 stops of HA guests without quorum, which contradicts A12. No change to
 A12 proposed.
+- **Answer (Andy, 2026-12-07): (a)**, a stop without quorum can be
+  overridden by a failover; accepted and documented. Changed: A12 (a
+  note), B4, Consequences.
 
-**10. MAC addresses across the cluster (B7.6).** Options: (a) the
+**C10. MAC addresses across the cluster (B7.6).** Options: (a) the
 target refuses a replica whose MAC clashes with one of its guests at the
 first copy, and an activation re-checks (recommended for 0.3); (b) a
 cluster-wide MAC registry in the replicated state (a new field per
 guest). Cost of (b): a new entry version for every guest create.
+- **Answer (Andy, 2026-12-07): (a)**, the target checks MAC clashes at
+  the first copy and at activation; a cluster-wide registry is backlog.
+  Changed: B7.6.
 
-**11. Media attached to a replicated VM (B7.6).** Options: (a) dropped at
+**C11. Media attached to a replicated VM (B7.6).** Options: (a) dropped at
 activation and audited (recommended); (b) replication refused while media
 is attached. Cost of (b): an install medium blocks HA until detached.
+- **Answer (Andy, 2026-12-07): (a)**, media attached to a replicated VM
+  is dropped at activation and audited. Changed: B7.6.
 
-**12. Lab approvals.** B20 lists, per step, the approvals today's rules
+**C12. Lab approvals.** B20 lists, per step, the approvals today's rules
 do not give: the raise of the lab cluster to level 2, a 0.2 package on a
 lab VM, test guests, backup directories, the A10 exception in agent.json,
 pf, a watchdog driver or device on star, an armed watchdog and resets of
@@ -1930,13 +2026,28 @@ load. **A bridge on the lab hosts** is needed for A8's bridge-name check
 with guests that have NICs; until then the lab's HA guests have no NIC and
 the check is covered by unit tests. Recommendation: one approval list per
 step's prompt, as A19 says.
+- **Answer (Andy, 2026-12-07):** lab approvals are given per step in
+  that step's prompt. A bridge on the lab hosts is Andy's to add; until
+  then the lab's HA guests have no NIC. Changed: B20.
 
-**13. The frozen host (B5).** A host frozen and thawed runs its HA guests
+**C13. The frozen host (B5).** A host frozen and thawed runs its HA guests
 again for up to about Q + 5 s ≈ 6 s before the agent stops them, and if
 the others started them meanwhile both run. Options: (a) accept and
 document (recommended for 0.3; the case needs a hypervisor pause of the
 host); (b) shorten Q and the stop (milliseconds are not reachable with a
 force power-off of 5 s). L2 and L8 measure it.
+- **Answer (Andy, 2026-12-07): (a)**, accepted and documented. Changed:
+  B5, Consequences.
+
+**C14. The refinement of A17 (B1).** The brief refined A17's "one direct
+channel between `skep-cluster` and its own node's agent" to: the agent
+asks `skep-cluster` (its existing Unix socket, root admitted by peer
+credentials), and nothing calls the agent for the lease. It was put to
+Andy in A17 as a refinement to confirm, not with options; the accepted
+risk is A17's, unchanged.
+- **Answer (Andy, 2026-12-07):** the refinement is confirmed: the
+  agent asks `skep-cluster`; nothing calls the agent for the lease.
+  Changed: Part A's introduction, A17, B1.
 
 ### What 0.3 will not have
 
@@ -1944,8 +2055,7 @@ force power-off of 5 s). L2 and L8 measure it.
 - Power fencing (IPMI, Proxmox's API, PDUs); a witness; two-node HA.
 - More than one replication target per guest; replication of guests in a
   directory pool or under an encrypted dataset.
-- User snapshots carried by replication or a move (with open point 3's
-  recommendation).
+- User snapshots carried by replication or a move (answered, C3).
 - Automatic move back after a failover; automatic discard of a set-aside
   copy.
 - A plain "start at boot" flag for guests not under HA; restart of a
@@ -1979,5 +2089,14 @@ force power-off of 5 s). L2 and L8 measure it.
 - Operators must keep bridge names consistent across members for HA
   guests with NICs, and must copy backup files to the member where they
   restore.
-- Andy's decision 3 of 2026-12-03 changes for one message if open point
-  6 is answered (a).
+- Andy's decision 3 of 2026-12-03 changes for one message, `stand-down`,
+  kept to dropped, only to stop (answered, C6); ADR 0013 says so.
+- A compromised `skep-api` can read and corrupt replica streams in
+  transit (answered, C1); stream encryption between the agents is in the
+  backlog.
+- Accepted and documented limits: an operator's stop without quorum can
+  be overridden by a failover (C9); a frozen and thawed host can run its
+  HA guests beside their new copies for about 6 s (C13); one target per
+  guest (C8); user snapshots do not survive a move or a failover (C3).
+- An HA node is upgraded only after its HA guests are moved or stopped
+  (C5); a node-level suspension is in the backlog.
