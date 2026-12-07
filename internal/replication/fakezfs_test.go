@@ -87,17 +87,6 @@ func (z *fakeZFS) addGuest(pool string, o hostops.Owner, disks ...string) {
 	}
 }
 
-// snapshotAll takes a plain (user) snapshot of every dataset under top.
-func (z *fakeZFS) snapshotAll(top, short string) {
-	z.mu.Lock()
-	defer z.mu.Unlock()
-	for name, d := range z.ds {
-		if name == top || strings.HasPrefix(name, top+"/") {
-			d.snaps = append(d.snaps, &fakeSnap{short: short, guid: z.guid(), txg: z.txg()})
-		}
-	}
-}
-
 func (z *fakeZFS) tree(top string, check func(string, *fakeDS) error) (hostops.Tree, error) {
 	t := hostops.Tree{Top: top}
 	var names []string
