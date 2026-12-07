@@ -1416,7 +1416,10 @@ the body is `JoinLevelsRequest` `{op_id, guests, max_feature_level}`, the
 answer `JoinAnswer`. `JoinCall` makes `join-levels` with this build's
 highest level to each member and redirect, and the old `join` call to the
 same member only when it answers `forbidden` (a build before this step
-refuses an operation its table lacks that way); the attempt list says so.
+refuses an operation its table lacks that way, and so does a member to a key
+that may not call it); the attempt list and the log say so: "join-levels was
+refused as forbidden (a build before feature level 2 does not know it, or
+this key may not call it): the join call is tried".
 Every other answer is handled as before. `handleJoin` serves both and
 refuses, at level 2 or above, the old `join` ("this cluster is at feature
 level N; a host must run 0.3 or later to join it: upgrade it; nothing was

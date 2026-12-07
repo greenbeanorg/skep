@@ -2156,7 +2156,12 @@ The passages it changes are marked "Amended (amendment 1)".
   paragraph.
 - **`join-levels`**, B10's table as designed: the join call's body plus
   `max_feature_level`, the join's answer, open to pending and joining keys.
-  The joining host falls back to `join` only on `forbidden`. At level 2 the
+  The joining host falls back to `join` only on `forbidden`; since
+  `forbidden` is also the answer to a key that may not call the operation,
+  the attempt line and the log line say "join-levels was refused as
+  forbidden (a build before feature level 2 does not know it, or this key
+  may not call it): the join call is tried" (review fix F3; behaviour
+  unchanged). At level 2 the
   leader refuses the old `join` ("this cluster is at feature level 2; a host
   must run 0.3 or later to join it: upgrade it; nothing was written") and a
   `join-levels` below the cluster's level ("this host's build knows feature

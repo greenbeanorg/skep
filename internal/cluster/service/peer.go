@@ -387,9 +387,9 @@ func JoinCall(ctx context.Context, caller raftnet.Caller, peers []joincode.Node,
 				var ans JoinAnswer
 				err := callPeer(ctx, caller, target, raftnet.OpJoinLevels, JoinLevelsRequest{OpID: opID, Guests: guests, MaxFeatureLevel: maxLevel}, &ans)
 				if fallBackToJoin(err) {
-					out.Attempts = append(out.Attempts, target.Name+" ("+target.Address+"): join-levels: "+err.Error()+"; an earlier build: the join call is used")
+					out.Attempts = append(out.Attempts, target.Name+" ("+target.Address+"): join-levels: "+err.Error()+"; "+fallbackText)
 					if log != nil {
-						log.Info("join-levels unknown to the member's build: the join call is used", "member", target.Name, "address", target.Address)
+						log.Info(fallbackText, "member", target.Name, "address", target.Address)
 					}
 					ans = JoinAnswer{}
 					err = callPeer(ctx, caller, target, raftnet.OpJoin, JoinRequest{OpID: opID, Guests: guests}, &ans)
@@ -472,9 +472,15 @@ func callPeer(ctx context.Context, caller raftnet.Caller, target joincode.Node, 
 	return caller.Call(cctx, target.Address, target.Pin, op, in, out)
 }
 
+// fallbackText is the attempt line's and the log line's reason for the
+// join call after join-levels (review fix F3): forbidden is also the
+// answer to a key that may not call the operation.
+const fallbackText = "join-levels was refused as forbidden (a build before feature level 2 does not know it, or this key may not call it): the join call is tried"
+
 // fallBackToJoin reports whether a join-levels call's error is the
 // transport's forbidden, the answer of a build that does not know the
-// operation: then, and only then, the old join call is made.
+// operation (or of a key that may not call it): then, and only then, the
+// old join call is made.
 func fallBackToJoin(err error) bool {
 	var pe *raftnet.PeerError
 	return errors.As(err, &pe) && pe.Code == raftnet.CodeForbidden

@@ -82,7 +82,7 @@ func TestJoinFallsBackToJoinAtLevelOne(t *testing.T) {
 	out := h.join(star, h.admit(leader, star))
 	attempts := strings.Join(out.Attempts, "\n")
 	if out.Outcome != JoinAccepted || !strings.Contains(attempts, `the operation "join-levels" is not open to a pending key`) ||
-		!strings.Contains(attempts, "an earlier build: the join call is used") {
+		!strings.Contains(attempts, "; join-levels was refused as forbidden (a build before feature level 2 does not know it, or this key may not call it): the join call is tried") {
 		t.Fatalf("fallback: %+v", out)
 	}
 	h.joined(star, 60*time.Second)
@@ -122,7 +122,7 @@ func TestJoinLevelsAtLevelTwo(t *testing.T) {
 	caller := raftnet.Caller{NodeID: star.id, Certificate: star.key.Certificate}
 	res := JoinCall(ctx, caller, peersOf(adm, star.id), adm.ClusterID, op, nil, 1, 1, 0, nil)
 	want := "this host's build knows feature levels up to 1; the cluster is at 2: upgrade it; nothing was written"
-	if res.Result != JoinRefused || !strings.HasSuffix(res.Message, want) || strings.Contains(strings.Join(res.Attempts, "\n"), "the join call is used") {
+	if res.Result != JoinRefused || !strings.HasSuffix(res.Message, want) || strings.Contains(strings.Join(res.Attempts, "\n"), "the join call is tried") {
 		t.Fatalf("join-levels at 1: %+v", res)
 	}
 	if !joinLine(leader, "join refused", raftnet.OpJoinLevels, "star", 1) {
