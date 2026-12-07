@@ -2135,7 +2135,15 @@ The passages it changes are marked "Amended (amendment 1)".
   list of at most 64 distinct interface names (`invalid`). "Not moving"
   holds by construction until moves exist (9b). A change of target, off
   included, drops the old target's `replica_ready`. A guest that leaves the
-  inventory takes its settings with it.
+  inventory takes its settings with it (by `guest.remove`, and with its
+  owner's `member.removed`). **The removal of a member clears every
+  replication setting whose target it is (review fix F1):** where
+  `member.removed` is applied, each such guest's `replication` is cleared
+  with the removed node's `replica_ready`; the guest stays, and so does a
+  setting that points at another member. B9's rule that the target is a
+  member therefore holds after a removal too. At level 1 no setting exists,
+  so a level-1 log applies byte for byte as before (the scripted level-1
+  session and the recorded logs still compare identical).
 - **Nothing writes the two entries** in this step: no socket operation,
   route or command produces them; they exist in the table, in apply, in the
   state, in the snapshot and in tests. Every later level-2 route is not
@@ -2193,5 +2201,4 @@ level 2, and the two 0.2 cases on the lab (a 0.2 host refused at level 2, a
 0.3 host into a 0.2-led cluster): these wait for the merge of this step.
 A node whose **only** snapshots on disk are above its level does not start
 (the library cannot restore any); that shows in the service's start error,
-not in health. A member's removal does not clear another guest's
-replication that targets it (B9 does not say; for 9a-2).
+not in health.

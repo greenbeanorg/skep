@@ -822,6 +822,9 @@ func (s *state) apply(e Entry, index uint64) (change, error) {
 		// a build before this step stops at; in every other log there
 		// is nothing to remove.
 		s.forgetOwner(mem.ID, index)
+		// ADR 0014 amendment 1 (F1): settings that replicate to the node
+		// are cleared; their guests stay. None exist at level 1.
+		s.forgetTarget(mem.ID)
 		return change{membership: true, events: []Event{{Kind: "member removed", NodeID: mem.ID, Name: mem.Name}}}, nil
 
 	case TypeMemberKeyAdd:

@@ -201,6 +201,28 @@ func (s *state) forgetSettings(guestID string) {
 	}
 }
 
+// forgetTarget clears every replication setting whose target is a removed
+// node, with that node's replica_ready; the guests stay (member.removed,
+// ADR 0014 amendment 1, F1: B9's target is a member). At level 1 there
+// are no settings, so no level-1 log applies differently.
+func (s *state) forgetTarget(nodeID string) {
+	for _, id := range slices.Sorted(maps.Keys(s.settings)) {
+		cur := s.settings[id]
+		out := GuestSettings{GuestID: id, Replication: cur.Replication}
+		if cur.Replication != nil && cur.Replication.Target == nodeID {
+			out.Replication = nil
+		}
+		for _, r := range cur.ReplicaReady {
+			if r.Target != nodeID {
+				out.ReplicaReady = append(out.ReplicaReady, r)
+			}
+		}
+		if out.Replication != cur.Replication || len(out.ReplicaReady) != len(cur.ReplicaReady) {
+			s.setSettings(out)
+		}
+	}
+}
+
 // sortedSettings returns the guests' settings by guest ID.
 func (s state) sortedSettings() []GuestSettings {
 	out := make([]GuestSettings, 0, len(s.settings))

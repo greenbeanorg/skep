@@ -193,6 +193,40 @@ func TestSettingsGoWithTheGuest(t *testing.T) {
 	}
 }
 
+// F1 (ADR 0014 amendment 1): member.removed of a replication target clears
+// the settings that point at it, with its replica_ready; the guests and
+// the settings that point elsewhere stay, and a snapshot carries the result.
+func TestRemovedTargetClearsReplication(t *testing.T) {
+	m, _ := levelTwoCluster(t)
+	wantApplied(t, m.Apply(20, promotedEntry(t, "prc", nodeC)), false)
+	wantApplied(t, m.Apply(21, replication(t, "r1", nodeA, guest1, nodeC, 300)), false)
+	wantApplied(t, m.Apply(22, replicaReady(t, "rr1", nodeC, guest1, true, "skep-r1")), false)
+	wantApplied(t, m.Apply(23, replication(t, "r2", nodeB, guest2, nodeA, 300)), false)
+	wantApplied(t, m.Apply(24, removingEntry(t, "rmc", nodeC)), false)
+	wantApplied(t, m.Apply(25, removedEntry(t, "rdc", nodeC)), false)
+	if _, ok := m.GuestSettings(guest1); ok {
+		t.Fatalf("guest1 still replicates to the removed star: %+v", settingsOf(m, guest1))
+	}
+	if g := settingsOf(m, guest2); g.Replication == nil || g.Replication.Target != nodeA {
+		t.Fatalf("guest2's setting changed: %+v", g)
+	}
+	if _, ok := m.GuestByID(guest1); !ok {
+		t.Fatal("guest1 went with its replication target")
+	}
+	// The cleared setting is not in a snapshot, and a new target can be set.
+	m2 := New()
+	if err := m2.Restore(bytes.NewReader(mustSnapshot(t, m))); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m2.GuestSettings(guest1); ok {
+		t.Fatal("a snapshot restored guest1's setting")
+	}
+	if g, _ := m2.GuestSettings(guest2); g.Replication == nil || g.Replication.Target != nodeA {
+		t.Fatalf("guest2's restored setting: %+v", g)
+	}
+	wantApplied(t, m.Apply(26, replication(t, "r3", nodeA, guest1, nodeB, 300)), false)
+}
+
 // D3, D7, D14: format 10 is written at level 2 with the settings and read
 // back; a machine whose build stops at level 1 refuses it and shows it as a
 // stopped apply, with both levels, and takes no snapshot.
