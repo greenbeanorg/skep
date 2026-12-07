@@ -58,7 +58,7 @@ RestoreCommittedLogs internal` finds nothing; `raftConfig` keeps
 (`api.go`, `restoreSnapshot`, `setLastApplied(snapshot.Index)`) or leaves it
 0 without one. So until the leader's first `AppendEntries` with a commit
 index arrives, `AppliedIndex >= CommitIndex` is `X >= 0`: true. A heartbeat
-names the leader without a commit index (backlog row 14, cause; lab:
+names the leader without a commit index (backlog line 16, cause; lab:
 `tests/integration/setup/results/maint1-74ad1a8-20261206.md`, smith row).
 
 What `accepted_by` reads in that span depends on whether a Raft snapshot
@@ -74,7 +74,7 @@ the lab cluster had no Raft snapshot (results file above, "Start").
 | Reader | File:line | What it decides | In the span (`up_to_date` true, commit index not yet known) |
 |---|---|---|---|
 | `skep-cluster db backup`'s `warnBehind` | `cmd/skep-cluster/backup.go:131-142` (test at `:137`) | Prints a warning "the cluster may be ahead of this copy" unless a leader is known **and** `up_to_date` | With a leader known, no warning is printed, though the copy is the state machine's present state: empty (no snapshot) or the snapshot's state. The backup itself is not refused in any case (Andy, 2026-12-01, `backup.go:130`). |
-| `skep-cluster status` | `cmd/skep-cluster/status.go:72-81` (`:74`, `:78`) | The "State machine:" line: "up to date, last Skep entry N" or "applied N, catching up" | Prints "up to date, last Skep entry 0" (no snapshot) or the snapshot's index. Backlog row 28 records the same line on a node without a leader. |
+| `skep-cluster status` | `cmd/skep-cluster/status.go:72-81` (`:74`, `:78`) | The "State machine:" line: "up to date, last Skep entry N" or "applied N, catching up" | Prints "up to date, last Skep entry 0" (no snapshot) or the snapshot's index. Backlog line 28 records the same line on a node without a leader. |
 | `setup.ClusterView.NotAlone` | `internal/setup/cluster.go:125-155` (`:141`) | Whether a node is a cluster of one: used by `skep-setup remove` (`remove.go:191`), `Alone` (`cluster.go:111`) and the upgrade's import step (`upgrade.go:959`) | The `accepted_by` test comes first (`cluster.go:135-140`): without a snapshot the span answers "not current yet … try again" (settling). With a snapshot, `accepted_by` is "state machine" and the `up_to_date` test passes; the answer then rests on the snapshot's member list and the Raft configuration. |
 | `setup.ClusterView.notSettled` | `internal/setup/cluster.go:162-185` (`:167`) | The upgrade's settled wait (`upgrade.go:911`, `:940`) | `up_to_date` adds nothing in the span; the cluster ID, `accepted_by` and "this node listed" tests catch it when there is no snapshot. With a snapshot that lists the node, the status reads settled. |
 | `PeersRead` → `PeersAnswer.Current` | `internal/cluster/service/forwarding.go:203` | `skep-api`'s use of the peer list: forwarding (`internal/api/forward.go:57` `listUsable`), the node key registration (`internal/forward/node.go:286` `maySetPin`), the receiver's checks (`internal/forward/receiver.go:133`), the maintenance applier (`internal/maintenance/maintenance.go:77-78`), and the poll pacing (`internal/forward/peers.go:77`, `:104`) | `Current` also needs `accepted_by` "state machine": false without a snapshot (nothing forwarded, the maintenance flag not applied), true with one, on the snapshot's state. |
@@ -209,7 +209,7 @@ lists 24 types, section H; none moves).
   through the agent socket as root, or while a reservation was lost), and
   a join refused only by D3's name rule
   (`joinguests.go:78-87`). The web interface's duplicate-name badge reads
-  `flagged` (backlog row 119: a conflict is resolved only by deleting one).
+  `flagged` (backlog line 119: a conflict is resolved only by deleting one).
 
 ---
 
@@ -258,7 +258,7 @@ API gate (`cmd/skep-api/main.go:278`, `:323`) and the reconciler.
 | Area | Without quorum | Source |
 |---|---|---|
 | Reads | Served (every `GET` route is `servedWithoutQuorum`, the serial console excepted); answers carry `Skep-Quorum: none` | `internal/api/api.go:212-215`, `:488-512`; route tables `api.go:230-252`, `vms.go:45-63`, `containers.go:41-60`, `cluster.go:61-71` |
-| Login / logout | Served; a login without quorum gives a degraded session (one hour, `session.degraded`) | `api.go:232-234`; backlog row 154 |
+| Login / logout | Served; a login without quorum gives a degraded session (one hour, `session.degraded`) | `api.go:232-234`; backlog line 154 |
 | Guest power actions | **Served** (`/vms/{id}/actions`, `/containers/{id}/actions`), including start | `vms.go:51`, `containers.go:47`; ADR 0013 A5 `:221-237` |
 | Serial console | Refused (`needsQuorum`), and an open one is checked periodically | `vms.go:52`; `console.go:142` |
 | Creates, updates, deletes, snapshots, users, cluster operations | `503 no_quorum`, audited `request.no_quorum` | `api.go:481-512` |
@@ -290,7 +290,7 @@ API gate (`cmd/skep-api/main.go:278`, `:323`) and the reconciler.
 - **What exists today against it:** the procedure (A1): stop and disable
   `skep_cluster` on every dropped host, or power it off, before any kept
   host starts; wipe before it runs again (`0013-clustering.md:4371-4378`;
-  backlog row 26, "After 0.2").
+  backlog line 26, "After 0.2").
 - **Stored state on a dropped host that could tell it "you were
   dropped" if it could be reached:** none on the host itself; its store,
   membership file and state machine are those of the old epoch (recover
@@ -306,7 +306,7 @@ API gate (`cmd/skep-api/main.go:278`, `:323`) and the reconciler.
 - **Status round:** every node (not only the leader) asks every member's
   status every `LeaderInterval` = 10 s (`service.go:57`, `:365`;
   `removal.go:337-363`), RPC timeout 5 s (`service.go:62`), then each
-  member's clock (`clock.go:44-71`). Backlog row 132 records the n² cost.
+  member's clock (`clock.go:44-71`). Backlog line 132 records the n² cost.
 - **What is kept:** per member, the highest applied index answered
   (`removal.go:437-445`) and the last clock sample or why there is none
   ("no answer", `clock.go:61-63`). **Not found:** a last-contact time per
@@ -318,8 +318,8 @@ API gate (`cmd/skep-api/main.go:278`, `:323`) and the reconciler.
 - **Health:** `removal_applied`, `dropped`, `key_refused`, `clock` name
   members (`service.go:525-700`); none is "member unreachable" as such.
   `skep-api`'s `/health` does not show `dropped` and `removal_applied`
-  (backlog row 27). `node_forwarding` stays ok while a peer's 8445 is
-  unreachable (backlog row 22).
+  (backlog line 27). `node_forwarding` stays ok while a peer's 8445 is
+  unreachable (backlog line 22).
 
 ---
 
@@ -349,7 +349,7 @@ API gate (`cmd/skep-api/main.go:278`, `:323`) and the reconciler.
   `expires_at` (leader's clock); the clock operation's answer
   (`clock.go:23-26`); forwarding envelope `issued_at`/`expires_at`
   (`envelope.go:58`, `receiver.go:184`); backup directory names (backlog
-  row 169: pruning goes by the time stamps).
+  line 169: pruning goes by the time stamps).
 - **The clock health check** compares each member's clock with the
   midpoint of the local send and receive; `excess` = |offset| − half the
   round trip; warning above 5 s, critical above 15 s, samples with a
@@ -514,7 +514,7 @@ decision 3), `zpool` writes of any kind.
 | The upgrade's backups | All three above, one directory per upgrade, before the restart (`dbbackup.go:1-10`) | same | same | `skep-setup upgrade` passes `-keep 3` unless told otherwise | as above | maint1 logs (D7 section of the results file) |
 | Audit archives | Sealed monthly segments of the agent's audit log and the API's access log (ADR 0007) | the archive directories, mode 0700 (`internal/auditarchive/archiver.go:50`, `:183`) | owner only | Skep never deletes archive segments (CLAUDE.md, milestone 4c) | `audit verify`, `audit export` | `tests/integration/retention` |
 
-`docs/installation/upgrading.md:89` still says "There is no restore of
+`docs/installation/upgrading.md:89` (at `ebc352b`; corrected in the same PR) still says "There is no restore of
 the cluster store yet (step 8g)"; `skep-cluster db restore` exists since
 step 8g-2 (`cmd/skep-cluster/restore.go`).
 
@@ -800,7 +800,7 @@ prompt names it), or what extra approval it needs.
 5. (B.3) What decides between two holders of one guest ID after a restore of `agent.db` onto another host, since IDs are random but copies carry them?
 6. (C.1) Is `skep-api`'s quorum (a known leader, answer ≤ 15 s old, long poll ≤ 5 s on users only) the signal an HA rule rests on, or does it need a faster or different one?
 7. (C.3, A5) Which power actions stay open without quorum once A5's Milestone 9 tightening applies: stops only, or also starts of guests not under HA?
-8. (C.4) Is the dropped-majority case closed by code in M9 (the backlog row "after 0.2"), and with which stored state, since a dropped host holds nothing that says it was dropped?
+8. (C.4) Is the dropped-majority case closed by code in M9 (backlog line 26, "After 0.2"), and with which stored state, since a dropped host holds nothing that says it was dropped?
 9. (C.5) What tells the kept side that a member is down rather than slow, given that no per-member last-contact exists in Skep's status?
 10. (D.1, N1–N3) Which fencing means exist on the target hardware and the lab VMs (watchdog, IPMI, Proxmox's API, none), and which may Skep rely on?
 11. (D.2) Which clock would a guest lease rest on, given that cross-node times are wall-clock and only the clock health check bounds them (warning 5 s, critical 15 s)?
@@ -812,7 +812,7 @@ prompt names it), or what extra approval it needs.
 17. (G) What does "backup" cover in 0.3: guests (disks, definitions), Skep's state, or both, and where may a backup be written off the host?
 18. (G) Does a guest backup include a jail's template origin and a cloned VM's source snapshot, or only the guest's own data?
 19. (H.1, H.4) Which new replicated entries does M9 need (HA flags, wanted state, placement, replication state), and does each need a feature level 2?
-20. (H.5, backlog 38) How is a joining host's build checked once level 2 exists, given that the first join call is made with its service stopped and no join message has room for a level?
+20. (H.5, backlog line 38) How is a joining host's build checked once level 2 exists, given that the first join call is made with its service stopped and no join message has room for a level?
 21. (I) Which tasks would Skep submit by itself under HA (actor `system`), and how are they authorised and audited, given that today only housekeeping is?
 22. (I) How does a guest arriving from another node get its first `agent.db` row, since no task adopts a guest?
 23. (J) What makes two nodes' networks "the same" for a guest that moves, given that bridges are a per-node allow-list and nothing in the cluster records networks?
@@ -820,4 +820,4 @@ prompt names it), or what extra approval it needs.
 25. (L) Which HA failure cases can the lab run under today's approvals (pf partitions on smith, langrishe, star), and which need a power-off, reboot or watchdog approval (N2, N3, N5, N13)?
 26. (L) Does the in-process harness need a partition primitive, a fake agent or library-timer control for M9's tests, since it has none today?
 27. (C.2, R9) Do the Raft timings (1 s heartbeat and election, 500 ms lease) stay for HA under guest load (N11)?
-28. (R1, backlog 16) Does M9 rely on `up_to_date` (or a successor) as "current", given that it reads true before the first commit index after a restart?
+28. (R1, backlog line 16) Does M9 rely on `up_to_date` (or a successor) as "current", given that it reads true before the first commit index after a restart?
