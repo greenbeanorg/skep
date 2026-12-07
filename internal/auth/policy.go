@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"unicode/utf8"
 
-	"github.com/greenbeanorg/skep/internal/audit"
 	"github.com/greenbeanorg/skep/pkg/models"
 )
 
@@ -52,12 +51,6 @@ func ValidateUsername(username string) error {
 // ReservedUsername is the audit log's actor for what the agent does by
 // itself (audit.System). A user of that name could not be told from it.
 const ReservedUsername = "system"
-
-// ReservedActorNames are the actors of what Skep will do by itself (step
-// 9a-1, D10): a new user of one of these names is refused, as "system" is,
-// because the audit readers show a user by name. An existing user of such a
-// name keeps working.
-var ReservedActorNames = []string{audit.ActorHA, audit.ActorReplication, audit.ActorBackup}
 
 // MaxDisplayNameLength bounds a user's display name.
 const MaxDisplayNameLength = 128

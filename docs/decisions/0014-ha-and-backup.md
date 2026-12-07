@@ -582,7 +582,8 @@ Each node-particular part has its rule (probe facts E.4; design facts
 The owner's `skep-api` holds a scheduler (proposed `internal/replication`)
 that, for each guest it owns with replication on, submits the agent task
 `guest.replicate` (proposed) at the interval, actor `replication`
-(proposed reserved name, as `system` is, `internal/auth/policy.go:51-53`),
+(**Amended (amendment 1):** written `skep:replication`, a name no username
+can have, so no username is reserved for it; review fix F2),
 never two at a time for one guest. A run that is still going when the
 next is due is not doubled; status shows it late. Without quorum the
 scheduler does not run (the target check needs the current state). The
@@ -706,7 +707,7 @@ directory it is in.
   the guest). The owner's `skep-api` submits the task once a day at the
   hour `backup.daily_hour` (proposed, agent.json, UTC; the agent reports
   it to `skep-api` in `GET /internal/v1/ha`, B17.7), actor `backup`
-  (proposed reserved name), then "keep N" for that guest. Without quorum
+  (**Amended (amendment 1):** written `skep:backup`; review fix F2), then "keep N" for that guest. Without quorum
   the daily job still runs (a backup changes no shared state), and it is
   logged.
 - **Skep's own state:** the daily run also writes `skep-agent db
@@ -1275,8 +1276,8 @@ not paused:
    granted T a lease within the last L, `replica_ready` is true for G on
    T, and T reported `ha_watchdog` `ok` or the exception (B5).
 3. If T is eligible: the entry `guest.owner` (`from` N, `to` T, `reason`
-   `failover`, the fence's `granted_at_index`), actor `ha` (proposed
-   reserved name), operation ID `failover:<guest-id>:<from>:<granted_at_index>`
+   `failover`, the fence's `granted_at_index`), actor `ha` (**Amended
+   (amendment 1):** written `skep:ha`; review fix F2), operation ID `failover:<guest-id>:<from>:<granted_at_index>`
    (idempotent across leaders). Every HA guest of N moves, whether it was
    meant to run or not, so that it is manageable; only those meant to run
    are started.
@@ -1815,7 +1816,7 @@ give and the step's lab prompt must ask for.
 
 | Step | Adds | Leaves refused | Lab cases (one line) | Approvals beyond today's rules |
 |---|---|---|---|---|
-| **9a-1** Level 2 groundwork | Feature level 2 in the level table (with `guest.replication` and `guest.replica_ready`), snapshot format 10, `join-levels` and the level-2 join refusal (B10), backlog line 39's health, `up_to_date` (B14), the two permissions, the reserved actors `ha`, `replication`, `backup` | Every level-2 route (409 `level` or not served) | Raise the lab cluster to 2; a member left and joined again at level 2; a 0.2 host refused at level 2, a 0.3 host into a 0.2-led cluster through the fallback; `up_to_date` false after a restart until the first commit. **Amended (amendment 1):** the branch's lab check raises nothing (a rolling upgrade, `up_to_date` after restarts, a leave and join at level 1); the raise, the join at level 2 and both 0.2 cases run on the merged build | **The raise of the lab cluster to level 2** (irreversible on that cluster); **a 0.2 package on one lab VM** for the refusal case (a package install); blazanov untouched |
+| **9a-1** Level 2 groundwork | Feature level 2 in the level table (with `guest.replication` and `guest.replica_ready`), snapshot format 10, `join-levels` and the level-2 join refusal (B10), backlog line 39's health, `up_to_date` (B14), the two permissions, the reserved actors `ha`, `replication`, `backup` (**Amended (amendment 1):** Skep's own actors `skep:ha`, `skep:replication`, `skep:backup`; no username is reserved) | Every level-2 route (409 `level` or not served) | Raise the lab cluster to 2; a member left and joined again at level 2; a 0.2 host refused at level 2, a 0.3 host into a 0.2-led cluster through the fallback; `up_to_date` false after a restart until the first commit. **Amended (amendment 1):** the branch's lab check raises nothing (a rolling upgrade, `up_to_date` after restarts, a leave and join at level 1); the raise, the join at level 2 and both 0.2 cases run on the merged build | **The raise of the lab cluster to level 2** (irreversible on that cluster); **a 0.2 package on one lab VM** for the refusal case (a package install); blazanov untouched |
 | **9a-2** Replication | The agent's send, receive, rename, hold and prune with the replica subtree's confinement and B7.3's properties; replica records and migration; `guest.replicate`; the receive route and the B8 relay on 8445; the scheduler; `GET/PUT …/replication`, `GET /replicas`; `skepctl … replication`; health `replication`; B7.6's MAC check at first copy | Moves, HA, backups, activation (a replica cannot become a guest yet) | A jail langrishe → star; a jail star → smith (`zroot` → `tank`); a test VM smith → langrishe; increments; a broken chain re-seeded; a killed stream leaves nothing; L10–L14, L17 | **Test guests** (jails from the existing templates, a test VM) on smith, langrishe and star |
 | **9a-3** Backup | The file format, writer and reader; B12.2's directory checks; by hand; restore as new and over the original; daily job with keep N (`guest.backup_job`); Skep's state copied; routes and `skepctl backup`; health `backup` | NFS is not lab-tested | A backup of a jail and a VM by hand; restore of each as new on another member and over the original; keep 2 over three days compressed into three runs; a directory owned by another user refused; a corrupted file refused | **A backup directory on each lab VM** (root-owned, under `/var`); test guests |
 | **9a-4** Web for 9a | `/backups`; replication and backup on the guest pages | – | `web/lab/run.sh` cases for the two pages | Test guests (as 9a-2) |
@@ -2172,16 +2173,19 @@ The passages it changes are marked "Amended (amendment 1)".
   leader's commit index" in that span.
 - **Permissions** `ha:manage` and `backup:manage` (B17.5), held by `admin`
   through `*`; nothing checks them yet.
-- **Reserved names** `ha`, `replication`, `backup`: constants beside
-  `system` in the agent's audit package (and `ha` in the cluster's). In the
-  agent's audit and in `skep-api`'s access log a user and Skep itself are
-  read by `actor_name` (the web audit page, `skepctl`, a task's `actor`), so
-  a user of such a name could be mistaken for Skep: **a new user of these
-  names is refused** as `system` is; an existing one keeps working (its
-  audit entries read `actor_name` `ha` with the user's ID as `actor_id`,
-  where Skep's own will carry no user ID), and `users.import` is not
-  refused. The cluster audit writes users as `user:<name>`, so no confusion
-  there.
+- **Skep's own actors** `skep:ha`, `skep:replication`, `skep:backup`
+  (review fix F2): constants beside `system` in the agent's audit package
+  (and `skep:ha` in the cluster's, so HA has one name in all three audits).
+  In the agent's audit and in `skep-api`'s access log a user and Skep itself
+  are read by `actor_name` (the web audit page, `skepctl`, a task's
+  `actor`), so an actor named as a user could be mistaken for Skep. A
+  username never holds `:` (`^[a-z][a-z0-9._-]{0,31}$`), and every place
+  that carries an actor name accepts it (the agent's headers, the tasks'
+  and both audits' columns, the cluster entry, the readers; facts section
+  11). So **no username is reserved for them**: users named `ha`,
+  `replication` or `backup` are created as any other, and only `system`
+  stays reserved, as before. Where Part B writes the actor `ha`,
+  `replication` or `backup`, it means these names. Nothing writes them yet.
 
 ### 2. What an operator sees
 

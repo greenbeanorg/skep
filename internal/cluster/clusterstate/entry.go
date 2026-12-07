@@ -106,9 +106,9 @@ var Supported = highestLevel(Levels)
 const ActorSystem = "system"
 
 // ActorHA is the actor of the entries HA will write by itself (ADR 0014 B6,
-// B9; step 9a-1, D10). A user is "user:<name>" in the cluster audit, so no
-// user is mistaken for it there.
-const ActorHA = "ha"
+// B9; step 9a-1, D10, review fix F2): the same name as audit.ActorHA. A
+// user is "user:<name>" in the cluster audit, so no user is mistaken for it.
+const ActorHA = "skep:ha"
 
 var opIDRE = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 

@@ -42,12 +42,13 @@ const (
 const System = "system"
 
 // The actors of what Skep will do by itself in Milestone 9 (ADR 0014; step
-// 9a-1, D10): a restart elsewhere, a replication copy, a scheduled backup.
-// No user may be created with these names.
+// 9a-1, D10, review fix F2): a restart elsewhere, a replication copy, a
+// scheduled backup. Each holds ':', which no username can, so no user is
+// mistaken for Skep and no username is refused for them.
 const (
-	ActorHA          = "ha"
-	ActorReplication = "replication"
-	ActorBackup      = "backup"
+	ActorHA          = "skep:ha"
+	ActorReplication = "skep:replication"
+	ActorBackup      = "skep:backup"
 )
 
 // Entry is one audit record.

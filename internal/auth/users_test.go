@@ -525,40 +525,28 @@ func TestCreateUserRefusesTheSystemName(t *testing.T) {
 	}
 }
 
-// D10 (step 9a-1): a new user named ha, replication or backup is refused
-// as "system" is; a user of such a name that exists (created by an earlier
-// build) keeps working.
-func TestCreateUserRefusesTheReservedActorNames(t *testing.T) {
-	if strings.Join(auth.ReservedActorNames, ",") != audit.ActorHA+","+audit.ActorReplication+","+audit.ActorBackup {
-		t.Fatalf("reserved %v", auth.ReservedActorNames)
+// D10 and review fix F2 (step 9a-1): Skep's own actors hold ':', which no
+// username can, so users named ha, replication and backup are created as
+// any other; "system" stays reserved.
+func TestSkepActorsAreNotUsernames(t *testing.T) {
+	for _, a := range []string{audit.ActorHA, audit.ActorReplication, audit.ActorBackup} {
+		if auth.ValidUsername(a) || !strings.HasPrefix(a, "skep:") {
+			t.Errorf("actor %q could be a username", a)
+		}
 	}
 	f := newFixture(t)
 	ctx := context.Background()
 	for _, name := range []string{"ha", "replication", "backup"} {
-		_, err := f.users.Create(ctx, admin, auth.NewUser{Username: name, Password: goodPassword})
-		var me *models.Error
-		if !errors.As(err, &me) || me.Code != models.CodeInvalidRequest || !strings.Contains(me.Message, `the username "`+name+`" is reserved for what Skep does by itself`) {
-			t.Errorf("%s: %v", name, err)
+		u, err := f.users.Create(ctx, admin, auth.NewUser{Username: name, Password: goodPassword})
+		if err != nil || u.Username != name {
+			t.Fatalf("%s: %+v %v", name, u, err)
+		}
+		if got, err := f.users.ByName(ctx, name); err != nil || got.ID != u.ID {
+			t.Fatalf("%s: %+v %v", name, got, err)
 		}
 	}
-	if users, _ := f.users.List(ctx); len(users) != 0 {
-		t.Fatalf("a refused creation left %d users", len(users))
-	}
-	f.create(t, "hab", auth.RoleViewer)
-	hash, err := f.hasher.Hash(ctx, goodPassword)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const id = "00000000-0000-4000-8000-00000000a0a1"
-	if err := f.writer.Write(ctx, auth.UserWrite{Type: auth.WriteCreate, Actor: admin, Data: map[string]any{
-		"id": id, "username": "ha", "display_name": "", "password_hash": hash, "role_id": auth.RoleViewer}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.users.SetPassword(ctx, admin, id, goodPassword+" two"); err != nil {
-		t.Fatalf("an existing user named ha: %v", err)
-	}
-	if u, err := f.users.ByName(ctx, "ha"); err != nil || u.ID != id {
-		t.Fatalf("an existing user named ha: %+v %v", u, err)
+	if _, err := f.users.Create(ctx, admin, auth.NewUser{Username: "system", Password: goodPassword}); err == nil {
+		t.Fatal("a user named system was created")
 	}
 }
 
