@@ -4357,7 +4357,8 @@ no longer pinned). Dropped hosts that are a majority of the old Raft
 configuration, started on their old state, elect a leader of the old
 cluster again under the same cluster ID (lab case C6), and nothing warns
 on that side; the epoch is not checked on the wire (Andy's decision 3 of
-2026-12-03). The procedure's step A1 (section 6) prevents it; fencing of
+2026-12-03). That decision is changed for one message, `stand-down`, by
+[ADR 0014](0014-ha-and-backup.md) B13 (Accepted 2026-12-07). The procedure's step A1 (section 6) prevents it; fencing of
 a dropped half is in the backlog (after 0.2).
 
 Lab validation on the four lab VMs: passed on 2026-12-04, build
