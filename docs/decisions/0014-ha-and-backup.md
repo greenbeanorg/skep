@@ -1,0 +1,2102 @@
+# ADR 0014: HA and backup (Milestone 9)
+
+- Status: **Accepted** (Andy, 2026-12-07, by sending the prompt of the
+  run that recorded his answers). Andy decided the direction on
+  2026-12-06 (19 decisions, "yes to all"), recorded in Part A. Part B is
+  the design, written from the review chat's design brief after its
+  statements were checked against the code and the Raft library
+  ([0014-evidence/m9-design-facts-20261207.md](0014-evidence/m9-design-facts-20261207.md));
+  where the brief was wrong, Part B says what is true and designs from
+  that. The review chat reviewed it (fixes F1 to F5, worked in and marked
+  "(review fix F<n>)"); Andy answered the fourteen points of Part C on
+  2026-12-07 ("yes to all" to the review chat's recommendations): C1 the
+  relay through `skep-api`; C2 Skep's own round, `lease-confirm`; C3 user
+  snapshots never travel; C4 the A10 exception for 9c-1, then `ichwd`,
+  falling back to a Proxmox watchdog device, with the gate on L5 and L6
+  before 9c-3 merges; C5 the upgrade refuses and the shutdown stops HA
+  guests gracefully; C6 `stand-down` with the epoch on the wire for that
+  one message; C7 R 5 s, L 35 s, M 25 s; C8 one target per guest; C9 a
+  stop without quorum can be overridden by a failover; C10 the target's
+  MAC checks; C11 media dropped at activation; C12 lab approvals per
+  step, the lab bridge Andy's to add; C13 the frozen host accepted; C14
+  A17's refinement confirmed. Passages changed by an answer are marked
+  "(answered, C<n>)". Nothing in this ADR is built.
+- The facts it rests on:
+  [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
+  (code, documents, library; cited "probe facts X.n"),
+  [m9-lab-facts-20261206.md](0014-evidence/m9-lab-facts-20261206.md)
+  (read-only lab answers; cited "lab facts X") and
+  [m9-design-facts-20261207.md](0014-evidence/m9-design-facts-20261207.md)
+  (the brief's checks; cited "design facts n").
+- Form: as ADR 0013. Part A (decisions in direction), Part B (the
+  design), Part C (Andy's answers to the design's open points, and what
+  0.3 will not have).
+- Names: a Go identifier, file and line is written only where it exists
+  today. Every new name (entry type, operation, route, error code,
+  configuration key, health check, task type, table, column) is a
+  **proposed** name, marked "(proposed)" where it first appears or in the
+  tables of section B17.
+- "To be confirmed on the lab" marks every statement about FreeBSD's
+  watchdog, shutdown or ZFS behaviour that neither the repository nor
+  the facts files support. Section B18 lists them with their lab tests.
+
+## Summary
+
+Skep 0.3 adds three things, built and lab-checked in this order:
+
+1. **9a, replication and backup.** A guest on a ZFS pool can be
+   replicated to one named member at an interval (default 15 minutes).
+   The copy on the target is complete and independent. A guest can also
+   be backed up to a file in a directory the operator names per node, by
+   hand or daily with "keep N", and restored onto any member.
+2. **9b, planned move.** A stopped or running replicated guest is moved
+   to its replica's member: stopped, a final copy sent, ownership moved in
+   one cluster entry, started there if it ran before. The old copy
+   becomes the replica.
+3. **9c, fencing and automatic restart.** A guest under HA whose node is
+   lost is started on the replica's member from the latest copy. A node
+   fences itself: it holds a short **lease** while it has quorum, and when
+   the lease ends it hard-stops its HA guests, with a **watchdog** behind
+   the agent so that a stuck agent resets the host. The others start a
+   guest only after the lease's end plus a margin. Data written since
+   the last copy is lost, and Skep says so.
+
+There is no live migration, no shared storage, no power fencing, no
+two-node HA and no witness in 0.3. All of it is feature level 2: every
+member runs 0.3 and the level is raised by hand.
+
+The one finding that changes the brief's design: the Raft library's
+`VerifyLeader` does not prove what the brief needed (design facts 2). A
+leader therefore confirms its leadership for lease grants with a round of
+its own (B2); Andy chose it (answered, C2).
+
+## Context: what exists today
+
+Checked against main `bb85bef` (probe facts, design facts):
+
+- **No guest is started without a request.** No code acts on
+  `desired_state`; after a host boot every guest is stopped (probe facts
+  A.1, A.2). Guests outlive the agent: a VM runs under its own runner, a
+  jail is kernel state (probe facts A.2).
+- **Ownership never changes.** No entry type moves a guest; an owner
+  changes only by removal and a new `guest.add` (probe facts B.1). The
+  agent knows nothing of the cluster but the maintenance flag (probe facts
+  B.2, D.4).
+- **The process that knows quorum cannot stop guests, and the one that
+  can does not know quorum.** `skep-cluster` (unprivileged) has no channel
+  to the agent (root); `skep-api` sits between them (probe facts D.3, D.4,
+  R10).
+- **No ZFS send, receive or rename; no guest backup.** Backups exist only
+  of Skep's own databases and cluster state, written to the same host
+  (probe facts F, G).
+- **A node without quorum may start and stop guests** (ADR 0013 A5, with
+  its note that the start rule tightens in Milestone 9; probe facts C.3).
+- **Watchdogs:** none attached on the lab VMs; `/dev/fido` exists; star
+  and blazanov are Proxmox q35 machines without a watchdog device (lab
+  facts W, P). **No bridge** on any lab host (lab facts N). ZFS 2.4.2 with
+  bookmarks on all three pools, nothing encrypted, no `zfs allow` (lab
+  facts Z). `ntpd` on all three, offsets of milliseconds (lab facts T).
+- **Raft timings:** heartbeat and election 1 s (randomised 1–2 s),
+  leader lease 500 ms, pre-vote on; failover measured at 1.7–2.5 s (probe
+  facts C.2; ADR 0013 B11).
+
+---
+
+## Part A — Decided in direction by Andy, 2026-12-06
+
+These 19 decisions are fixed. Part B carries them out; where it could
+not carry one out as written, Part C said so, and Andy's answers there
+change none of them. A17's refinement from the brief is confirmed
+(answered, C14).
+
+### A1. What HA means in 0.3
+
+After a node is lost, its HA guests are started on another member from
+the latest replicated copy. No live migration, no shared storage. Data
+written since the last replication is lost, and Skep says so.
+
+Reason: without shared storage the only copy elsewhere is a replica, and
+a restart from it is the most that can be made safe with the fencing 0.3
+has. Saying plainly what is lost keeps operators from assuming more.
+
+### A2. Three parts, in order
+
+**9a** replication and backup; **9b** planned move of a stopped guest;
+**9c** fencing and automatic restart. Each is built, lab-checked and
+merged before the next. Each part has its API, `skepctl` commands and a
+plain web page (the `/ha` and `/backups` placeholders get content).
+
+Reason: each part rests on the one before (a move needs a replica; a
+failover needs a move's ownership change), and each is useful alone.
+Building the safety-critical part last lets it rest on parts already
+proven on the lab.
+
+### A3. Copies travel over Skep's own node-to-node channel
+
+A copy travels between nodes over Skep's node-to-node channel with the
+pinned keys. Never ssh, no root login from node to node.
+
+Reason: Skep already has mutually pinned TLS between nodes (ADR 0013 B1,
+B8); an ssh path would be a second trust system with root keys on every
+host.
+
+### A4. Per guest: one target and an interval; the copy is complete
+
+Per guest: a named target member and an interval, default 15 minutes,
+minimum 1 minute. A copy on the target is a full, independent copy: a
+jail's copy does not need its template there, a cloned VM's copy does not
+need its source.
+
+Reason: a copy that depends on an origin on the target fails exactly
+when the origin is missing, which is the case HA is for.
+
+### A5. Only guests on ZFS pools
+
+Refused with a plain reason: VMs with disks in a directory pool, and
+guests under an encrypted dataset.
+
+Reason: replication and backup are built on ZFS snapshots and streams; a
+directory pool has neither. Encrypted datasets need key handling on the
+target that 0.3 does not design.
+
+### A6. Backups are files
+
+A guest backup is a file (the snapshot stream plus the definition) under
+a backup directory the operator names per node; by hand or daily with
+"keep N"; restore onto any member, as a new guest or over the stopped
+original. Skep's own database and cluster-store backups are also copied
+there. Not in 0.3: a backup server, incremental backups, encryption by
+Skep.
+
+Reason: a file in an operator's directory (local disk, NFS, removable
+media) is the simplest backup an operator can move off the host and
+check; the rest can come later.
+
+### A7. Planned move
+
+The guest is stopped, a final copy sent, ownership moves in one cluster
+entry, it is started on the target if it ran before; the old node's copy
+becomes the replica. Refused without quorum.
+
+Reason: one entry is the only point at which ownership changes, so the
+guest is never owned by two nodes; the old copy is kept as the new
+replica so that nothing has to be sent again in full.
+
+### A8. HA is opt-in, with three conditions
+
+HA is opt-in per guest, VMs and jails. Refused unless: three or more
+voters; a replica on at least one other member; every bridge the guest
+uses exists by the same name on that member (Skep checks the name, not
+the wiring). No two-node HA, no witness.
+
+Reason: two voters cannot tell a lost node from a cut one (ADR 0013 A4);
+a guest without a replica has nothing to restart from; a guest whose
+bridge is missing on the target cannot start there.
+
+### A9. Self-fencing with a lease
+
+A node renews a short lease while it has quorum; a node that cannot renew
+hard-stops its HA guests when the lease ends; the others start a guest
+only after the lease's end plus a margin. No power fencing in 0.3.
+
+Reason: Skep has no power control over hosts (probe facts D.1); a node
+that stops its own guests in time is the fencing that needs nothing
+outside the host.
+
+### A10. A watchdog is required
+
+A working watchdog is required for a node to hold HA guests (the agent
+pats it; a stuck agent means a host reset). One exception, off by
+default: a per-node setting that allows HA without a watchdog, named as
+unsafe, with degraded health for as long as it is on.
+
+Reason: self-fencing is done by the agent; guests outlive a stuck or dead
+agent (probe facts A.2); only a reset from outside the agent makes the
+fence certain. The exception exists for hosts without a watchdog device,
+and says what it costs.
+
+Note (answered, C4 and C5): "working" means armed successfully, no
+`watchdogd`, and the reset tested once per host model by the operator
+(B5). An agent **stopped** for an upgrade or a host shutdown is handled
+by C5's rules (the upgrade refuses while HA guests run; the shutdown
+stops them gracefully, then disarms), not by a reset.
+
+### A11. Timing is fixed in 0.3
+
+A node counts as lost about a minute after its last renewal; its guests
+are starting elsewhere within about two minutes.
+
+Reason: fixed numbers can be argued and tested once; settings would
+multiply the cases. A minute is long against Raft's seconds (no
+failover on a slow moment) and short against an operator's reaction.
+
+### A12. A node without quorum
+
+A node without quorum may stop anything and may start guests not under
+HA. It may not start an HA guest, and its running HA guests are stopped
+when the lease ends. Accepted: when the cluster itself loses quorum, HA
+guests on the remaining node stop too.
+
+Reason: this is ADR 0013 A5's announced tightening. An HA guest may have
+been started elsewhere by the majority; only a node with quorum can know
+it has not.
+
+Note (answered, C9): a stop without quorum can be overridden by a
+failover if the node is fenced before the stop is replicated; accepted
+and documented (B4).
+
+### A13. No automatic move back
+
+A returning node's old copy is set aside, not deleted, and named by
+health until the operator discards it; then the node becomes the replica
+target.
+
+Reason: the old copy may hold data written after the last replication;
+only the operator can decide it is worthless. Moving back automatically
+would be a second failover nobody asked for.
+
+### A14. Start at host boot
+
+An HA guest that is meant to run is started by Skep on its owner once the
+node has quorum and its lease. Guests not under HA stay stopped as today;
+a plain "start at boot" flag is backlog.
+
+Reason: HA promises that a guest meant to run runs; a host reboot is a
+short loss. The start waits for quorum and the lease because without them
+the guest may already run elsewhere.
+
+### A15. Recover pauses HA
+
+`recover` pauses HA for the whole cluster until the operator resumes it,
+and resuming asks for a confirmation that every dropped host is off or
+wiped. A dropped host that hears from a kept member stops its cluster
+service and its HA guests. The procedure step (power off or disable
+dropped hosts first) stays.
+
+Reason: after a recover the kept side cannot know that a dropped host is
+gone (probe facts C.4); starting its guests before the operator says so
+could run them twice.
+
+### A16. Feature level 2
+
+Replication, moves and HA are feature level 2: every member on 0.3,
+raised by hand. A host must run 0.3 to join a level-2 cluster; the join
+tells the cluster which levels the host's build knows.
+
+Reason: these features add entry types an older build cannot apply (ADR
+0013 B5); the join check is the backlog item that must be designed before
+any level 2 exists (backlog line 38).
+
+### A17. `skep-api` is not in the fencing path
+
+There is one direct channel between `skep-cluster` and its own node's
+agent, for the lease only. Accepted risk: a compromised `skep-cluster`
+service can stop that node's HA guests or keep them running when they
+should stop. Starts and copies still go through `skep-api` to the agent.
+
+Reason: `skep-api` is stopped during upgrades (ADR 0013 A3) and parses
+browser traffic; the fence must not depend on it.
+
+**Refinement from the brief, confirmed by Andy on 2026-12-07 (answered,
+C14):** the agent asks and nobody tells it; nothing calls the agent for
+the lease. The channel is the agent calling `skep-cluster`'s
+existing Unix socket, which already admits root by the kernel's peer
+credentials (design facts 1); the agent's own socket gets no new caller.
+The answer is a duration and a list, never a command. The accepted risk
+is the same as A17's; B1 describes it.
+
+### A18. Two new permissions
+
+`ha:manage` and `backup:manage`, administrator only. Everyone who can
+read guests sees HA and backup status.
+
+Reason: these operations decide where guests run and which copies exist;
+they are administration. Status is part of seeing a guest.
+
+### A19. Lab
+
+9c's cases will need a power-off of star through garrett, a watchdog
+armed on star, and test guests, each asked prompt by prompt; a watchdog
+device for smith or langrishe is Andy's to add; blazanov stays untouched.
+
+Reason: these are outside today's standing approvals (probe facts L).
+
+---
+
+## Part B — The design
+
+Sections B1 to B15 carry the brief's numbers, so that each can be traced
+to the brief; they are ordered by the part that builds them. Sections B16
+to B20 are the safety arguments, the state tables, the inventories, the
+lab confirmations, what older builds do, and the steps.
+
+| Part | Sections |
+|---|---|
+| Common (level 2, the join, the status fix) | B9, B10, B14 |
+| 9a replication and backup | B7, B8, B12 |
+| 9b planned move | B11 |
+| 9c fencing and restart | B1, B2, B3, B4, B5, B6, B13 |
+| All | B15 (trust), B16 (safety), B17 (states and inventories), B18 (lab confirmations), B19 (older builds), B20 (the steps) |
+
+### Terms used throughout
+
+- **Guest:** a VM or a jail in the replicated inventory.
+- **Owner:** the member the inventory names for a guest (ADR 0013 A7).
+  The only node whose agent may hold the guest as a guest.
+- **Replica:** a complete copy of a guest's datasets and definition on
+  its **target** member, held under the replica subtree, not as a guest.
+- **Replication snapshot:** a snapshot Skep makes for replication, named
+  `@skep-repl-<sequence>` (proposed), never shown as a user snapshot.
+- **Base:** the newest replication snapshot both the owner and the
+  target hold; the next increment is sent from it.
+- **Lease:** a node's permission, from the leader, to run its HA guests
+  until a deadline. Counted on monotonic clocks only.
+- **Fence time:** the moment after which the leader treats a node as
+  having stopped its HA guests (its last grant's receipt + L + M).
+- **HA guest:** a guest with HA on. **Meant to run:** an HA guest's
+  replicated wish to be running (set by a start, cleared by a stop).
+
+---
+
+## Common to all three parts
+
+### B9. What is replicated in the cluster state
+
+Everything here is **feature level 2**: no build writes it before the
+level is raised, and at apply an entry the level does not allow is
+refused (ADR 0013 amendment 13, section 1). Each entry has a type and
+version 1, an operation ID, and the actor and request ID of its writer
+as every Skep entry does (ADR 0013 B5, B10).
+
+**Replicated** (one entry per change, never per tick):
+
+| What | Entry type (proposed) | Data | Written by | Apply rule |
+|---|---|---|---|---|
+| A guest's replication setting | `guest.replication` | `guest_id`, `target` (node ID) or empty for off, `interval_s` | The owner's `skep-api` (socket operation `guests-write`'s HA sibling, B17.3), for a caller with `ha:manage` | Refused unless: the guest exists; the writer's node owns it; the target is a member in state `member` other than the owner; `interval_s` ≥ 60; the guest is not moving. Changing the target clears `replica_ready` for the old target |
+| Replica ready, per guest and target | `guest.replica_ready` | `guest_id`, `target`, `ready` (bool), `base` (the snapshot name), `missing_bridges` (the guest's bridges the target's `network.bridges` does not list, B7.6) | The **target's** `skep-api`, after its agent has received a first full copy (ready) or has lost or discarded its replica (not ready), and again when `missing_bridges` changes | Refused unless the writer's node is the guest's current target. Written on a change of state only, never per increment (freshness is not replicated) |
+| A guest's HA setting | `guest.ha` | `guest_id`, `on` (bool), `meant_to_run` (bool) | The owner's `skep-api` (`ha:manage` for `on`; any start or stop through Skep for `meant_to_run`) | `on: true` refused unless A8 holds at apply: three or more voters; `replica_ready` true for the guest's target; that `replica_ready`'s `missing_bridges` is empty (B7.6). `meant_to_run` changes are refused while the guest is moving |
+| A guest's daily backup job | `guest.backup_job` | `guest_id`, `enabled`, `keep` (1–365) | The owner's `skep-api`, for a caller with `backup:manage` | Refused unless the guest exists and the writer's node owns it. The setting follows the guest across moves and failovers |
+| A move under way | `guest.moving` | `guest_id`, `move_id`, `from`, `to`, `was_running`, `phase` (`started` or `ended`), and for `ended` a `reason`: `completed`, `aborted` or `owner_lost` (review fix F1) | `started` and `aborted`: the owner's `skep-api` (A's, B11); `completed`: the new owner's `skep-api` (B's, M9); `owner_lost`: the leader's `skep-cluster` (B6 step 1) | `started` refused unless: quorum (implied by the commit); the writer owns the guest; `to` is its target with `replica_ready`; no move under way; HA not failing it over. **(review fix F1)** `ended` with `aborted` or `owner_lost` refused unless the guest's owner is still `from` **and** the move under way has that `move_id`; `ended` with `completed` refused unless the guest's owner is `to`, its activation is no longer pending, and the move under way has that `move_id`. `ended` clears the mark |
+| The owner change | `guest.owner` | `guest_id`, `from`, `to`, `reason` (`move` or `failover`), `move_id` or the fence's `granted_at_index` | The owner's `skep-api` (a move, B11) or the leader's `skep-cluster` (a failover, B6, actor `ha`) | Refused unless: the guest's owner is `from`; `to` is a member in state `member` with `replica_ready` for the guest; for `move`, the move under way has that `move_id`; for `failover`, HA is on for the guest and HA is not paused. Sets owner to `to`, sets **activation pending**, sets the replication target to `from` with `replica_ready` false (the old copy becomes the replica after a move, or after the set-aside copy is discarded after a failover, A13). The state keeps the reason and the entry's index with the owner (B4, B6). **(review fix F1)** The `move_id` condition is what makes a move's owner change and its abort exclusive: `guest.owner` (`move`) and `guest.moving` `ended` (`aborted` or `owner_lost`) of one move each require the move under way with that `move_id` and the owner still `from`, and each, applied, ends one of the two conditions; so whichever Raft applies first makes the other refused, on every node alike |
+| The activation done | `guest.activated` | `guest_id`, `node` | The new owner's `skep-api` after its agent's activation task succeeded | Refused unless the writer's node owns the guest and activation is pending; clears it |
+| HA paused | (no entry: set by `recover`'s transform, B13) | – | – | – |
+| HA resumed | `ha.resume` | `confirmed` (the dropped node IDs the operator confirmed off or wiped), `typed` (the cluster ID as typed) | `skep-api`, for a caller with `ha:manage` | Refused unless HA is paused and `confirmed` lists every member dropped by the recover that paused it; clears the pause |
+
+**Not replicated:** how fresh a replica is (the target's agent knows its
+base; status asks it live, through forwarding), every lease renewal and
+grant (B2), task progress (ADR 0013 A7), the watchdog's state, and the
+set-aside copies (the agent of the node that holds them knows them; B6).
+
+**Snapshot format:** a new format 10 (proposed), written only at level 2
+or above, adds per guest the fields above (`replication`, `replica_ready`
+per target, `ha`, `backup_job`, `moving`, `activation_pending`) and the
+cluster's `ha_paused` with the dropped list. Formats 7 to 9 are still read
+and written as today below level 2 (`clusterstate/machine.go:936-948`).
+
+**ADR 0013 B5 respected:** every type is new (no type changes meaning);
+the level table gains level 2 = level 1 plus the types above; the raise is
+accepted only when every member answers `features` with 2 or more
+(`service/featurelevel.go:95-110`); an entry a build cannot apply stops
+it, never skipped.
+
+### B10. The join at level 2 (A16; backlog line 38)
+
+The facts (design facts 8.3): the join call's body and answer are decoded
+strictly on both sides; the admission is decoded strictly by the joining
+host; the first join call is made while the joining host's service is
+stopped, so it cannot be asked anything; an operation a build does not
+know is refused by the transport as `forbidden`.
+
+**Design: a new peer operation, `join-levels` (proposed), carrying the
+joiner's highest feature level.** The existing `join` operation and its
+body are unchanged.
+
+| Joiner | Cluster's leader | What happens |
+|---|---|---|
+| 0.3 | 0.3, level 1 | The joiner calls `join-levels` with `max_feature_level: 2`; the leader accepts (level 1 needs nothing) and writes `member.join` as today |
+| 0.3 | 0.3, level 2 | The same call; the leader refuses if `max_feature_level` is below the cluster's level, with "this host's build knows feature levels up to N; the cluster is at M: upgrade it"; otherwise accepts |
+| 0.3 | 0.2 (level 1 necessarily) | The 0.2 leader's transport refuses the unknown operation as `forbidden`; the joiner then makes the old `join` call with the old body, which is correct because a 0.2 leader means level 1. The fallback is taken only on `forbidden`, never on another refusal |
+| 0.2 | 0.3, level 1 | The old `join` call; accepted as today |
+| 0.2 | 0.3, level 2 | The old `join` call; refused with "this cluster is at feature level 2; a host must run 0.3 or later to join it: upgrade it; nothing was written" (replacing today's text at `service/peer.go:229-237`) |
+
+What each strict decoder sees: the 0.2 builds never see a field they do
+not know (the new field travels only in the new operation, which they
+refuse by name); the admission and the request line do not change. The
+`member.join` entry does not change (its versions 1 and 2 stay), so
+nothing new is replicated for the join. Backlog line 39 (a node that
+refuses a snapshot above its level is not named in health) is done with
+it: the refusal raises the health check `stalled` as a stalled apply does.
+
+### B14. `up_to_date` and the Raft timings
+
+- **`state_machine.up_to_date`** (backlog line 16; probe facts R1):
+  false after a start until the node has seen a commit index above 0 from
+  a leader, or is itself leader after its barrier. Computed where it is
+  today (`upToDate`, `internal/cluster/service/forwarding.go:158-161`),
+  with one more condition. The first change to the status in 9a carries
+  it. **Why M9 needs it:** B6's target and B11's move read "current"
+  through the peers answer (`forwarding.go:203`); a restarted node must
+  not take an empty state machine for current.
+- **The Raft timings stay** (heartbeat and election 1 s, lease 500 ms,
+  pre-vote on). They are measured under guest load in 9c's lab run (probe
+  facts N11). B3's numbers assume a leader change takes at most 10 s; if
+  the measurement says otherwise, B3 is revisited before 9c-3 merges
+  (answered, C7).
+
+---
+
+## 9a: replication and backup
+
+### B7. Replication
+
+#### B7.1 What may be replicated (A4, A5)
+
+A guest whose datasets are all on a ZFS pool of `storage.pools`, none of
+them under a dataset with encryption (`zfs get encryption` not `off`).
+Refused, each with a plain reason (error code `replication_refused`,
+proposed, with `details.reason`):
+
+| Reason (proposed `details.reason`) | Text |
+|---|---|
+| `directory_pool` | "the VM has disks in the directory pool P; only guests on ZFS pools can be replicated" |
+| `encrypted` | "the dataset D is encrypted; encrypted guests cannot be replicated in this version" |
+| `target_not_member` | "the target N is not a member of this cluster" |
+| `target_is_owner` | "the target must be another member" |
+| `no_replica_pool` | "the target N has no pool for replicas (`replication.pool` in its agent.json)" |
+| `moving` | "the guest is being moved" |
+| `level` | "the cluster is at feature level 1; raise it to 2 first" |
+
+#### B7.2 Where a replica lives
+
+- On the target, under a new subtree **`<pool>/<root>/replica/<guest-id>`**
+  (proposed), where `<pool>` is the target's `replication.pool` (proposed,
+  agent.json; default: the first of `storage.pools`) and `<root>` its
+  `storage.dataset_root`. A VM's replica holds `disk<slot>` zvols under it,
+  as `vm/<id>` does today; a jail's replica is the root dataset.
+- **Never into `vm/` or `jail/`.** The receive operation's confinement
+  (as `internal/hostops/confinement.go` does for every name today) builds
+  the target name itself from the guest ID and refuses anything else. A
+  receive is refused if the target agent holds a guest row with that ID
+  (it is the owner: B16.2).
+- The owner and the target may use **different pool names** (the lab:
+  `tank` on smith, `zroot` on langrishe and star). The pool is a
+  node-particular part of the definition (B7.6).
+
+#### B7.3 Received properties are not trusted
+
+Every receive sets, on every dataset it creates, the properties that
+matter, whatever the stream carries: `canmount=off`, `readonly=on`,
+`mountpoint` excluded (inherited, never mounted), `exec=off`,
+`setuid=off`, `devices=off`, `sharenfs` and `sharesmb` excluded,
+`volmode=none` for zvols (no device node for a replica; it becomes `dev`
+at activation), and `skep:replica_of=<guest-id>` (proposed). Receives use
+`-u` (not mounted). The exact `zfs receive -o`/`-x` forms ZFS 2.4.2
+accepts for each property, and which properties a plain `zfs send`
+carries: **to be confirmed on the lab** (design facts 5). A receive never
+uses `-F` (no rollback or destroy on the target): an increment that does
+not apply to the replica fails, and the replica is sent again in full
+(B7.5).
+
+#### B7.4 Snapshots, first copy and increments
+
+1. **First copy:** the owner's agent makes `@skep-repl-1` (recursive, as
+   `snapshot -r` does today, `internal/hostops/snapshot.go:206`), and sends
+   each dataset's snapshot as a **full** stream, one stream per dataset.
+   A clone's full stream does not need its origin (a jail's template, a
+   cloned VM's source): A4. **To be confirmed on the lab** (design facts
+   5: the lab's dry run was of a template, not of a clone).
+2. **Increments:** at each interval, `@skep-repl-<n+1>`, then `zfs send -i
+   @skep-repl-<n> @skep-repl-<n+1>` per dataset. The target receives into
+   the same replica datasets.
+3. **Pruning:** after a successful increment, both sides destroy their
+   replication snapshots older than the new base, keeping exactly one
+   (the base). A replication snapshot is never shown as a user snapshot and
+   never offered for rollback or clone.
+4. **The base is held** with `zfs hold skep-repl` (proposed) on both sides
+   while it is the base, released when a newer base exists, so that a
+   destroy by hand fails instead of breaking the chain. **To be confirmed
+   on the lab:** hold and release on ZFS 2.4.2 (no pool feature is needed;
+   lab facts Z show no `feature@hold`, as expected).
+5. **User snapshots do not travel** (`-i`, not `-I`; no `-R`) (answered,
+   C3). After a failover the guest has none on its new node; they stay in
+   the set-aside copy until it is discarded (A13).
+6. **Compression:** streams are sent without `-c` in 0.3 (the lab's dry
+   runs show an uncompressed stream, design facts 5); `-c` is a later
+   optimisation, not a decision.
+
+#### B7.5 When the chain breaks
+
+If an increment fails because the target's replica does not match (the
+base is missing on either side, or the receive refuses), the owner's
+`skep-api` marks the replica stale in status, and the next run sends a
+new full copy into a **new** replica dataset name
+(`replica/<guest-id>.next`, proposed) and only after it is complete
+renames the old one away and the new one into place (B11's crash rules
+apply to the two renames). Until then `replica_ready` stays as it was:
+an old complete replica is better than none for HA, and status says how
+old it is.
+
+#### B7.6 The definition travels with each copy
+
+With every copy (full or increment) the owner's agent sends the guest's
+**definition** as it is at the replication snapshot: the
+`virtual_machines` or `containers` row, its disks and NICs, and for a VM
+the `uefi-vars.fd` file of its state directory (probe facts E.3). The
+target's agent keeps it as a **replica record** (a new table,
+`replicas`, proposed, in `agent.db`), never as a guest row, until
+activation.
+
+Each node-particular part has its rule (probe facts E.4; design facts
+8.2):
+
+| Item | At the target | Rule |
+|---|---|---|
+| Pool | The target's `replication.pool` | Replaced at activation; the disk rows name the target's pool row |
+| Bridge names | Must exist in the target's `network.bridges` | The target's agent reports, with each received copy, which of the guest's bridges its configuration lists; HA (A8) and a move are refused while one is missing. Skep checks the name, not the wiring (A8) |
+| VLAN | Not used (VLAN tags are refused today) | – |
+| MAC addresses | Kept | At activation the target's agent checks MAC uniqueness in its own `agent.db` (`internal/database/vmstore.go:187-235`); a clash refuses the activation (`activation_refused`, reason `mac_in_use`) and the guest stays stranded, named by health. **Cluster-wide MAC uniqueness** is not checked today (the inventory has no MAC, probe facts E.4); 9a adds each guest's MACs to the replica record and the target refuses to accept a replica whose MAC clashes with one of its own guests at the first copy, so the clash is found before it matters, and the activation checks again (answered, C10; a cluster-wide registry is in the backlog) |
+| Tap, epair, nmdm names | Made at start | Nothing travels |
+| ISO media | Not carried | A VM with media attached is replicated; at activation the media reference is dropped and recorded in the activation's audit ("media M was attached on N and is not on this node") (answered, C11) |
+| Template | Not needed (A4) | `containers.template_id` is set to NULL at activation (a foreign key to a local row, design facts 8.2); the original template ID is kept in the replica record for the audit |
+| Clone source | Not needed (A4) | `cloned_from_snapshot_id` set to NULL at activation (a foreign key, design facts 8.2) |
+| User snapshots | Not carried (answered, C3) | Their rows are not created on the target |
+| Firmware | From the target's package | The firmware name travels; the target's `FirmwareDir` must have it, else the activation is refused (`activation_refused`, reason `firmware_missing`) |
+| UEFI variables | Carried | Written into the target's state directory at activation |
+| Guest ID, name | Kept | The ID is cluster-wide; the name is the inventory's (no reservation is made: the guest keeps its entry) |
+
+#### B7.7 Who drives replication
+
+The owner's `skep-api` holds a scheduler (proposed `internal/replication`)
+that, for each guest it owns with replication on, submits the agent task
+`guest.replicate` (proposed) at the interval, actor `replication`
+(proposed reserved name, as `system` is, `internal/auth/policy.go:51-53`),
+never two at a time for one guest. A run that is still going when the
+next is due is not doubled; status shows it late. Without quorum the
+scheduler does not run (the target check needs the current state). The
+stream goes as B8 describes. The target's `skep-api` writes
+`guest.replica_ready` after the first complete copy.
+
+### B8. The stream's path
+
+**The path:** owner's agent → owner's `skep-api` → the node-to-node
+channel on 8445 (TLS 1.3, both API keys pinned, a signed envelope at the
+opening) → target's `skep-api` → target's agent. It is the forwarded
+serial console's shape (design facts 6): a WebSocket over each agent's
+Unix socket, with the agent's per-request deadlines cleared for the
+stream (`internal/internalapi/console.go:58-63`), relayed message by
+message with back-pressure (a message is written before the next is
+read) and a cancel (a context per stream and close codes).
+
+**What differs from the console** (each proposed):
+
+- Its own route on each agent (`/internal/v1/replicas/{id}/receive`, open
+  to the API account only) and on the node listener; never on the
+  user-facing listener.
+- Its own checks at the opening, on the target's `skep-api`: the
+  envelope's origin node is the guest's owner in the target's current
+  replicated state (needs `up_to_date`, B14); this node is the guest's
+  replication target; the target's quorum gate. On the target's agent: no
+  guest row with that ID; the replica record's base matches the
+  increment's `from` (or no replica for a full copy).
+- Its own checks at every tick (10 s): the pins as the console's; quorum
+  on both sides; the guest's target unchanged. A check that fails closes
+  the stream; the target's agent then discards the partial receive (an
+  interrupted `zfs receive` leaves nothing, or a resumable state Skep
+  does not use in 0.3 and removes: **to be confirmed on the lab**).
+- Messages of up to 1 MiB (the console's are 64 KiB), each write bounded
+  by 30 s.
+- Limits: at most 2 replication streams per origin and 4 in all per
+  receiver, separate from the console's 8 and 64.
+- An integrity check end to end: the sending agent sends the SHA-256 of
+  each dataset's stream after it; the receiving agent compares before it
+  accepts the copy. (This protects against corruption in transit and in
+  the relay's code, not against a compromised `skep-api`, which could
+  change both; B15.)
+
+**What this path means for privilege, stated plainly:** an unprivileged
+`skep-api` handles guest disk contents in transit, which it cannot read
+today (it can read and change guest data only through the agent's
+ordinary operations, ADR 0013 B2), and **a compromised `skep-api` can
+corrupt a replica unseen**. **Andy chose this relay (answered, C1)**;
+encryption of the streams between the agents (C1's option (c)) is in the
+backlog. The reason: a compromised `skep-api`
+already reaches every guest's data through ordinary operations as any
+user (ADR 0013 B2 and amendments 8–10), so the relay adds tampering with
+replicas in transit to what it can already do, and nothing to what root
+on a host can do; and it keeps ADR 0004's rule that the agent listens on
+a Unix socket only.
+
+### B12. Backup
+
+#### B12.1 The file
+
+One file per guest backup (A6), named
+`<guest-name>-<UTC time>-<backup-id>.skepbak` (proposed), format 1:
+
+1. A fixed header: the magic line `skep-backup 1\n`, then a length and a
+   JSON document: `format` (1), `backup_id`, `guest_id`, `kind` (`vm` or
+   `container`), `name`, `created` (the writing node's clock, RFC 3339),
+   `node_id` and node name of the writer, Skep's version, the snapshot
+   name, the list of datasets in order with their role (`root`,
+   `disk<slot>`), and the **definition** (as B7.6's replica record,
+   including a VM's `uefi-vars.fd`, base64).
+2. One part per dataset, in the header's order: a part header (the
+   dataset's role) and the `zfs send` stream of that dataset's backup
+   snapshot (`@skep-backup-<backup-id>`, proposed, full, without `-c`, no
+   `-R`, no `-p`), framed in chunks (length, bytes), ended by a zero
+   length and the part's SHA-256.
+3. A trailer: the SHA-256 of every part and of the header, and the
+   SHA-256 of everything before the trailer.
+
+The file is written as `<name>.partial` and renamed when complete; a
+`.partial` is never read by a restore and is removed by the next backup
+run of that guest. The backup snapshot is destroyed when the file is
+complete (a backup is a file, not a snapshot). Not in 0.3: incremental
+backups, encryption, a backup server (A6).
+
+#### B12.2 The directory: "root never follows what an unprivileged account controls"
+
+The operator names one directory per node in agent.json,
+`backup.directory` (proposed; root-owned file, not editable through the
+API, as every allow-list is, ADR 0004 rule 4). The root agent:
+
+- at start and before each use, checks that the directory and every
+  parent up to `/` is owned by root and not writable by group or others,
+  is a directory, and is not a symbolic link (each component opened with
+  `O_DIRECTORY|O_NOFOLLOW` from the one before, by descriptor); refuses
+  with health `backup` critical and a plain text otherwise;
+- creates a per-guest subdirectory (`<guest-id>`, mode 0700) and files
+  with `O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600, relative to the directory's
+  descriptor; renames only within that descriptor (`renameat`);
+- reads for a restore only regular files (`O_NOFOLLOW|O_NONBLOCK`, as
+  `skep-cluster db restore` does, ADR 0013 amendment 14, section 3),
+  checks every checksum before it starts a receive, and parses the
+  header strictly with size limits;
+- never deletes a file it did not write: "keep N" removes only files of
+  that guest's subdirectory whose header it parses and whose `created`
+  is among the oldest beyond N (by the header's time, not the name's;
+  backlog line 169's lesson).
+
+**NFS:** a directory on NFS is allowed. With root squashing (the NFS
+default), the root agent's writes fail and the check says so; without it,
+the NFS server's administrators control the files the agent reads at
+restore, which the checksums and the strict parse bound but do not make
+trustworthy. The documentation says: a backup is as trustworthy as the
+directory it is in.
+
+#### B12.3 By hand, daily, keep N
+
+- **By hand:** `POST` a backup of a guest (B17.4), `backup:manage`; a task
+  on the owner's agent, `guest.backup` (proposed). A running guest is
+  backed up from its snapshot (crash-consistent, said in the docs).
+- **Daily:** the guest's `guest.backup_job` (replicated, so it follows
+  the guest). The owner's `skep-api` submits the task once a day at the
+  hour `backup.daily_hour` (proposed, agent.json, UTC; the agent reports
+  it to `skep-api` in `GET /internal/v1/ha`, B17.7), actor `backup`
+  (proposed reserved name), then "keep N" for that guest. Without quorum
+  the daily job still runs (a backup changes no shared state), and it is
+  logged.
+- **Skep's own state:** the daily run also writes `skep-agent db
+  backup`, `skep-api db backup` and `skep-cluster db backup -keep 50` into
+  `/var/db/skep/backup` as today, then **copies** the newest set into
+  `<backup.directory>/skep-state/<UTC time>/` (proposed), with "keep 14".
+  The copy carries every password hash (the cluster store, ADR 0013 B6):
+  the documentation says so, and the directory check above is the
+  protection.
+
+#### B12.4 Restore
+
+- **Onto any member:** the file must be readable in that member's
+  `backup.directory` (the operator copies it there, or the directory is
+  shared). The API lists the backups each node's directory holds.
+- **As a new guest:** a creating task, as a create is today: the API
+  reserves the name in the cluster first (`guest.reserve`, as
+  `internal/api/guests.go:39` does), the agent makes a new guest ID,
+  receives each part into the new guest's datasets (`vm/<new-id>`,
+  `jail/<new-id>`), with B7.3's property rules then the guest's own
+  (`canmount`, `volmode=dev`), writes the rows with B7.6's
+  node-particular rules (new MACs, so that the copy can run beside the
+  original), and the inventory entry follows as for any create.
+- **Over the stopped original:** on the original's owner only, refused
+  unless the guest is stopped and not moving and HA does not hold it
+  meant-to-run; the parts are received into temporary datasets, then the
+  original's datasets are renamed to `<…>.before-restore-<UTC>` (kept,
+  named by health until discarded, as a set-aside copy) and the restored
+  ones into place; the definition is replaced except the guest ID, name
+  and MACs. Replication of that guest restarts with a full copy.
+- Restore of a guest whose backup has a directory-pool disk or an
+  encrypted dataset cannot arise (they were never backed up, A5).
+
+---
+
+## 9b: planned move
+
+### B11. Planned move (A7)
+
+A move takes a replicated guest from its owner A to its replication
+target B. It is refused without quorum (A7), without `ha:manage`, when B
+is not the guest's target or its replica is not ready, while a bridge of
+the guest is missing on B (B7.6), while the guest is already moving, and
+when HA is paused and the guest is under HA (error code `move_refused`,
+proposed, with `details.reason`). A move to a member that is not the
+target is two operations: change the target, wait for the first full
+copy, then move.
+
+#### B11.1 The steps
+
+| # | Step | Where | What is true after it |
+|---|---|---|---|
+| M1 | Entry `guest.moving` (`started`, `move_id`, `was_running`). A goes on to M2 only once it has seen the entry applied (review fix F1) | A's `skep-api` → leader | The guest is marked moving: no failover of it (B6), no `meant_to_run` change, no replication run, no second move |
+| M2 | Stop the guest if it runs: graceful with its stop timeout, then force (the existing stop and force-stop tasks) | A's agent | The guest is stopped on A |
+| M3 | Agent task `guest.leave` (proposed): the guest's row is marked `leaving`; the agent refuses every start of it from now | A's agent | The guest is not startable on A |
+| M4 | The final increment: `@skep-repl-<n+1>`, sent as B7.4 and B8; B's agent records it as the replica's base, with the definition at that snapshot | A's agent → B's agent | B's replica equals A's stopped guest |
+| M5 | A's `skep-api` reads B's base through forwarding and compares it with the final snapshot's name and GUID | A's `skep-api` | The copy is confirmed |
+| M6 | Entry `guest.owner` (`from` A, `to` B, `reason` `move`, `move_id`) | A's `skep-api` → leader | **One entry moves ownership** (A7). Owner B, activation pending, replication target A with `replica_ready` false |
+| M7 | Agent task `guest.activate` (proposed): (a) the guest's rows written from the replica record with state `activating` (not startable), B7.6's rules applied; (b) `zfs rename` of `replica/<id>` to `vm/<id>` or `jail/<id>`; (c) the guest's own properties set (`volmode=dev`, `canmount`, `readonly=off`, `skep:vm_id`/`skep:container_id`, `skep:replica_of` removed); (d) in one SQLite transaction: rows marked provisioned, state cleared, replica record deleted. Then entry `guest.activated` | B's agent; B's `skep-api` | The guest is B's, startable on B |
+| M8 | Start on B if `was_running` (the move's actor; an HA guest needs B's lease to list it, B4) | B's agent | Running on B if it ran before |
+| M9 | Entry `guest.moving` (`ended`, reason `completed`) | B's `skep-api` | The move is over |
+| M10 | Agent task `guest.to_replica` (proposed), driven by state, not by the move: A's `skep-api` sees its agent holding a guest whose owner is B by `guest.owner` (`move`) from A, **whether or not B's activation is done** (review fix F1's walk, B11.2 row M6–M7: waiting for the activation would strand an HA guest whose new owner is lost before M7); (a) `zfs rename` of `vm/<id>` or `jail/<id>` to `replica/<id>`; (b) B7.3's replica properties set; (c) in one transaction: the replica record written from the row, the guest's rows deleted. Then A's `skep-api` writes `guest.replica_ready` (A, ready, base = the final snapshot) | A's agent; A's `skep-api` | A holds the replica (A7: "the old node's copy becomes the replica") |
+
+Steps M7 and M10 each consist of a dataset rename and database rows; each
+sub-step is idempotent and checked at the agent's start: a row in state
+`activating` or `leaving` is finished from what the datasets show (the
+dataset's `skep:replica_of` and `skep:vm_id`/`skep:container_id`
+properties say which side of the rename it is on).
+
+**The abort (review fix F1).** A move that has not reached M6 is aborted
+in one order only, whoever starts the abort (A's `skep-api` after its
+timeout, A's `skep-api` at its start, or the leader for a lost owner,
+B6 step 1):
+
+1. The entry `guest.moving` (`ended`, reason `aborted`, or `owner_lost`
+   from the leader) with the move's `move_id`. Its apply refuses unless
+   the owner is still A and the move under way has that `move_id` (B9).
+2. A's `skep-api` waits until it has **seen that entry applied** in its
+   node's state. If the outcome is unknown, it repeats the entry with the
+   same operation ID (a no-op if it was applied, ADR 0013 B11) until it
+   sees one of two states: the move ended with A still the owner (go on to
+   3), or the owner B (the abort was refused because M6 applied first: go
+   on as after M6, M10).
+3. Only then does A's `skep-api` submit `guest.leave.cancel` (proposed),
+   which makes the guest startable on A again. The task is a no-op on a
+   row that is not `leaving`; while an earlier `guest.leave` still holds
+   the guest the agent answers `resource_busy` and A repeats.
+
+A's `skep-api` never submits `guest.leave.cancel` while M6's outcome or
+the abort's outcome is unknown to it. If, at its start, A's `skep-api`
+finds its agent's row `leaving`, the owner A and **no** move under way
+(the leader wrote `owner_lost` while A was down, and no failover
+followed: the guest is not under HA, or HA is paused), step 2 is already
+true and it goes to step 3. If the owner is another node after a failover,
+the copy is set aside instead (B6).
+
+#### B11.2 What is true if a node dies between two steps
+
+"Startable" means an agent would start the guest if asked. **(review fix
+F1)** The last column answers, for each step, "what if the entry or task
+sent at this step has an outcome the sender does not know (a lost
+answer, a restart of the sender)". The rule throughout: the sender
+repeats an entry with the same operation ID (a no-op if it was applied,
+ADR 0013 B11) or asks its agent for a task's result, and goes on only
+from a state it has seen; no step that makes a copy startable is taken
+on an unknown outcome.
+
+| Between | A dies | B dies | Startable on | Recovery | An entry or task sent, outcome unknown |
+|---|---|---|---|---|---|
+| before M1 | nothing changed | nothing changed | A | – | M1 (`started`): A repeats it until it sees it applied or refused, and does nothing else meanwhile; an M1 that applies late only marks the guest moving, and A's `skep-api` then goes on or aborts it (B11.1's abort) |
+| M1–M2 | The guest stops with A. If A is lost and the guest is HA, B6 ends the move first (`ended`, reason `owner_lost`, applied only while the owner is A and that `move_id` is under way), then fails it over from B's replica at the old base | The move cannot reach M4; A's `skep-api` aborts after its timeout by B11.1's abort; the guest stays on A | A | A's `skep-api` at its start aborts, by B11.1's abort, a move of its own whose owner is still A | M2 (the stop task): A asks its agent for the guest's state and repeats the stop (a stop of a stopped guest changes nothing) |
+| M2–M3 | as above | as above | A (stopped) | Abort: the guest stays stopped on A; the audit says the move stopped it | M3 (`guest.leave`): A asks its agent whether the row is `leaving`, and repeats the task (it is idempotent). Whatever the answer, an abort from here on takes B11.1's order, whose cancel is a no-op on a row that is not `leaving` |
+| M3–M4 (during the stream) | as above; B's agent discards the partial receive | The stream ends; A aborts by B11.1's abort: `ended` (`aborted`) first, `guest.leave.cancel` only after A has seen it applied | none during the step; A after the cancel | A's `skep-api`, at its start or after its timeout, aborts in B11.1's order; never the cancel first | M4 (the stream): a stream whose end A did not see counts as failed; M5 decides from B's base, and A sends again or aborts |
+| M4–M5 | as above | as above | none (A `leaving`) until the cancel | as above | none (M5 is a read through forwarding, repeated) |
+| M5–M6 | as above | as above | none until the cancel | as above | – (M6 is the next row) |
+| **M6 sent, outcome unknown** (review fix F1) | When A's `skep-api` starts again it reads the state before anything else: owner B → go on as after M6 (M10); owner A and the move still under way → abort by B11.1's order (if M6 is still in a log, it is refused at apply once `ended` has applied, B9); owner A and no move under way (the leader wrote `owner_lost`) → the cancel (B11.1's abort, last paragraph); owner another node after a failover → set aside (B6) | A's `skep-api` keeps reading the state, with no timeout that cancels: owner B → as row M6–M7, B dies; owner A and the move still under way after its timeout → abort by B11.1's order | none until A has seen the outcome | A never submits `guest.leave.cancel` until it has seen either `ended` applied with the owner A, or the owner B | M6 itself: A repeats it with the same operation ID, or aborts; B9's `move_id` rule makes exactly one of the two apply |
+| M6 (the commit) | Atomic: owner A or owner B, never both | | – | – | – |
+| M6–M7 | A's copy is `leaving` and is converted when A returns (M10) | B's activation is pending. If B is lost and the guest is HA, the failover's target is A: A's `skep-api` does M10 as soon as it sees owner B (review fix F1's walk: M10 no longer waits for the activation), which writes `replica_ready` for A from the final copy; then, after B's fence time, B6 fails the guest over to A from that copy, which loses nothing. Until M10 is done on A, the guest is **stranded** (health) | none | B's `skep-api` at its start finishes every pending activation of its own (M7) | – (no entry or task is sent between the two) |
+| inside M7 | as above | Sub-steps finished at B's agent's start | none | – | `guest.activate`: B asks its agent; every sub-step is idempotent and finished from the datasets (B11.1) |
+| M7–M8 | as above | Activated, not started; at B's start the move (still `started`, `was_running`) is finished by B's `skep-api` | B | – | `guest.activated`: B repeats it with the same operation ID; its apply refuses unless activation is pending, so a late or repeated one changes nothing |
+| M8–M9 | as above | Running on B; `ended` written at B's next start | B | – | The start: B asks its agent whether the guest runs before it starts it again (B4's start rule applies to an HA guest either way) |
+| M9–M10 | M10 runs when A returns | – | B | – | `ended` (`completed`): B repeats it with the same operation ID; a refusal because no move with that `move_id` is under way means it was applied |
+| inside M10 | Sub-steps finished at A's agent's start | – | B | – | `guest.to_replica`: A asks its agent; idempotent. `guest.replica_ready`: repeated with the same operation ID |
+| the abort's `ended` sent, outcome unknown (review fix F1) | A's `skep-api` at its start: as row "M6 sent, outcome unknown" | as above | none until A has seen the outcome | A repeats `ended` until it sees it applied (then the cancel) or the owner B (the abort was refused because M6 applied first: M10) | – |
+
+**Never startable on two nodes:** before M6 only A's copy can be a guest
+(B's is a replica record, which no task starts); from M3 A's copy is not
+startable, and becomes startable again only by `guest.leave.cancel`,
+which A's `skep-api` submits only after it has seen, in the applied
+state, the move ended with A still the owner; from that state on, no
+`guest.owner` (`move`) of that move can apply (B9), so B's replica never
+becomes the guest. After M6 only B owns it, and A's copy is `leaving`
+until M10 makes it a replica. **Never startable on none for longer than
+the move:** the window is M3 to M7 (or to the cancel), and every crash in
+it is finished or aborted at the next start of the node that holds the
+step. The arguments are in B16 (B16.1's last paragraph, B16.4).
+
+**User snapshots (answered, C3):** a move is refused while the guest has
+user snapshots, unless the operator asks for them to be discarded with
+the old copy at M10 (`discard_snapshots: true`); the text says so.
+
+---
+
+## 9c: fencing and automatic restart
+
+### B1. The lease's direction: the agent asks (refines A17; answered, C14)
+
+**Nobody tells the agent anything.** The agent asks its own node's
+`skep-cluster` how long the node's lease is still good, and acts on its
+own clock.
+
+- **The channel:** a new operation on `skep-cluster`'s existing Unix
+  socket, `lease` (proposed), open to **root only** (`Root: true, API:
+  false` in the operation table, `internal/cluster/localapi/handler.go:83-129`;
+  admission by the kernel's peer UID, `handler.go:508`). The root agent is
+  the only root process that calls it. The agent's own socket gets no new
+  caller, and `skep-cluster` gets no client of the agent's socket (design
+  facts 1). `skep-api` is not on this path (A17).
+- **The agent checks who answers:** before it believes an answer, the
+  agent reads the peer credentials of the socket's server
+  (`LOCAL_PEERCRED` on the client side) and requires the `skep-cluster`
+  account's UID. That this works on a connected client socket is **to be
+  confirmed on the lab** (design facts 1). The answer is parsed strictly;
+  a duration above L (B3) is refused as malformed.
+- **The answer** (proposed fields): `remaining_ms` (how long this node's
+  lease is still good, computed when the answer is made), `owned_ha` (the
+  HA guests this node owns, each with `meant_to_run`, as of the grant),
+  `owned_other` (the guests this node owns with HA off, IDs only; review
+  fix F2, B4), `paused` (HA paused), `cluster_id`, `node_id`, `index`
+  (the leader's applied index the lists were taken at). No command, no path, no name the
+  agent would act on except guest IDs it already holds.
+- **The rule on the agent:** it notes its monotonic time t0 **before** it
+  sends the question, receives X = `remaining_ms`, and sets its deadline
+  to **t0 + X**. Because X is computed after t0, the true deadline held
+  by `skep-cluster` (t_answer + X) is never earlier than t0 + X: a stall
+  anywhere between the two processes (scheduling, a slow socket, a
+  paused `skep-cluster`) can only make the agent's deadline **earlier**
+  than the truth, never later. Both processes read the same kernel's
+  monotonic clock.
+- **The same rule between the node and the leader:** the node's
+  `skep-cluster` notes its monotonic time t0, sends the peer operation
+  `lease-renew` (proposed) to the leader, and on a grant of length L holds
+  a lease until **t0 + L**. The leader counts the node's lease from the
+  moment it **received** the request, t_r ≥ t0 in real time: the
+  leader's view of the deadline (t_r + L, on its clock) is never earlier
+  than the node's (t0 + L, on the node's clock), up to the two clocks'
+  rate difference over L (B3).
+- **Leases are durations and monotonic readings only.** No wall-clock
+  time crosses a process or a node in the lease path.
+- **What the agent does with it:** B4. **If `skep-cluster` cannot be
+  reached,** the agent keeps the deadline it has, which then passes.
+- **The accepted risk (A17), unchanged:** a compromised `skep-cluster`
+  service can answer "no lease" (the node's HA guests are stopped) or a
+  long lease (they keep running when they should stop, and the others may
+  start them too). The agent bounds the lie to one lease length per
+  answer: a compromised service that keeps answering keeps the guests
+  running. B15.
+
+### B2. Who may grant, and what a new leader assumes (corrected)
+
+**What the brief proposed:** only a leader that has confirmed quorum
+after receiving a request grants; grants live in the leader's memory, not
+in the log; a new leader knows no grants and treats every node as
+holding a full lease from the moment it became leader. That is sound only
+if a deposed leader cannot grant after the new one is elected.
+
+**What the library shows (design facts 2):** `raft.VerifyLeader` counts
+the answers to heartbeats and appends that were **already in flight**
+when the verification began. A deposed leader can therefore pass it
+after a newer leader was elected, for as long as one replication RPC can
+stay in flight: at least 10 s with Skep's transport, and not bounded by
+one timeout with pipelining (design facts 2.3, 2.5). With `VerifyLeader`,
+a new leader that waits only L is **not safe**.
+
+**The design (answered, C2: Skep's own round):** the leader confirms
+its leadership for grants with **a round of its own**, a peer operation
+`lease-confirm` (proposed) on 8444:
+
+1. A node's `skep-cluster` sends `lease-renew` every R (B3), and at once
+   after it applies an entry that changes which HA guests it owns.
+   Members only; a follower answers "not leader" with the leader's ID.
+2. The leader notes the receipt time t_r (monotonic) and queues the
+   request.
+3. The leader runs confirmation rounds, one at a time, at most every
+   250 ms while requests are queued. A round **started after t_r** sends
+   every voter of its latest configuration a new `lease-confirm` request
+   carrying the leader's term T. A voter answers with its current term
+   (`Raft.CurrentTerm()`, as `store.Node.Stats().Term` reads it,
+   `internal/cluster/store/store.go:408-418`) and whether it knows the
+   sender as leader. Each answer is bounded by 2 s.
+4. When answers of a quorum (the leader counting itself) say "term T,
+   leader is you", the leader grants every request received before the
+   round started: L and the `owned_ha` list from its applied state
+   (after its term's barrier, as every leader operation, ADR 0013
+   amendment 3 section 9). It records, per node, t_r of the newest
+   request it granted.
+5. Any answer with a term above T: the leader grants nothing from that
+   round (and the library will depose it).
+
+**Why it is sound** (design facts 2.6): a voter of any newer leader has
+a term above T from the moment it voted, and two quorums of one
+configuration intersect. A quorum answering "term T" to requests **sent
+after t_r** proves that, at a moment after t_r, no newer leader had been
+elected. So a newer leader's election e is later than t_r ≥ t0, and the
+node's lease (until t0 + L) ends before e + L. **A new leader therefore
+treats every member as holding a lease until (the moment it became leader,
+after its barrier) + L**, and its fence times start from there. No answer
+to a request sent before t_r is counted, so no bound on in-flight time is
+needed.
+
+**Grants are not in the log.** A renewal every R per node is not a log
+entry. A grant is lost with the leader that made it; the new leader's
+assumption above covers it.
+
+**The cost:** one `lease-confirm` RPC per voter per round, rounds
+coalescing every renewal received before them; in a three-node cluster
+with R = 5 s about one or two rounds of two RPCs per 5 s. Comparable to the
+status round that already runs every 10 s between every pair of nodes
+(probe facts C.5).
+
+### B3. The numbers, and what each safety property rests on
+
+A11 fixes only "about a minute" and "about two minutes". Fixed in 0.3
+(no setting); Andy accepted these numbers, to be revisited after L19 in
+9c-3 (answered, C7):
+
+| Name | Value | What it is |
+|---|---|---|
+| R | **5 s** (the brief: 10 s) | A node's renewal interval. Changed from the brief so that a leader change of up to 10 s never stops a healthy node's HA guests (below) |
+| L | **35 s** (the brief: 30 s) | The length of a grant. Changed from the brief for K5 below |
+| Q | 1 s | How often the agent asks `skep-cluster` (`lease`) |
+| S | 10 s | The agent begins the hard stop of its HA guests S before its deadline |
+| P | 1 s | How often the agent pats the watchdog while it is armed |
+| W | the attached driver's timeout nearest 16 s, at least 12 s and at most 20 s; 2^34 ns ≈ 17.2 s if the timeout is a power of two (design facts 4, WD1: **to be confirmed on the lab**) | The watchdog's timeout |
+| M | **25 s** (the brief: 30 s) | The leader's margin after a lease's end before the node counts as fenced. L + M stays 60 s |
+| C | ≤ 3 s | A renewal's round trip with its confirmation round (2 s RPC limit, 250 ms round pacing) |
+| E | ≤ 10 s (assumed; measured 1.7–2.5 s, ADR 0013 B11) | From a leader's loss to a new leader that has passed its barrier |
+
+**The watchdog rule:** armed while at least one HA guest runs or is
+starting on the node; patted every P **only while** no HA guest runs, or
+the agent's deadline is more than S away. So with an HA guest running and
+no renewal, the last pat is at most at deadline − S, and the host resets
+at most at **deadline − S + W**.
+
+**Constraints, and which property each rests on:**
+
+| # | Constraint | With the values | Rests on it |
+|---|---|---|---|
+| K1 | The hard stop finishes within S: VMs ≤ 5 s (force power-off, then `SIGKILL`, design facts 3.1) plus a direct kill of bhyve if the runner does not answer within 6 s (new, B4); jails `jail -R` (new direct path, B4) | 10 s | Guests are down at the deadline in the normal case (availability of the clean path) |
+| K2 | W − S + ε < M, where ε covers the two machines' clock-rate difference over L + M (≤ 1000 ppm, design facts 8.4, **to be confirmed on the lab**: ≤ 0.06 s) and scheduling slack | 20 − 10 + 0.06 = 10.06 < 25 | **A guest never runs on two nodes** (B16.1) even when the agent is stuck or the hard stop hangs |
+| K3 | W > S | 12 > 10 at the least | The hard stop has the chance to finish before the reset |
+| K4 | P ≪ W | 1 ≪ 12 | A healthy agent never lets the watchdog fire |
+| K5 | L − R − 2C − Q − S > E: a healthy node's last grant may be from a renewal sent R + C before the leader is lost; the new leader needs E, then one renewal with its round (C), and the agent sees it within Q; all before deadline − S | 35 − 5 − 6 − 1 − 10 = 13 > 10 | A leader change does not stop a healthy node's HA guests (availability). With the brief's R = 10 s and L = 30 s this would be 3 s, less than E's assumed 10 s and close to the measured 1.7–2.5 s |
+| K6 | L + M ≈ a minute | 60 s | A11's "about a minute after its last renewal" |
+| K7 | L ≤ the agent's bound on an answer | 35 s | B1's lie bound |
+
+**The timeline, worst case for a lost non-leader node N** (times in
+seconds; X = the moment N is lost, for example powered off; t_r = the
+leader's receipt of N's last granted renewal):
+
+| Time | Event |
+|---|---|
+| t_r ≥ X − R − C = X − 8 | N's last renewal is received and granted (N renews every 5 s; the next one is lost with N) |
+| ≤ t_r + 35 | N's lease ends on N (if N is alive but cut off, its agent began the hard stop at ≤ t_r + 25) |
+| ≤ t_r + 35 − 10 + 20 = t_r + 45 | If N is alive and its agent or hard stop is stuck: the watchdog resets N (W at most 20) |
+| t_r + 60 | **Fence time:** t_r + L + M. N counts as lost (A11: "about a minute after its last renewal"); from X that is between X + 52 and X + 60 |
+| ≤ t_r + 61 | The leader's once-a-second check writes `guest.owner` (`failover`) for each HA guest of N whose target is eligible (B6) |
+| ≤ t_r + 66 | The target's `skep-api` sees the change (its HA read waits at most 5 s for a change, as the users read does, probe facts C.1) |
+| ≤ t_r + 69 | The target's `skep-cluster` has renewed at once and its lease lists the guest |
+| ≤ t_r + 96 | Activation (renames and rows, budget 30 s) |
+| ≤ t_r + 99 | **The start begins** on the target (A11: "starting elsewhere within about two minutes"); from X: ≤ X + 99 |
+
+**When N was the leader:** a new leader exists and has passed its
+barrier at most E = 10 s after X; it treats N's lease as running until
+its own start + L, so N's fence time is ≤ X + 10 + 60 = X + 70, and the
+start begins ≤ X + 109. Still "within about two minutes".
+
+**The worst case of the margin**, the case K2 exists for: N is alive,
+cut off, its agent stuck right after its last pat at deadline − S. N's
+guests run until the reset at deadline − S + W ≤ t_r + 45 (on N's clock;
+≤ t_r + 45.06 on the leader's). The leader writes the failover at t_r +
+60 at the earliest. **15 s of slack**, of which the clock-rate term is
+0.06 s.
+
+**A whole cluster without quorum** (A12, accepted): no grants anywhere;
+every node's lease ends at most L after its last grant; every HA guest
+stops within L of the loss of quorum.
+
+### B4. What the agent does
+
+- **It knows which of its guests are under HA from its own database:** a
+  column `ha` (proposed) on `virtual_machines` and `containers`, with the
+  values `off`, `pending` and `on`, and with `on` the index `ha_index`
+  (proposed) from which the cluster's lists are known to include the
+  entry that made the guest HA here; set and cleared by the task
+  `guest.ha.set` (proposed), submitted by the owner's `skep-api`, never
+  from a header or the lease answer. A guest whose flag is `pending` or
+  `on` is an **HA guest for the agent**: it is fenced at the deadline,
+  counts for the watchdog (B3, B5) and is under the start rule below.
+- **Turning HA on and off (review fix F2).** The sequences, with what
+  the flag, the watchdog and the lists are after each step, are in the
+  table below. They make four things hold:
+  (i) from the moment the entry `guest.ha` (`on`) can be applied
+  anywhere, the owner's agent fences the guest at its deadline: the flag
+  is `pending` before the entry is sent;
+  (ii) turning HA on never stops a guest: neither the flag nor the entry
+  stops anything, and the at-once stop below applies to a guest only from
+  an answer at or after `ha_index`, and never to a guest its node still
+  owns;
+  (iii) before the flag is set, the node holds a valid lease (deadline
+  more than S + 5 s away) and, for a running guest, the watchdog is armed
+  (or the A10 exception is on); for a stopped guest the watchdog is
+  `ready` (B5) and is armed before the guest can run (B5: a start arms it
+  first, or is refused). The agent checks this inside `guest.ha.set`
+  itself, against its own lease and watchdog, so that no answer can
+  change between the check and the flag; otherwise the change is refused
+  (`ha_refused`, reasons `no_lease` "this node does not hold its HA lease
+  now; HA can be turned on only while it does" and `no_watchdog` "this
+  node's watchdog cannot be armed; see the health check ha_watchdog");
+  (iv) the at-once stop of a guest "not in `owned_ha`" applies only from
+  an answer whose `index` is at or after the guest's `ha_index`.
+  **Why the index (iv):** the indices of one Raft log are totally ordered
+  across leaders, and the leader's applied state at index k holds every
+  entry up to k; so an answer at or after the index at which `guest.ha`
+  (`on`) applied reflects that entry or something later (a failover, a
+  move). The index of the applied entry is in the answer of the write
+  (`ha-write`'s answer carries it, proposed; the library's apply future
+  gives it). The alternatives are worse: a timer rests on timing; "the
+  first answer that lists the guest" never comes for an entry that was
+  refused or overtaken, and cannot tell a stale answer from a new one.
+  If a recover makes the kept log's indices lower than a recorded
+  `ha_index`, the stop stays off for that guest until the owner's
+  `skep-api` records a new index (it does so at its start and after an
+  epoch change, for every guest it owns with HA on); the fence at the
+  deadline is not affected.
+
+  | Sequence | Step | Flag after | Watchdog after | Lists after |
+  |---|---|---|---|---|
+  | **On, running guest** | 0. The owner's `skep-api`: `ha:manage`, quorum, level 2, A8's checks against its current state (refused early with `ha_refused`) | `off` | as before | `owned_other` |
+  | | 1. `guest.ha.set` (`pending`, the operation ID of step 2): the agent checks its lease (more than S + 5 s left) and arms the watchdog (or the exception is on); either fails: refused, the flag stays `off` | `pending` | armed (or the exception) | `owned_other` (no stop: the flag is not `on`) |
+  | | 2. Entry `guest.ha` (`on`), applied at index I. From here the cluster may fail the guest over after this node's fence time, and the agent fences it at its deadline since step 1 (i) | `pending` | armed | answers before I: `owned_other`; at or after I: `owned_ha` |
+  | | 3. `guest.ha.set` (`on`, `ha_index` I) | `on`, I | armed | `owned_ha` from I on |
+  | **On, stopped guest** | 0., 1. as above, except that step 1 requires the watchdog `ready` (B5) and does not arm it | `pending` | ready (armed at the guest's start, B5) | `owned_other` |
+  | | 2., 3. as above | `on`, I | ready | `owned_ha` from I on |
+  | **Off** | 1. Entry `guest.ha` (`off`), applied at index J | `on` (the agent still fences the guest at its deadline: safe, never needed) | as before | at or after J: `owned_other` (no stop: the guest is still owned here) |
+  | | 2. `guest.ha.set` (`off`) | `off` | disarmed if no other HA guest runs | `owned_other` |
+  | **A refused on** | 2. The entry is refused at apply (A8 no longer holds) | `pending` | armed (running guest) | `owned_other` |
+  | | 3. `guest.ha.set` (`off`) | `off` | disarmed if no other HA guest runs | `owned_other` |
+
+  An **unknown outcome** of step 2 (on or off): the owner's `skep-api`
+  repeats the entry with the same operation ID until it sees it applied
+  or refused (ADR 0013 B11); the flag stays where it is meanwhile, which
+  is the safe side for both. The agent keeps the operation ID with a
+  `pending` flag; the owner's `skep-api`, at its start, finishes every
+  `pending` flag of its agent from it (applied: step 3 with the index of
+  the state that shows HA on, which is at or after I; refused: `off`), and
+  clears an `on` flag whose guest has HA off in the state (the off
+  sequence's step 2). A refused off leaves the flag `on`: the guest is
+  still under HA. A flag that is `on` or `pending` for a guest the
+  cluster has with HA off costs at most a fence at the deadline; it never
+  lets a guest run where it should not.
+- **A guest just activated** (a move's M7 or a failover's activation,
+  B6): `guest.activate` writes the flag `on` if the guest has HA on, with
+  `ha_index` the index of the `guest.owner` entry that made this node its
+  owner (the HA read gives it with the owner, B9). The guest is not
+  running (`activating`, then stopped), so (ii) has nothing to stop; the
+  start that follows needs the node's lease and the guest in `owned_ha`
+  or `owned_other` of the last answer (the start rule below), which the
+  node's `skep-cluster` renews for at once after the owner change (B2
+  step 1); answers taken before the owner change list the guest in
+  neither, and the at-once stop ignores them by (iv). The rules hold.
+- **At deadline − S, with an HA guest running and no newer deadline:**
+  the agent hard-stops **every** running HA guest, all at once:
+  - VMs: the existing force stop (`SIGUSR1` to the runner,
+    `internal/hostops/vmm.go:159-169`; `bhyvectl --force-poweroff`, then
+    `SIGKILL` of bhyve after 5 s, `internal/hypervisor/bhyve/runner.go:248-259`);
+    if the runner has not exited 6 s after the signal, the agent kills
+    bhyve itself by the PID in the run state (new, proposed host
+    operation `KillBhyve`).
+  - Jails: `jail -R` **directly** (new, proposed host operation
+    `HardRemoveJail`), not `StopJail`, whose `jail -r` may take the jail's
+    stop timeout plus 30 s before `forceRemove` runs (design facts 3.2).
+  - Audited as `ha.fence.stop` with the deadline, each guest, and the
+    reason (no lease, `skep-cluster` unreachable, or a clock jump).
+  - `desired_state` is **not** changed: the guest is meant to run, and
+    the cluster may start it elsewhere (B6) or here again when the lease
+    returns (only through `skep-api`, A14's rule for boots, B6 for
+    returns).
+- **The start rule (A12, enforced on the agent):** every start of a
+  guest whose `ha` flag is set (`vm.start`, `vm.restart`,
+  `container.start`, `container.restart`, from any caller, root on the
+  socket included) is refused unless the agent's deadline is more than S
+  + 5 s away **and** the guest is in the last answer's `owned_ha` or
+  `owned_other` (that is, this node owns it; review fix F2: a guest whose
+  HA is being turned on or off is in one of the two); refused
+  with `ha_no_lease` (proposed, `503`) "this node does not hold its HA
+  lease (no quorum, or skep-cluster cannot be reached); an HA guest is
+  started only with it", or `ha_not_owner` (proposed, `409`) "this guest
+  is under HA and this node does not own it". Starts of guests without HA
+  are not affected (A12).
+- **A running HA guest not owned here** (review fix F2): a running guest
+  whose flag is `on` and which a valid answer with `index` at or after
+  the guest's `ha_index` lists in neither `owned_ha` nor `owned_other`
+  (another node owns it, or it is gone; it can only arise from a bug or
+  root's hands): hard-stopped at once, audited `ha.fence.not_owner`. A
+  guest in `owned_other` is never stopped by this rule; a `pending` guest
+  never.
+- **The watchdog:** B5.
+- **A clock jump:** every Q the agent compares how far the wall clock
+  and the monotonic clock moved; if they differ by more than 2 s, it
+  treats its deadline as passed (hard stop of HA guests) and waits for a
+  fresh answer. A false alarm (for example an `ntpd` step after a long
+  outage) costs a stop, never safety.
+- **`skep_cluster` stopped or crashed on a node with HA guests running
+  (review fix F3).** The agent then gets no answer and keeps the deadline
+  it has (B1). So within L − S = 25 s of `skep-cluster`'s last answer
+  (sooner if its last grant was older) the agent hard-stops every running
+  HA guest, and once the node's fence time has passed (L + M after the
+  leader's last grant) the leader fails them over: they are started on
+  their targets from the **last replicated copy**, and what they wrote
+  since is lost on the new owner (the old copy is set aside when the node
+  returns, A13). **`service skep_cluster stop` on a node with running HA
+  guests is a failover with data loss, not a pause.** What tells the
+  operator:
+  - the documentation's HA page and the `skep_cluster` rc.d script's
+    comment say it in those words, and say to move the HA guests away
+    (9b) or stop them first;
+  - the agent's health check `ha_lease` (B17.10) is critical from the
+    first missed answer while HA guests run, with the text "skep-cluster
+    does not answer: this node's HA guests will be hard-stopped by T and
+    started on their targets from the last copy (data since then is
+    lost)";
+  - `skep-setup upgrade` restarts `skep_cluster` with the other services,
+    and under C5 refuses while HA guests run on the node ("move or stop
+    the HA guests first: an upgrade would fence them"), so an upgrade
+    never causes it (answered, C5). The rc.d script's `stop` itself is not
+    changed: a stop must stay possible. A node-level "HA suspended for an
+    upgrade" is in the backlog (C5; review fix F4).
+- **Stops without quorum are allowed** (A12). The stop writes the
+  agent's `desired_state` first, as today (`internal/vm/actions.go:199-203`);
+  the owner's `skep-api` writes `meant_to_run` false from it when it has
+  quorum again. **Known limit, a consequence of A12:** if the node is
+  fenced before that, the majority starts the guest elsewhere from the
+  last replicated `meant_to_run` (true), and the operator's stop is
+  overridden. The documentation says so (answered, C9: accepted and
+  documented).
+
+### B5. The watchdog (A10)
+
+- **Through `watchdog(4)`, `/dev/fido`** (lab facts W: present on all
+  three lab hosts). The ioctl, the timeout's form, which drivers attach on
+  the lab's machines, whether an unpatted watchdog resets a Proxmox VM,
+  and whether the timer keeps running when the process that armed it
+  dies are **not in the repository: every one is to be confirmed on the
+  lab** (design facts 4, WD1–WD7). The design assumes: arming sets a
+  timeout; a pat restarts it; the timer keeps running after the arming
+  process exits or is killed (WD5); an expiry resets the host (WD4).
+- **Who:** the agent, a root process, opens `/dev/fido` (path
+  `ha.watchdog_device`, proposed, agent.json, default `/dev/fido`). No
+  other process pats it: `watchdogd(8)` must not run on an HA node (it
+  would pat for a stuck agent); the agent refuses to arm while
+  `watchdogd` runs (`pgrep -x watchdogd`, by absolute path) and health
+  says why.
+- **When:** armed before the first HA guest starts on the node (a start
+  is refused with `ha_no_watchdog`, proposed, `503`, if arming fails), and
+  before HA is turned on for a running guest (B4, review fix F2: the
+  change is refused if arming fails); disarmed when no HA guest runs any
+  more. The pat rule is B3's.
+- **What it is for:** the agent stuck or dead while runners keep their
+  guests alive (guests outlive the agent, probe facts A.2), and a hard
+  stop that hangs. Both end in a host reset at most W − S after the
+  deadline (B3, K2).
+- **Eligibility (A10):** a node may own HA guests, be the target of an
+  HA guest, or be chosen in a failover only if its agent reports
+  `ha_watchdog` `ok`: the device opened, a test arm and disarm at agent
+  start succeeded, and no `watchdogd`. **Skep cannot prove that the
+  watchdog resets the host** without resetting it; `ok` means the
+  driver accepted the arm. The documentation says to test the reset once
+  per host model (lab: WD4). A10's "working watchdog" means exactly this:
+  armed successfully, no `watchdogd`, the reset tested once per host model
+  by the operator (answered, C4).
+- **The exception (A10):** `ha.allow_without_watchdog` (proposed,
+  agent.json, default `false`). When `true`, the node is eligible without
+  a watchdog, and health `ha_watchdog` is **degraded** for as long as it
+  is on, with the text "HA without a watchdog is unsafe: if skep-agent is
+  stuck, this node's HA guests may keep running after other nodes have
+  started them". The setting is in agent.json (root-owned, not through the
+  API) because it weakens a safety property of the node.
+- **Known limits, stated plainly:**
+  - A whole host frozen and thawed (a paused host VM, a hypervisor
+    stall): its guests are frozen with it; at the thaw they run again at
+    once, until the agent's first check (at most Q = 1 s) sees a passed
+    deadline or a clock jump and hard-stops them (≤ 5 s more). If the
+    others started those guests meanwhile, **both copies run for up to
+    about 6 s.** Accepted and documented (answered, C13). Whether the host's monotonic clock advances during a
+    Proxmox pause, and whether a virtual watchdog counts during it: **to
+    be confirmed on the lab** (design facts 1 and 4).
+  - The agent's planned restarts and a host shutdown with HA guests
+    running (answered, C5): `skep-setup upgrade` refuses while HA guests
+    run on the node ("move or stop the HA guests first"); at a host
+    shutdown the agent, at its stop, stops its HA guests gracefully
+    without changing `meant_to_run` (so A14 starts them after the boot),
+    then disarms the watchdog. What FreeBSD's shutdown does to runners,
+    bhyve and jails with Skep's rc order is to be confirmed on the lab
+    (L18). A node-level "HA suspended for an upgrade" is in the backlog.
+    A stopped or crashed `skep_cluster` is not covered by these rules: it
+    is a failover (B4, review fix F3).
+
+### B6. Failover is a replicated decision
+
+**On the leader, once a second,** for each member N whose **fence time**
+has passed (the newest granted renewal's t_r + L + M; for a leader that
+has granted N nothing, its own start after the barrier + L + M), with HA
+not paused:
+
+1. For each guest G owned by N with HA on: if G is moving and the move
+   has not reached its owner change (M6), the leader writes `guest.moving`
+   `ended` (reason `owner_lost`) first, and goes on with G only once it
+   has seen that entry applied. If it is refused because A's M6 applied
+   first, G's owner is now the move's target and this step does not
+   apply to G (review fix F1: the two exclude each other, B9).
+2. G's **target** T (one per guest, A4; the brief's "order of eligible
+   members" becomes "the guest's target", since A4 names one; answered,
+   C8: several targets are in the backlog) is
+   eligible when: T is a member in state `member`, T ≠ N, the leader
+   granted T a lease within the last L, `replica_ready` is true for G on
+   T, and T reported `ha_watchdog` `ok` or the exception (B5).
+3. If T is eligible: the entry `guest.owner` (`from` N, `to` T, `reason`
+   `failover`, the fence's `granted_at_index`), actor `ha` (proposed
+   reserved name), operation ID `failover:<guest-id>:<from>:<granted_at_index>`
+   (idempotent across leaders). Every HA guest of N moves, whether it was
+   meant to run or not, so that it is manageable; only those meant to run
+   are started.
+4. If not: nothing is written; health `ha_stranded` (critical, proposed)
+   names G, N and why T is not eligible, and the check repeats each
+   second.
+5. While writing failovers for N, the leader grants N nothing until those
+   entries are applied; a later grant to N lists none of the moved
+   guests.
+
+**On the target T,** its `skep-api` sees (through the HA read, B17.3)
+that it owns G with activation pending, and submits, as actor `ha`:
+`guest.activate` (B11's M7, with the replica record's definition and
+B7.6's rules), then the entry `guest.activated`, then, if G is meant to
+run, the start (its own `skep-cluster` has renewed at once, so its lease
+lists G). Each step is audited on T's agent and in the access log with
+the actor `ha` and the fence's index.
+
+**Reconciliation (design facts 8.1):** T's reconciliation never removes
+an entry owned by T whose activation is pending; N's reconciliation never
+adds or removes an entry for a guest its agent holds whose owner is
+another node with reason `failover` — it submits the set-aside instead.
+
+**The returning node (A13):** N's `skep-api`, once it has quorum, finds
+its agent holding G while the owner is T after a failover, and submits
+`guest.set_aside` (proposed): G is already stopped (fenced) — if it is
+not, the agent hard-stops it first and audits `ha.fence.late`; G's
+datasets are renamed to `<pool>/<root>/setaside/<guest-id>-<UTC time>`
+(proposed) with B7.3's replica properties, and its rows move to a table
+`set_aside` (proposed) with the definition. Health `set_aside`
+(warning, proposed) names every set-aside copy, with its node, guest and
+time, until the operator discards it (`POST
+/api/v1/ha/set-aside/{id}/discard`, `ha:manage`), which destroys it.
+Only then does N's agent accept a replica of G again: T's scheduler sends
+a full copy to N (the failover made N the target, B9), and N becomes the
+replica target (A13). No automatic move back.
+
+**Boot (A14):** after a host boot, a node's `skep-api`, once it has
+quorum and its agent reports a valid lease, starts (actor `ha`) each HA
+guest the lease lists as owned and meant to run that has not been
+started since this boot (the agent reports `kern.boottime`). Not while
+HA is paused. Guests without HA stay stopped (A14).
+
+**A guest that stops by itself** (a power-off from inside the guest): its
+owner's `skep-api` writes `meant_to_run` false, as for a user's stop. A
+guest that fails (the runner's `failed` state) is not restarted by Skep
+in 0.3 (backlog).
+
+### B13. `recover` and HA (A15)
+
+- **The pause is set by the recover itself:** `Machine.Recovered`
+  (`internal/cluster/clusterstate/recover.go:20-34`) sets `ha_paused` true
+  and records the dropped node IDs, deterministically at apply on every
+  kept host, at level 2 only. No entry is written for it (as the epoch
+  change itself, ADR 0013 amendment 14, section 1). `db restore`
+  (`Machine.Restored`, `recover.go:36-63`) sets it too, with every member
+  other than the restoring host listed as dropped.
+- **While paused:** no failover, no boot start, no move of an HA guest;
+  leases are still granted, so HA guests running on kept nodes keep
+  running; health `ha_paused` (warning, proposed) on every node names the
+  dropped hosts and the resume command.
+- **The resume:** `skepctl ha resume` or `POST /api/v1/ha/resume`
+  (`ha:manage`), which lists each dropped host and asks the operator to
+  confirm that every one is powered off or wiped, and to type the cluster
+  ID; the entry `ha.resume` carries the confirmed node IDs and what was
+  typed, and its apply refuses unless every dropped node is confirmed.
+  Audited with the actor.
+- **A dropped host that hears from a kept member stands down.** A new
+  peer operation, `stand-down` (proposed), carries the cluster ID, the
+  sender's **epoch**, and the kept members. A kept member sends it (at
+  most once a minute per host) to a dropped host from which it receives a
+  connection or an RPC (its old Raft configuration still names the kept
+  members, so a running dropped host dials them: the lab's C6 case, probe
+  facts C.4). The dropped host's transport has already checked that the
+  sender's key is a member key it accepts (it still pins the kept
+  members' keys, design facts 7). It stands down if the cluster ID is its
+  own, the epoch is **higher** than its own, and the kept list does not
+  include it: it writes a marker, shuts its Raft instance and listener as
+  removed mode does (`enterRemoved`, `internal/cluster/service/removal.go:174-199`),
+  and refuses to start again until `leave --wipe`. Its agent can no
+  longer renew, so its HA guests are hard-stopped at its deadline (≤ L).
+  The procedure step (power off or disable dropped hosts before a kept
+  host starts, ADR 0013 amendment 14, section 6, A1) stays.
+- **What this changes in Andy's decision 3 of 2026-12-03** ("the epoch
+  is not checked on the wire", `0013-clustering.md:4356-4360`): the epoch
+  **is** checked on the wire for **one message, `stand-down`, in one
+  direction (kept to dropped), and only to stop** — never to accept a
+  member, an entry or a vote. Raft RPCs, the existing removed notice and
+  every other peer operation stay as they are. Andy changed decision 3
+  for this one message (answered, C6); ADR 0013 says so at decision 3.
+- **Not closed by it:** dropped hosts that never reach a kept member (a
+  real cut between the two sides) keep running their old cluster; the
+  kept side's pause protects against running a guest twice until the
+  operator confirms.
+
+---
+
+## All parts
+
+### B15. The trust domain, with what M9 adds
+
+ADR 0013 B2 stands: the cluster is one trust domain for Skep-managed
+resources and the data inside them. M9 adds:
+
+- **Root on one member** can send any stream to any member's replica
+  subtree as that member's owner of a guest (it controls its own
+  `skep-api` and agent), so it can plant a replica on another member,
+  which becomes a running guest there if that guest is failed over or
+  moved. It can also write any level-2 entry a member may write: turn HA
+  off or on for guests it owns, mark a replica ready, move its own
+  guests, and, as leader, write failovers (bounded by the apply rules:
+  only to the guest's target, only with `replica_ready`), resume HA
+  after a recover, or send `stand-down` to a healthy member of its own
+  cluster with an invented higher epoch, which takes that member out of
+  the cluster until it is wiped (B13). Nothing here reaches beyond
+  Skep-managed resources: no root shell on another node, no dataset
+  outside another node's allow-lists, no change to another node's
+  `agent.json`.
+- **A compromised `skep-api`** (B8): reads and can change guest disk
+  contents in transit, for every stream to or from its node (relay), and
+  can corrupt a replica so that a later failover starts a damaged guest
+  (the risk Andy accepted with the relay, answered, C1);
+  submits tasks as `ha`, `replication` or `backup` on its own agent
+  (activations, set-asides, starts within the agent's lease rule, backups
+  into the backup directory); writes every level-2 entry its node's
+  socket offers. It cannot start an HA guest the agent's lease rule
+  refuses (B4), cannot stop the agent from fencing (A17), and cannot reach
+  another node's agent except through that node's `skep-api`, which
+  re-checks. What it gains beyond ADR 0013 B2 is tampering in transit;
+  reading guest data it already had through ordinary operations.
+- **A compromised `skep-cluster` service** (A17, accepted): can make its
+  own node's agent hard-stop its HA guests (answer "no lease"), or keep
+  them running past a real fence (answer a long lease, again and again),
+  which with the others' failover runs a guest twice. As leader it can
+  grant leases it should not, and write failovers. It cannot run
+  anything on the agent but the fence's stops, cannot start a guest, and
+  cannot read guest data.
+- **A backup file** contains every byte of the guest's datasets and its
+  definition (with MAC addresses and, for a VM, its UEFI variables), in
+  clear; the copies of Skep's own state contain every user's password
+  hash and every member's pins. Whoever can read the backup directory has
+  all of it. Skep does not encrypt in 0.3 (A6).
+- **The watchdog** gives root on the node (and only root) a way to reset
+  the host; it is opened only by the root agent.
+
+### B16. The safety properties
+
+#### B16.1 A guest never runs on two nodes
+
+**Claim:** after a failover of guest G from N to T, G does not run on N
+at any moment after T starts it (within the limit stated in B5 for a
+frozen host). Steps:
+
+1. T starts G only after the entry `guest.owner` (`failover`) is applied
+   on T and T's own lease lists G (B4's start rule, on T's agent).
+2. The leader wrote that entry at or after N's fence time F = t_r + L +
+   M on its monotonic clock, where t_r is the receipt time of the newest
+   renewal it granted to N, or its own start after its barrier if it
+   granted N nothing (B6).
+3. Every grant N holds came from this leader (then N's send time t0 ≤
+   t_r, B1) or from an earlier leader (then t0 is before this leader's
+   election, B2's confirmation round, and so before its start). Either
+   way N's own lease ends by t_r + L in real time, plus the rate
+   difference ε (B3).
+4. N's agent's deadline is never later than N's `skep-cluster`'s lease
+   (B1's rule on one host).
+5. Since `guest.ha` (`on`) applied, N's agent has the `ha` flag
+   `pending` or `on` for G (B4's sequences, review fix F2: the flag is
+   `pending` before the entry is sent, and a `pending` or `on` flag is
+   cleared only after an off was applied or the on refused), so G is
+   among the guests it fences.
+6. After t_r, N received no grant that lists G: the leader grants N
+   nothing while it fails N's guests over, and a later grant (from it or
+   from a newer leader after its barrier) is computed from a state in
+   which N does not own G; N's agent refuses to start G without it and
+   hard-stops G if it runs while a valid answer at or after its
+   `ha_index` lists it as owned by nobody here (B4). (Step 7 alone already
+   suffices for the claim; this is the second guard.)
+7. At its deadline − S, N's agent hard-stops G (B4); if the agent or the
+   stop is stuck, the watchdog is not patted after deadline − S and
+   resets the host at most at deadline − S + W (B3, B5).
+8. So G is down on N by t_r + L + (W − S) + ε, which is before F = t_r +
+   L + M by K2, and so before step 1. ∎
+
+**It rests on:** Raft's safety and intersecting quorums under
+single-server configuration changes (design facts 2.6); monotonic clocks
+that do not stop while the host runs and whose rates differ by at most
+1000 ppm (**to be confirmed on the lab**, design facts 8.4); a watchdog
+that resets the host when not patted and stays armed when the agent dies
+(**to be confirmed on the lab**, WD4, WD5; answered, C4: 9c-3 is not
+merged until L5 and L6 have passed on a lab host), or, with the A10
+exception, an agent that is not stuck; the agent's start rule being the only way a
+guest starts (root starting bhyve or a jail by hand is outside Skep);
+K1–K3. A **planned move** (B11) never has two startable copies: B11.2
+and B16.4.
+
+#### B16.2 A replica never overwrites a live guest
+
+1. Every receive goes into a name the target's agent builds itself under
+   `<pool>/<root>/replica/<guest-id>` (or `.next`, B7.5); the confinement
+   refuses any other name, so never `vm/` or `jail/`.
+2. A receive is refused when the agent holds a guest row with that ID
+   (it is the owner) or a set-aside copy of it.
+3. No receive uses `-F`, so a receive never rolls back or destroys a
+   dataset; an increment that does not fit fails.
+4. An activation renames a replica into `vm/<id>` or `jail/<id>` only
+   when no dataset has that name and the only row with that ID is the
+   activation's own (`activating`); B11.1, M7.
+5. A restore over an original runs only on a stopped guest, receives
+   into temporary datasets and renames the original away (kept), never
+   over it (B12.4).
+6. The target's `skep-api` also refuses a stream whose origin is not the
+   guest's owner in its current state (B8); step 2 holds even if that
+   state is stale. ∎
+
+**It rests on:** the agent's database matching its datasets (the start
+sweeps of B11.1); the confinement code; `zfs receive` without `-F` not
+touching existing datasets other than the one received into (**to be
+confirmed on the lab**).
+
+#### B16.3 A move never loses the guest
+
+1. Before M6, A's datasets are the guest; the move never destroys or
+   renames them before M10, and M10 runs only after M6 has applied (owner
+   B by `guest.owner` (`move`) from A). From then B's replica, confirmed
+   equal at M5, is the guest or becomes it at M7 (review fix F1's walk:
+   M10 no longer waits for the activation; it renames, it does not
+   destroy).
+2. At M5, B's replica is confirmed equal to A's stopped guest (the final
+   snapshot's name and GUID).
+3. M6 is one entry; after it, B's replica becomes the guest by M7, whose
+   steps are renames and row writes, each finished at B's next start.
+4. M10 renames A's copy into the replica subtree; it destroys nothing.
+5. The only destroys in replication are of replication snapshots older
+   than a held base (B7.4), never the base and never a guest's own
+   dataset. A failover sets the old copy aside (A13), never destroys it.
+6. So at every moment one complete copy is the guest, or becomes it at
+   the next start of the node that holds the step. ∎
+
+**It rests on:** `zfs rename` within a pool being atomic (**to be
+confirmed on the lab**); SQLite transactions; the start sweeps.
+
+#### B16.4 A move's abort never makes two startable copies (review fix F1)
+
+**Claim:** at no moment are A's copy and B's copy of a moving guest both
+startable, whatever is lost, restarted or unknown.
+
+1. B's copy is startable only after M7, which B's agent runs only for a
+   guest B owns with activation pending: only after `guest.owner`
+   (`move`, the move's `move_id`) has applied (B11.1, M7; B6 for a
+   failover, which B16.1 covers).
+2. A's copy, once `leaving` (M3), is startable again only after
+   `guest.leave.cancel`, which A's `skep-api` submits only after it has
+   seen, in its node's applied state, the owner A and no move with that
+   `move_id` under way (B11.1's abort, steps 2 and 3).
+3. That state is reached only by an applied `guest.moving` `ended`
+   (`aborted` or `owner_lost`) of that `move_id`, whose apply requires the
+   owner A and the move under way (B9). After it, `guest.owner` (`move`)
+   of that `move_id` is refused at apply (B9: no move under way with that
+   `move_id`), and `move_id`s are not reused.
+4. Raft applies entries in one order on every node, so on every node
+   either M6 applied (then `ended` is refused, A's `skep-api` sees the
+   owner B and never cancels) or `ended` applied (then M6 is refused and
+   B's copy never becomes the guest of that move). An unknown outcome
+   leaves A waiting in step 2, with A's copy not startable.
+5. A later move is a new `move_id`, started by A only from a state in
+   which A owns the guest, its row is not `leaving`, and no move is under
+   way. ∎
+
+**It rests on:** Raft's single order of applied entries; A's `skep-api`
+acting only on its node's applied state, never on a timeout's guess; the
+agent refusing every start of a `leaving` row (M3).
+
+### B17. States and inventories
+
+#### B17.1 The states
+
+**A guest under HA** (cluster view):
+
+| State | Meaning | Leaves by |
+|---|---|---|
+| HA off | No failover, no boot start | `guest.ha` on (A8's checks) |
+| HA on, owner healthy | Its owner holds a lease; started or stopped as asked; `meant_to_run` follows | The owner's fence time passing; a move; HA off |
+| Moving | `guest.moving` started; no failover (until the owner is lost before M6, B6 step 1) | `ended` |
+| Owner lost, not yet fenced | The owner has not renewed; its fence time has not passed | A renewal (back to healthy) or the fence time |
+| Failing over | `guest.owner` (`failover`) applied, activation pending on the target | `guest.activated` |
+| Stranded | Owner fenced, target not eligible | The target becoming eligible, or the owner returning (then it owns it still) |
+| Paused (cluster-wide) | After a recover or restore; no failover, no boot start, no move | `ha.resume` |
+
+**A replica** (on the target):
+
+| State | Meaning |
+|---|---|
+| None | No replica record, no dataset |
+| Receiving (full) | The first copy's stream is open; nothing is kept if it fails |
+| Ready | Complete at base `@skep-repl-<n>`; `replica_ready` true |
+| Receiving (increment) | Ready at the old base while the next is received |
+| Stale | An increment failed; the next run sends a full copy into `.next` (B7.5); still ready at the old base |
+| Replacing | `.next` complete; the two renames (B7.5) |
+| Activating | Rows `activating`, renames under way (M7) |
+| Discarded | The target changed or the guest was deleted; the replica is destroyed by the target's agent and `replica_ready` false |
+
+**A lease:**
+
+| Where | State | Meaning |
+|---|---|---|
+| Node (`skep-cluster`) | None | No grant since start |
+| | Held | t0 + L in the future |
+| | Expired | t0 + L passed |
+| Agent | Held | Deadline more than S away: HA starts allowed, watchdog patted |
+| | Ending | Deadline within S: hard stop under way, watchdog not patted while an HA guest runs |
+| | Expired | No HA guest runs (stopped or the host reset) |
+| Leader | Granted | Per node: t_r of the newest granted renewal |
+| | Assumed | A new leader's start + L, for every member |
+| | Fenced | t_r + L + M passed (per node) |
+
+**A move:** the steps M1 to M10 and the crash table, B11.
+
+**The watchdog (per node):** absent (no device) — not eligible; unsafe
+exception — eligible, health degraded; ready (tested, disarmed) —
+eligible; armed and patted; armed and not patted (the last S of a lease
+with HA guests running).
+
+**A set-aside copy:** present (named by health) → discarded.
+
+#### B17.2 New entry types (all level 2, version 1)
+
+`guest.replication`, `guest.replica_ready`, `guest.ha`,
+`guest.backup_job`, `guest.moving`, `guest.owner`, `guest.activated`,
+`ha.resume` (each with data, writer and apply rule in B9). The level
+table's level 2 is level 1 plus these. `ha_paused` is set by the recover
+and restore transforms (B13). Snapshot format 10 (B9).
+
+#### B17.3 New operations between processes
+
+| Operation (proposed) | Where | Open to | Purpose |
+|---|---|---|---|
+| `lease` | `skep-cluster` socket | root | B1: the agent's question |
+| `ha-read` | `skep-cluster` socket | API account | The level-2 state of this node's guests (owned, with the index of the entry that made this node the owner, B4; targets, pending activations, moves, pause), long poll up to 5 s on a change, as `users-read` |
+| `ha-write` | `skep-cluster` socket | API account | Writes the level-2 entries a node's `skep-api` writes (B9); `callerActor`'s rules as other writes; the answer carries the applied entry's index (B4, review fix F2) |
+| `lease-renew` | peer, 8444 | member keys | B2 step 1 |
+| `lease-confirm` | peer, 8444 | member keys | B2 step 3 |
+| `join-levels` | peer, 8444 | pending keys | B10 |
+| `stand-down` | peer, 8444 | member keys | B13 |
+| Replication stream | node listener, 8445 | API node keys | B8 |
+
+#### B17.4 New public API routes (under `/api/v1`)
+
+| Route (proposed) | Permission | Quorum | Purpose |
+|---|---|---|---|
+| `GET /vms/{id}/replication`, `GET /containers/{id}/replication` | `vm:read` / `container:read` | no | Target, interval, base, age, state |
+| `PUT /vms/{id}/replication`, `PUT /containers/{id}/replication` | `ha:manage` | yes | Set target and interval, or off |
+| `GET /vms/{id}/ha`, `GET /containers/{id}/ha` | read | no | HA on, meant to run, state (B17.1) |
+| `PUT /vms/{id}/ha`, `PUT /containers/{id}/ha` | `ha:manage` | yes | On or off (A8's checks) |
+| `POST /vms/{id}/move`, `POST /containers/{id}/move` | `ha:manage` | yes | B11; a task ID |
+| `GET /ha` | read of guests | no | Cluster HA status: pause, leases per node (as seen by the leader), stranded guests, set-aside copies |
+| `POST /ha/resume` | `ha:manage` | yes | B13 |
+| `GET /ha/set-aside`, `POST /ha/set-aside/{id}/discard` | read / `ha:manage` | no / yes | A13 |
+| `GET /replicas?node=` | read | no | The replicas a node holds |
+| `GET /backups?node=` | read | no | The backup files in a node's directory (headers only) |
+| `POST /vms/{id}/backups`, `POST /containers/{id}/backups` | `backup:manage` | no | A backup by hand; a task ID |
+| `PUT /vms/{id}/backup-job`, `PUT /containers/{id}/backup-job` | `backup:manage` | yes | Daily job and keep N |
+| `POST /backups/restore` | `backup:manage` (+ `vm:write`/`container:write` for a new guest) | yes | B12.4: file, node, new or over the original; a task ID |
+
+Every route takes `?node=` as every guest route does (ADR 0013 amendment
+9). Each is forwarded by owner as the guest routes are.
+
+#### B17.5 Permissions
+
+`ha:manage` and `backup:manage` (proposed constants beside
+`PermClusterManage`, `internal/auth/permissions.go:44`), held by the
+`admin` role through `*` only; no migration gives them to `operator`
+(A18). Status routes need the guest's read permission (A18).
+
+#### B17.6 Error codes (proposed)
+
+| Code | HTTP | When |
+|---|---|---|
+| `replication_refused` | 409 | B7.1 |
+| `ha_refused` | 409 | A8's checks fail, or HA is paused for the change asked; `no_lease` and `no_watchdog` when the agent's checks before the flag fail (B4, review fix F2) |
+| `move_refused` | 409 | B11 |
+| `backup_refused` | 409 | A5's refusals, a directory that fails B12.2's check |
+| `restore_refused` | 409 | B12.4's refusals; a file whose checksums fail |
+| `activation_refused` | 409 | B7.6 (MAC, firmware) |
+| `ha_no_lease` | 503 | B4: an HA start without the lease |
+| `ha_not_owner` | 409 | B4: an HA start of a guest the lease does not list |
+| `ha_no_watchdog` | 503 | B5 |
+
+Each carries `details.reason` with the reasons named in its section.
+
+#### B17.7 Agent tasks and internal routes (proposed)
+
+| Task / route | Caller | What |
+|---|---|---|
+| `guest.replicate` | API account | Snapshot, send (as the stream's source), prune |
+| `/internal/v1/replicas/{id}/receive` | API account | The receive end of B8 (a stream, not a task, with an audit entry) |
+| `guest.replica.discard` | API account | Destroy a replica |
+| `guest.leave`, `guest.leave.cancel` | API account | B11 M3; the cancel only in B11.1's abort order (review fix F1) |
+| `guest.activate` | API account | B11 M7, B6 |
+| `guest.to_replica` | API account | B11 M10 |
+| `guest.set_aside`, `guest.set_aside.discard` | API account | A13 |
+| `guest.ha.set` | API account | B4: `pending` (with the lease and watchdog checks), `on` with its index, `off` (review fix F2) |
+| `guest.backup`, `guest.restore` | API account | B12 |
+| `GET /internal/v1/ha` | API account, root | Lease deadline, watchdog state, boot time, set-aside copies, replicas with their base |
+
+Root keeps the access it has today; none of these is open to root only.
+
+#### B17.8 Host operations and commands (new, all by absolute path, no shell, every dataset name through the confinement)
+
+| Command | Use |
+|---|---|
+| `zfs send` (full; `-i`; `-n -P` for a size) | B7.4, B12.1 |
+| `zfs receive -u` with `-o`/`-x` (B7.3) | B7, B12.4 |
+| `zfs rename` (within a pool) | B7.5, B11 M7 and M10, B6 set-aside, B12.4 |
+| `zfs hold`, `zfs release` (tag `skep-repl`) | B7.4 |
+| `zfs snapshot -r` with the prefixes `skep-repl-`, `skep-backup-` | B7.4, B12.1 |
+| `zfs destroy` of replication snapshots, replicas, set-aside copies | B7.4, B7.5, A13 |
+| `zfs set` of `volmode`, `canmount`, `readonly` on activation | B11 M7 |
+| `jail -R <name>` directly (`HardRemoveJail`) | B4 |
+| `kill(2)` of a bhyve process by PID (`KillBhyve`) | B4 |
+| `ioctl(2)` on `/dev/fido` | B5 |
+| `pgrep -x watchdogd` | B5 |
+
+#### B17.9 Configuration keys (proposed)
+
+| Key | File | Default | Section |
+|---|---|---|---|
+| `replication.pool` | agent.json | the first of `storage.pools` | B7.2 |
+| `backup.directory` | agent.json | empty (backups refused) | B12.2 |
+| `backup.daily_hour` | agent.json (reported to `skep-api` in `GET /internal/v1/ha`) | 2 (UTC) | B12.3 |
+| `ha.watchdog_device` | agent.json | `/dev/fido` | B5 |
+| `ha.allow_without_watchdog` | agent.json | `false` | B5 (A10's exception) |
+
+The lease's numbers (B3) are constants, not settings (A11).
+
+#### B17.10 Health checks (proposed)
+
+| Check | Process | Status |
+|---|---|---|
+| `ha_watchdog` | agent | ok; degraded with the A10 exception; critical when HA guests are owned and the watchdog cannot be armed |
+| `ha_lease` | agent | ok; warning while no lease is held and HA guests are owned; critical while ending, and from the first missed answer while HA guests run, with B4's text that they will be fenced and failed over (review fix F3) |
+| `set_aside` | agent | warning, naming each set-aside or before-restore copy |
+| `replication` | agent of the owner | warning for a guest whose replica is older than three intervals |
+| `backup` | agent | critical when `backup.directory` fails its check; warning when a daily job failed |
+| `ha_paused` | `skep-cluster` | warning, naming the dropped hosts |
+| `ha_stranded` | `skep-cluster` (leader) | critical, naming each stranded guest |
+| `stalled` (extended) | `skep-cluster` | also raised by a snapshot refused for its level (backlog line 39) |
+
+`skep-api`'s `/health` shows the agent's and `skep-cluster`'s checks as
+it does today.
+
+#### B17.11 `skepctl` and the web interface
+
+- `skepctl vm|container replication show|set --target N --interval D|off`,
+  `ha show|on|off`, `move --to N`, `backup create|job set --keep N|job off`;
+  `skepctl backup list [--node N]`, `backup restore FILE --node N
+  [--over ID|--name NAME]`; `skepctl ha status|resume|set-aside
+  list|discard ID`. All through the public API (CLAUDE.md, 4b).
+- Web: the guest pages show replication, HA and backup state with their
+  actions; `/backups` lists backup files per node, the daily jobs and
+  restore; `/ha` shows the cluster's HA status, leases, stranded guests,
+  set-aside copies, the pause and resume (A2). Each part ships its page
+  with its step (B20).
+
+#### B17.12 `agent.db` (one migration per step that needs it, proposed)
+
+`ha` (`off`, `pending` or `on`), `ha_index`, `ha_operation_id` (review
+fix F2, B4) and `ha_state` (`activating`, `leaving` or NULL) on
+`virtual_machines` and `containers`; tables `replicas` (guest ID, kind,
+dataset, base snapshot and GUID, definition JSON, received at) and
+`set_aside` (guest ID, dataset, definition JSON, set aside at, reason).
+No change to existing columns.
+
+### B18. What is to be confirmed on the lab
+
+Every statement of this ADR about FreeBSD's watchdog, shutdown, clocks or
+ZFS that neither the repository nor the facts files support. Each is
+marked "to be confirmed on the lab" where it is used, and each has a
+lab case in the step named.
+
+| # | Statement | Used in | Lab test | Step |
+|---|---|---|---|---|
+| L1 | `LOCAL_PEERCRED` on a connected client socket returns the listening process's credentials | B1 | A throwaway client on a lab VM printing the server's UID of `cluster.sock` (read-only) | 9c-1 |
+| L2 | Which clock Go's monotonic time uses on FreeBSD, and whether it advances while Proxmox pauses the VM | B1, B5 | `qm suspend`/`qm resume` of star on garrett for 20 s, a throwaway program printing wall and monotonic time each second | 9c-2 |
+| L3 | The `watchdog(4)` ioctl and the timeout's form (powers of two of nanoseconds; 2^34 ns ≈ 17.2 s) | B3 (W), B5 | Read `/usr/include/sys/watchdog.h` (read-only); arm and disarm once | 9c-2 |
+| L4 | `ichwd(4)` attaches to q35's built-in TCO timer; or which Proxmox watchdog device has a FreeBSD driver | B5, C4 | `kldload ichwd` on star, `dmesg`, `/dev/fido`; else a Proxmox `watchdog:` device on star | 9c-2 |
+| L5 | An unpatted watchdog resets the Proxmox VM | B3 (K2), B5, B16.1 | Arm on star, stop patting, observe the reset | 9c-2 |
+| L6 | The timer stays armed when the process that armed it exits or is killed | B5, B16.1 | Arm from a throwaway program, `kill -9` it, observe the reset | 9c-2 |
+| L7 | The attached driver's timeout range (W between 12 and 20 s) | B3 | The driver's sysctls and manual page after L4 | 9c-2 |
+| L8 | Whether a virtual watchdog counts while the VM is paused | B5 (frozen host) | With L2's pause, armed | 9c-2 |
+| L9 | Two lab hosts' monotonic clock rates differ by at most 1000 ppm under `ntpd` | B3 (ε), B16.1 | Two throwaway programs exchanging monotonic readings for an hour | 9c-1 |
+| L10 | A full `zfs send` of a clone's snapshot is receivable on a host without the origin, as a dataset without an origin | A4, B7.4 | A jail on langrishe (a clone of its template) sent into star's replica subtree; `zfs get origin` | 9a-2 |
+| L11 | The `zfs receive -o`/`-x` forms ZFS 2.4.2 accepts for B7.3's properties, and which properties a plain send carries | B7.3 | `zfs get -s received all` on a received replica | 9a-2 |
+| L12 | An interrupted `zfs receive` (without `-s`) leaves no partial dataset | B8 | Kill a send mid-stream; `zfs list` on the target | 9a-2 |
+| L13 | `zfs hold` and `release` on the lab pools; a held snapshot refuses `destroy` | B7.4 | On a replication snapshot | 9a-2 |
+| L14 | `zfs receive` without `-F` changes no dataset but the one it receives into, and fails on a diverged replica | B7.3, B16.2 | Change a replica by hand, send an increment | 9a-2 |
+| L15 | `zfs rename` within a pool is atomic across a crash | B11, B16.3 | Power off a lab VM during a rename loop (needs the power-off approval) or accept from ZFS's design | 9b-1 (or 9c-3 with the power-off) |
+| L16 | How long `jail -R` takes, including a jail with a process in an uninterruptible wait | B4, K1 | A test jail with a process blocked on a FIFO or a stopped NFS mount | 9c-1 |
+| L17 | Throughput of the relay path (agent → API → 8445 → API → agent) for a stream of gigabytes | B8 | A replication of a test VM's disk, timed | 9a-2 |
+| L18 | What a host shutdown does to runners, bhyve and jails with Skep's rc order, and the effect of an armed watchdog during it (probe facts N4, N5) | B5, C5 | A reboot of a lab VM with an HA test guest running | 9c-3 |
+| L19 | Raft's leader change under guest load stays within E = 10 s (probe facts N11) | B3 (K5), B14 | Leader kills under a time-bounded guest load | 9c-3 |
+
+### B19. What an older build does with each new thing
+
+"0.2" means any build before 9a-1; "level 1" means a cluster that has not
+been raised.
+
+| New thing | A 0.2 build | A 0.3 build in a level-1 cluster |
+|---|---|---|
+| Level-2 entry types | Never sees one: the raise to 2 is refused while it is a member (`features` answers 1 or is unknown, `service/featurelevel.go:95-110`); if its log somehow holds one, its state machine stops (ADR 0013 B5's backstop) | Writes none: `MayWrite` refuses (409 "raise it first"); every level-2 route answers `409` with the code of its section and reason `level` |
+| Snapshot format 10 | Refuses to restore it (a snapshot above its level, ADR 0013 amendment 13 section 2) | Writes format 9 or below |
+| `join-levels` | Its transport refuses it as `forbidden`; a 0.3 joiner falls back to `join` (B10) | Answers it |
+| A 0.2 host joining | – | Accepted at level 1; refused at level 2 with B10's text |
+| `lease-renew`, `lease-confirm`, `stand-down` | `forbidden` (unknown operation) | Not sent below level 2 |
+| `lease` socket operation | Not present; a 0.3 agent with a 0.2 `skep-cluster` (a half-done upgrade) holds no lease, so no HA guest starts on that node, and HA guests there stop at the deadline | Answers "no lease, level 1": no HA anywhere |
+| Replication stream route | `skep-api` 0.2 does not serve it: the forwarding version table (ADR 0013 B5) answers `503 node_version_mismatch` | Not used below level 2 |
+| New public routes | 404 from a 0.2 node; forwarding to a 0.2 owner answers `node_version_mismatch` | 409 with reason `level` |
+| New permissions | A 0.2 `skep-api` does not know them; the admin's `*` covers them on 0.3 | Present, unused |
+| `agent.db` migrations | Going back to a 0.2 package after the 0.3 migrations: the 0.2 agent refuses to run against the newer schema (`internal/database/migrate.go:90-92`); going back needs the `agent.db` backup the upgrade made, as today (`docs/installation/upgrading.md`, "Going back") | Applied at upgrade; no data until used |
+| `agent.json` keys | A 0.2 agent **refuses to start** with a key it does not know (the config file is decoded with `DisallowUnknownFields`, `internal/config/config.go:387-391`): the new keys must be removed before going back to a 0.2 package; the upgrade never writes them, the operator does | Read |
+| Cluster backups (`skep-cluster db backup`) | A 0.2 restore of a level-2 backup refuses it (its level is above the build's) | – |
+| Guest backup files | – (0.2 has none) | Format 1; a later format is refused by a 0.3 restore with "this backup's format N is newer than this build reads (1)" |
+
+**Mixed builds during the 0.3 upgrade:** every member upgraded to 0.3 at
+level 1 first (nothing new is written), then the level raised by hand
+(A16). Within 9a–9c's development, each step adds its types to level 2,
+and the lab cluster's members are upgraded together before a raise; the
+level-2 table is fixed at the 0.3 release.
+
+### B20. The steps
+
+Each step is one PR, CI green, lab-checked, merged before the next (A2),
+of the size of M8's steps. "Leaves refused" says what a step's build
+still refuses. "Approvals" names what today's rules (CLAUDE.md) do not
+give and the step's lab prompt must ask for.
+
+| Step | Adds | Leaves refused | Lab cases (one line) | Approvals beyond today's rules |
+|---|---|---|---|---|
+| **9a-1** Level 2 groundwork | Feature level 2 in the level table (with `guest.replication` and `guest.replica_ready`), snapshot format 10, `join-levels` and the level-2 join refusal (B10), backlog line 39's health, `up_to_date` (B14), the two permissions, the reserved actors `ha`, `replication`, `backup` | Every level-2 route (409 `level` or not served) | Raise the lab cluster to 2; a member left and joined again at level 2; a 0.2 host refused at level 2, a 0.3 host into a 0.2-led cluster through the fallback; `up_to_date` false after a restart until the first commit | **The raise of the lab cluster to level 2** (irreversible on that cluster); **a 0.2 package on one lab VM** for the refusal case (a package install); blazanov untouched |
+| **9a-2** Replication | The agent's send, receive, rename, hold and prune with the replica subtree's confinement and B7.3's properties; replica records and migration; `guest.replicate`; the receive route and the B8 relay on 8445; the scheduler; `GET/PUT …/replication`, `GET /replicas`; `skepctl … replication`; health `replication`; B7.6's MAC check at first copy | Moves, HA, backups, activation (a replica cannot become a guest yet) | A jail langrishe → star; a jail star → smith (`zroot` → `tank`); a test VM smith → langrishe; increments; a broken chain re-seeded; a killed stream leaves nothing; L10–L14, L17 | **Test guests** (jails from the existing templates, a test VM) on smith, langrishe and star |
+| **9a-3** Backup | The file format, writer and reader; B12.2's directory checks; by hand; restore as new and over the original; daily job with keep N (`guest.backup_job`); Skep's state copied; routes and `skepctl backup`; health `backup` | NFS is not lab-tested | A backup of a jail and a VM by hand; restore of each as new on another member and over the original; keep 2 over three days compressed into three runs; a directory owned by another user refused; a corrupted file refused | **A backup directory on each lab VM** (root-owned, under `/var`); test guests |
+| **9a-4** Web for 9a | `/backups`; replication and backup on the guest pages | – | `web/lab/run.sh` cases for the two pages | Test guests (as 9a-2) |
+| **9b-1** Planned move | `guest.moving`, `guest.owner` (`move`), `guest.activated`; `guest.leave`, `guest.activate`, `guest.to_replica`; the start sweeps; reconciliation's rules; `POST …/move`; `skepctl … move`; the move on the guest pages | HA (`PUT …/ha` 409); failover; set-aside | A jail and a VM moved both ways, running and stopped; the agent or `skep-api` killed between each pair of steps of B11.2 (a time-bounded kill loop); a move refused without quorum (pf) | Test guests; **pf** (the partition-test rule, the prompt says so) |
+| **9c-1** Leases and the start rule | `lease-renew`, `lease-confirm` (B2), the `lease` socket operation and the agent's client with the peer check; the `ha` flag, `guest.ha` with A8's checks; the agent's start rule (A12), hard stop (`KillBhyve`, `HardRemoveJail`), clock-jump rule; `ha_lease`; `GET/PUT …/ha` | Failover (nobody starts a fenced node's guests); HA only with `ha.allow_without_watchdog` until 9c-2 | Each node cut off in turn (pf): its HA test guests stop by the deadline, non-HA ones keep running; the leader's `skep_cluster` killed: no healthy node stops its guests (K5); a stuck agent (`SIGSTOP`) without watchdog: guests keep running (the exception's cost, shown); L1, L9, L16 | Test guests; pf; **the A10 exception set in agent.json on the lab VMs** (a temporary edit, restored; answered, C4 (c)) |
+| **9c-2** Watchdog | `/dev/fido` arm, pat, disarm; the `watchdogd` refusal; `ha_watchdog`; eligibility (A10) | Failover | L2–L8; a stuck agent with an HA guest running resets star within W − S after the deadline | **A watchdog driver on star**: first `kldload ichwd`, falling back to a Proxmox `watchdog:` device on star through garrett, each with its own approval in the step's prompt (answered, C4 (a) then (b)); **an armed watchdog on star**; **resets of star** (each a reboot); smith and langrishe only if Andy adds a device (A19). If neither (a) nor (b) works, that goes back to Andy before 9c-3 is built (C4) |
+| **9c-3** Failover, return, boot (**not merged until L5 and L6 have passed** on a lab host, answered, C4) | Fence times on the leader, `guest.owner` (`failover`), activation and start as `ha` on the target, `ha_stranded`, set-aside and discard (A13), boot start (A14), the returning node's rules; `/ha` page | Recover's pause (9c-4) | star powered off with an HA test guest: started on its target within about two minutes; star back: copy set aside, named, discarded, then replica target; a leader's loss during a failover; a stranded guest (target down); a host reboot: HA guest started after quorum and lease; L15, L18, L19 (Raft timings under load) | **A power-off of star through garrett**; **a reboot of a lab VM** (A14, L18); a time-bounded guest load; the watchdog on star (as 9c-2); pf |
+| **9c-4** Recover and HA | `ha_paused` in the recover and restore transforms, `ha.resume` with its confirmation, `stand-down` (B13); `ha_paused` health; resume on `/ha` and in `skepctl` | – | 8g-2's C6 with HA test guests: recover smith alone, langrishe and star started on their old state reach smith and stand down, their HA guests stop; no failover until the resume; resume refused without every confirmation | pf; service stops and starts on the lab VMs as in 8g-2; test guests |
+
+Every lab prompt also keeps CLAUDE.md's standing rules (the VMs' state
+checked first, `virtual_interrupt_delivery` 0 at the start and the end,
+no `hearst`, blazanov untouched by A19).
+
+**Approvals (answered, C12):** the approvals in the last column are
+given per step in that step's prompt, never once for all. A bridge on
+the lab hosts is Andy's to add; until then the lab's HA guests have no
+NIC, and A8's bridge-name check is covered by unit tests.
+
+---
+
+## Part C — Answers (Andy, 2026-12-07)
+
+These were the design's open points. Each keeps its options, what each
+costs, and the review chat's recommendation as they were put to Andy; he
+answered all fourteen on 2026-12-07 with "yes to all" to the review
+chat's recommendations, and accepted the ADR by sending the prompt of the
+run that recorded them. Points 2, 4, 5 and 6 touched Part A's decisions
+or rested on facts the design could not settle; no answer changes a
+decision of Part A. Each answer names the sections it changed, which are
+marked "(answered, C<n>)" there.
+
+**C1. The stream's path (B8).**
+- (a) **Relay through `skep-api`** on 8445, as the console. Cost: an
+  unprivileged `skep-api` handles guest disk contents in transit, and a
+  compromised one can corrupt a replica unseen (B15). Keeps ADR 0004's
+  rule (the agent listens on a Unix socket only) and A3.
+- (b) **Root to root between agents**, a new agent listener with its own
+  pinned keys. Cost: breaks ADR 0004's rule; a network listener in a root
+  process; a third key per node and its pin distribution.
+- (c) **Relay with end-to-end encryption between the agents** (a key per
+  agent, its pin published in the replicated state by root at init).
+  Cost: a new key and pin type, rotation, and the code; protects contents
+  from `skep-api` in transit (not from root on either end).
+- Recommendation: (a) for 0.3: a compromised `skep-api` already reads
+  and changes guest data through ordinary operations as any user (ADR
+  0013 B2, amendments 8–10). (c) as hardening in the backlog.
+- **Answer (Andy, 2026-12-07): (a)**, the relay through `skep-api` on
+  8445, with the risk stated: an unprivileged `skep-api` handles guest
+  disk contents in transit, and a compromised one can corrupt a replica
+  unseen. (c) goes to the backlog (`docs/backlog.md`). Changed: B8, B15.
+
+**C2. How a leader confirms its leadership for a grant (B2; the brief
+corrected).** The brief assumed `raft.VerifyLeader`; the library's
+source shows a deposed leader can pass it after a newer leader's
+election (design facts 2.5).
+- (a) **Skep's confirmation round** (`lease-confirm`, B2). Cost: a new
+  peer operation and about one or two rounds of one RPC per voter per 5 s;
+  safety argued from the library's term rules without timing.
+- (b) **`VerifyLeader` and a longer wait:** a new leader assumes L + D.
+  D is not bounded with pipelining (design facts 2.3), so Skep's transport
+  would have to refuse pipelining (D = 10 s, the RPC timeout). Cost:
+  replication without pipelining; a fence 10 s later after every leader
+  change (failover after a leader's loss ≤ X + 119 s); safety resting on
+  a library timeout.
+- (c) **Grants in the log.** Cost: with R = 5 s, about 52000 entries a
+  day in a three-node cluster, each in every node's cluster audit (ADR
+  0013 B10); or a low rate with a long lease, which misses A11's minute.
+- Recommendation: (a). No decision of Part A changes.
+- **Answer (Andy, 2026-12-07): (a)**, Skep's own round, `lease-confirm`.
+  Changed: Summary, B2.
+
+**C3. Whether user snapshots travel (B7.4, B11).**
+- (a) **Never:** replication sends only replication snapshots (`-i`);
+  after a failover the guest has no snapshots on its new node; a move is
+  refused while the guest has user snapshots unless the operator asks for
+  them to be discarded with the old copy. Cost: snapshots do not survive a
+  move or failover. Simple and plain.
+- (b) **Those taken since the last copy** (`-I`): snapshots newer than
+  the replica's base travel; older ones never. Cost: a partial set that
+  is hard to explain; snapshot rows in the replica record; clones of
+  snapshots on the target.
+- (c) **All:** a full re-seed whenever the set changes. Cost: full
+  streams of every guest with snapshots.
+- Recommendation: (a) for 0.3. (The brief proposed "no" for replication
+  and "yes" for a move; a move can carry only the snapshots newer than the
+  replica's base without a full send, which is (b)'s partial set.)
+- **Answer (Andy, 2026-12-07): (a)**, they never travel. A move is
+  refused while the guest has user snapshots unless the operator asks for
+  them to be discarded; after a failover the guest has none on its new
+  node (they are in the set-aside copy until it is discarded). Changed:
+  B7.4, B7.6, B11.2, "What 0.3 will not have".
+
+**C4. The watchdog facts still to be confirmed, and the device on star
+(A10, A19).** Nothing about `watchdog(4)` is in the repository (design
+facts 4): the ioctl, the timeout's form, whether `ichwd` attaches on a
+q35 machine, whether an unpatted watchdog resets a Proxmox VM, whether
+the timer survives the arming process (L3–L8).
+- (a) **`kldload ichwd` on star** (q35's built-in TCO timer), if it
+  attaches. Cost: a module load (approval); for real use a `loader.conf`
+  line (Andy).
+- (b) **A Proxmox `watchdog:` device on star** through garrett. Cost: a
+  Proxmox change (approval) and a FreeBSD driver for that device, not
+  confirmed.
+- (c) **A10's exception on the lab** for 9c-1 only, until (a) or (b)
+  works. Cost: 9c-1's lab shows the unsafe case only.
+- Recommendation: (c) for 9c-1, then (a), falling back to (b), in 9c-2.
+  Also put to Andy: A10 says "a working watchdog"; Skep can check only
+  that the driver accepts an arm, not that it resets the host without
+  resetting it. The design takes "working" to mean "armed successfully,
+  no `watchdogd`, and the operator has tested the reset once per host
+  model" (B5). If the reset (L5) or the survival of the timer (L6) fails
+  on the lab, B16.1 does not hold with the watchdog alone, and 9c-3 must
+  not merge until it does.
+- **Answer (Andy, 2026-12-07): (c)**, the A10 exception for step 9c-1,
+  **then (a)** `kldload ichwd` on star, **falling back to (b)** a Proxmox
+  watchdog device, in step 9c-2, each with its own approval in that
+  step's prompt. "Working" means what B5 says (armed successfully, no
+  `watchdogd`, the reset tested once per host model by the operator).
+  **The gate stands: step 9c-3 is not merged until an unpatted watchdog
+  has reset a lab host (L5) and the timer has survived the arming process
+  (L6). If neither (a) nor (b) can be made to work on the lab, that goes
+  back to Andy before 9c-3 is built.** Changed: A10 (a note), B5, B16.1,
+  B18, B20.
+
+**C5. Agent restarts and host shutdown with HA guests running (B5).** An
+armed watchdog is not patted while the agent is down.
+- **Upgrade** (`skep-setup upgrade` restarts the agent): (a) the upgrade
+  refuses while HA guests run on the node ("move or stop them first");
+  cost: an HA node's upgrade needs its HA guests moved first, which 9b
+  provides. (b) Allow it, relying on the agent being back within W; cost:
+  a slow restart resets the host (safe, abrupt).
+- **Host shutdown:** (a) the agent, at its stop, stops its HA guests
+  gracefully (without changing `meant_to_run`, so A14 starts them after
+  the boot), then disarms; cost: the shutdown waits for the guests'
+  graceful stop within its timeouts (`rcshutdown_timeout` 90 s,
+  `kern.init_shutdown_timeout` 120 s, lab facts S). (b) The agent leaves
+  the watchdog armed; cost: a reset during a slow shutdown. What FreeBSD's
+  shutdown does to bhyve and jails with Skep's rc order is to be confirmed
+  on the lab (L18).
+- Recommendation: (a) and (a). This touches A10 ("a stuck agent means a
+  host reset"): a **stopped** agent is treated by these rules, not by a
+  reset.
+- **Answer (Andy, 2026-12-07): (a) and (a).** `skep-setup upgrade`
+  refuses while HA guests run on the node; at a host shutdown the agent
+  stops its HA guests gracefully without changing `meant_to_run`, then
+  disarms. **And a backlog row (review fix F4):** a node-level "HA
+  suspended for an upgrade", so that an HA node can be upgraded without
+  stopping or moving its guests. Changed: A10 (a note), B4 (review fix
+  F3's bullet), B5, B18 (L18), Consequences.
+
+**C6. `stand-down` and Andy's decision 3 of 2026-12-03 (B13).** A15
+requires that "a dropped host that hears from a kept member stops its
+cluster service and its HA guests". The existing removed notice cannot
+do it in the dropped-majority case: it carries no epoch and is believed
+only when no node accepts the key (design facts 7).
+- (a) **`stand-down`** with the sender's epoch, acted on when the epoch
+  is higher and the receiver is not kept. Cost: **decision 3 changes**
+  for this one message (the epoch is checked on the wire, kept to
+  dropped, only to stop); a compromised member can stand a healthy member
+  down with an invented epoch (within B2's trust domain).
+- (b) **Keep decision 3:** no epoch on the wire. Cost: A15's sentence
+  cannot be carried out; dropped hosts that reach the kept side keep
+  their old cluster running, and only the pause and the procedure protect.
+- Recommendation: (a). Put to Andy because it changes his decision 3.
+- **Answer (Andy, 2026-12-07): (a).** Andy's decision 3 of 2026-12-03 is
+  changed for this one message: the epoch is checked on the wire, kept to
+  dropped, only to stop. ADR 0013 records it with one sentence at
+  decision 3 (review fix F5). Changed: B13, Consequences;
+  `0013-clustering.md` (one sentence).
+
+**C7. The numbers (B3).** The brief's R = 10 s, L = 30 s, M = 30 s become
+R = 5 s, L = 35 s, M = 25 s, so that a leader change of up to 10 s does
+not stop a healthy node's HA guests (K5) while L + M stays a minute (A11).
+Options: (a) as proposed; (b) the brief's numbers, accepting that a leader
+change longer than about 3 s stops HA guests on healthy nodes; (c) longer
+L and M, beyond "about a minute". Recommendation: (a); revisit after L19
+(Raft timings under load) in 9c-3.
+- **Answer (Andy, 2026-12-07): (a)**, R 5 s, L 35 s, M 25 s; revisit
+  after L19. Changed: B3, B14.
+
+**C8. One target per guest (A4, B6).** The brief's "first eligible in the
+guest's order" assumed several eligible members; A4 names one target, so
+the failover goes to it or the guest is stranded. Options: (a) one target
+in 0.3, as A4; (b) several targets (several replicas per guest). Cost of
+(b): streams and storage multiplied, an order to choose from.
+Recommendation: (a); several targets in the backlog.
+- **Answer (Andy, 2026-12-07): (a)**, one target per guest in 0.3;
+  several targets in the backlog. Changed: B6.
+
+**C9. A stop without quorum and `meant_to_run` (B4).** A12 lets a node
+without quorum stop an HA guest, but the stop cannot be replicated until
+quorum returns; if the node is fenced first, the guest is started
+elsewhere. Options: (a) accept and document, recommended; (b) refuse
+stops of HA guests without quorum, which contradicts A12. No change to
+A12 proposed.
+- **Answer (Andy, 2026-12-07): (a)**, a stop without quorum can be
+  overridden by a failover; accepted and documented. Changed: A12 (a
+  note), B4, Consequences.
+
+**C10. MAC addresses across the cluster (B7.6).** Options: (a) the
+target refuses a replica whose MAC clashes with one of its guests at the
+first copy, and an activation re-checks (recommended for 0.3); (b) a
+cluster-wide MAC registry in the replicated state (a new field per
+guest). Cost of (b): a new entry version for every guest create.
+- **Answer (Andy, 2026-12-07): (a)**, the target checks MAC clashes at
+  the first copy and at activation; a cluster-wide registry is backlog.
+  Changed: B7.6.
+
+**C11. Media attached to a replicated VM (B7.6).** Options: (a) dropped at
+activation and audited (recommended); (b) replication refused while media
+is attached. Cost of (b): an install medium blocks HA until detached.
+- **Answer (Andy, 2026-12-07): (a)**, media attached to a replicated VM
+  is dropped at activation and audited. Changed: B7.6.
+
+**C12. Lab approvals.** B20 lists, per step, the approvals today's rules
+do not give: the raise of the lab cluster to level 2, a 0.2 package on a
+lab VM, test guests, backup directories, the A10 exception in agent.json,
+pf, a watchdog driver or device on star, an armed watchdog and resets of
+star, a power-off of star through garrett, a reboot of a lab VM, a guest
+load. **A bridge on the lab hosts** is needed for A8's bridge-name check
+with guests that have NICs; until then the lab's HA guests have no NIC and
+the check is covered by unit tests. Recommendation: one approval list per
+step's prompt, as A19 says.
+- **Answer (Andy, 2026-12-07):** lab approvals are given per step in
+  that step's prompt. A bridge on the lab hosts is Andy's to add; until
+  then the lab's HA guests have no NIC. Changed: B20.
+
+**C13. The frozen host (B5).** A host frozen and thawed runs its HA guests
+again for up to about Q + 5 s ≈ 6 s before the agent stops them, and if
+the others started them meanwhile both run. Options: (a) accept and
+document (recommended for 0.3; the case needs a hypervisor pause of the
+host); (b) shorten Q and the stop (milliseconds are not reachable with a
+force power-off of 5 s). L2 and L8 measure it.
+- **Answer (Andy, 2026-12-07): (a)**, accepted and documented. Changed:
+  B5, Consequences.
+
+**C14. The refinement of A17 (B1).** The brief refined A17's "one direct
+channel between `skep-cluster` and its own node's agent" to: the agent
+asks `skep-cluster` (its existing Unix socket, root admitted by peer
+credentials), and nothing calls the agent for the lease. It was put to
+Andy in A17 as a refinement to confirm, not with options; the accepted
+risk is A17's, unchanged.
+- **Answer (Andy, 2026-12-07):** the refinement is confirmed: the
+  agent asks `skep-cluster`; nothing calls the agent for the lease.
+  Changed: Part A's introduction, A17, B1.
+
+### What 0.3 will not have
+
+- Live migration; shared storage.
+- Power fencing (IPMI, Proxmox's API, PDUs); a witness; two-node HA.
+- More than one replication target per guest; replication of guests in a
+  directory pool or under an encrypted dataset.
+- User snapshots carried by replication or a move (answered, C3).
+- Automatic move back after a failover; automatic discard of a set-aside
+  copy.
+- A plain "start at boot" flag for guests not under HA; restart of a
+  guest that failed or crashed.
+- A backup server, incremental backups, encryption of backups by Skep,
+  deletion of backups through the API, resumable streams.
+- Settings for the lease, margin, watchdog or renewal times.
+- Cluster-wide MAC uniqueness beyond the target's check.
+- Protection of replica streams from a compromised `skep-api`.
+- Fencing of dropped hosts that never reach a kept member.
+
+## Consequences
+
+- Skep can restart a lost node's guests elsewhere, losing at most one
+  replication interval's writes, and says so in its interface and
+  documentation.
+- For the first time a Skep process starts guests without a user's
+  request (actor `ha`), and the agent stops guests on its own (the fence).
+  Both are audited.
+- The agent learns one thing from the cluster besides maintenance: its
+  lease, from `skep-cluster` directly (A17), never from `skep-api`.
+- A host with HA guests depends on a watchdog that Skep cannot test
+  without resetting the host.
+- A node whose `skep_cluster` is stopped, or has crashed, for longer than
+  L − S (25 s) hard-stops its running HA guests, and after its fence time
+  they are started on their targets from the last copy: stopping
+  `skep_cluster` on such a node is a failover with data loss, not a
+  pause. The documentation and the health check `ha_lease` say so;
+  `skep-setup upgrade` refuses while HA guests run on the node (C5)
+  (review fix F3).
+- Operators must keep bridge names consistent across members for HA
+  guests with NICs, and must copy backup files to the member where they
+  restore.
+- Andy's decision 3 of 2026-12-03 changes for one message, `stand-down`,
+  kept to dropped, only to stop (answered, C6); ADR 0013 says so.
+- A compromised `skep-api` can read and corrupt replica streams in
+  transit (answered, C1); stream encryption between the agents is in the
+  backlog.
+- Accepted and documented limits: an operator's stop without quorum can
+  be overridden by a failover (C9); a frozen and thawed host can run its
+  HA guests beside their new copies for about 6 s (C13); one target per
+  guest (C8); user snapshots do not survive a move or a failover (C3).
+- An HA node is upgraded only after its HA guests are moved or stopped
+  (C5); a node-level suspension is in the backlog.
