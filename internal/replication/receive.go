@@ -41,6 +41,7 @@ func (s *Service) Receive(ctx context.Context, conn Conn, who Caller, guestID st
 		Action: "replica.receive", ResourceType: ResourceReplica, ResourceID: guestID}
 	var hdr Message
 	var bytes int64
+	opened := false
 	err := func() error {
 		var err error
 		if hdr, err = readMsg(ctx, conn); err != nil {
@@ -54,6 +55,7 @@ func (s *Service) Receive(ctx context.Context, conn Conn, who Caller, guestID st
 		if err := s.opts.Audit.Write(ctx, entry); err != nil {
 			return err
 		}
+		opened = true
 		release, err := s.openReceive(guestID, cancel)
 		if err != nil {
 			return err
@@ -77,7 +79,7 @@ func (s *Service) Receive(ctx context.Context, conn Conn, who Caller, guestID st
 	default:
 		conn.Close(true)
 	}
-	if entry.Phase != "" && entry.ActorID != "" {
+	if opened {
 		actx, acancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer acancel()
 		if err := s.opts.Audit.Write(actx, entry); err != nil {

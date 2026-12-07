@@ -52,7 +52,7 @@ const socket = "/var/run/skep/agent.sock"
 
 func main() {
 	if len(os.Args) < 2 {
-		fail(errors.New("usage: replprobe send|receive|replicas|discard|join ..."))
+		fail(errors.New("usage: replprobe send|receive|replicas|discard|join [flags]"))
 	}
 	ctx := agentproto.WithCaller(context.Background(), agentproto.Caller{ActorID: "lab-9a2a", ActorName: "lab-9a2a", RequestID: "replprobe"})
 	var err error
@@ -254,8 +254,7 @@ func replicas(ctx context.Context, args []string) error {
 	} else {
 		var r models.Replica
 		r, err = c.Replica(ctx, *id)
-		var me *models.Error
-		if *baseOnly && errors.As(err, &me) && me.Code == "not_found" {
+		if *baseOnly && errors.Is(err, models.ErrNotFound) {
 			fmt.Println("null")
 			return nil
 		}
