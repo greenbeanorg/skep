@@ -27,6 +27,12 @@
   `join-levels`, the refused snapshot in health, `up_to_date`, the two
   permissions, Skep's own actors), with the review chat's fixes F1 to F3
   worked in. The passages it changes are marked "Amended (amendment 1)".
+- **Amendment 2 (2026-12-07)** is **Proposed**: step 9a-2a as built,
+  replication's agent half (the owner's `guest.replicate`, the receiver,
+  the `replicas` table, `guest.replica.discard`, `replication.pool`),
+  from Andy's six decisions of 2026-12-07 and the step's fixed decisions,
+  with the lab's answers to L10 to L14. The passages it changes are
+  marked "Amended (amendment 2)". It waits for Andy's acceptance.
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
   (code, documents, library; cited "probe facts X.n"),
@@ -480,6 +486,14 @@ proposed, with `details.reason`):
 | `moving` | "the guest is being moved" |
 | `level` | "the cluster is at feature level 1; raise it to 2 first" |
 
+**Amended (amendment 2):** the agent refuses, before any change,
+`directory_pool` and `encrypted` (texts as above, naming the pool or the
+dataset), an unknown guest (`not_found`), a VM whose ZFS disks are not
+all in one pool or that has none (`invalid`), and a third replication on
+one agent (`busy`). `target_not_member`, `target_is_owner`, `moving` and
+`level` are `skep-api`'s and the cluster's checks (step 9a-2b). The
+receiver's own refusals are in amendment 2, section 3.
+
 #### B7.2 Where a replica lives
 
 - On the target, under a new subtree **`<pool>/<root>/replica/<guest-id>`**
@@ -511,6 +525,18 @@ uses `-F` (no rollback or destroy on the target): an increment that does
 not apply to the replica fails, and the replica is sent again in full
 (B7.5).
 
+**Amended (amendment 2):** the lab answered (L11, L14; lab facts Z2, Z4,
+Z6). A filesystem is received with `-u -o canmount=off -o readonly=on -o
+exec=off -o setuid=off -o devices=off -o skep:replica_of=<id> -x
+mountpoint -x sharenfs -x sharesmb`; a volume with `-u -o readonly=on -o
+volmode=none -o skep:replica_of=<id>` (the filesystem properties are
+refused on a volume; the three `-x` only print warnings). A plain send
+carries no property. Before an increment, a replica dataset whose newest
+snapshot is not the base is rolled back to it (`zfs rollback -r`, the only
+rollback a replica gets): ZFS 2.4.2 accepted an increment onto a later
+empty snapshot and skips a snapshot it already has with exit 0, so the
+receiver checks each received snapshot's GUID against the header.
+
 #### B7.4 Snapshots, first copy and increments
 
 1. **First copy:** the owner's agent makes `@skep-repl-1` (recursive, as
@@ -526,6 +552,10 @@ not apply to the replica fails, and the replica is sent again in full
    replication snapshots older than the new base, keeping exactly one
    (the base). A replication snapshot is never shown as a user snapshot and
    never offered for rollback or clone.
+   **Amended (amendment 2):** a rollback of a replicated guest is allowed
+   (Andy's decision 3): it destroys the replication snapshots newer than
+   its target, without `destroy_newer`, names them in its result and audit,
+   and the next run is a full copy. A delete releases the holds first.
 4. **The base is held** with `zfs hold skep-repl` (proposed) on both sides
    while it is the base, released when a newer base exists, so that a
    destroy by hand fails instead of breaking the chain. **To be confirmed
@@ -549,6 +579,13 @@ renames the old one away and the new one into place (B11's crash rules
 apply to the two renames). Until then `replica_ready` stays as it was:
 an old complete replica is better than none for HA, and status says how
 old it is.
+
+**Amended (amendment 2):** "stale" is not built (status is 9a-2b). The
+owner does not decide that a chain is broken: each run is told the
+target's base, and sends an increment only when that base equals one of
+its replication snapshots in name, dataset list and every GUID; otherwise
+a full copy. A full copy over a ready replica needs room for two copies on
+the target (Andy's decision 5).
 
 #### B7.6 The definition travels with each copy
 
@@ -1669,6 +1706,11 @@ Every route takes `?node=` as every guest route does (ADR 0013 amendment
 
 Each carries `details.reason` with the reasons named in its section.
 
+**Amended (amendment 2):** also `replication_failed` (no HTTP status: a
+task's error only), reasons `not_attached`, `stream_ended` and
+`outcome_unknown`; `replication_refused` also carries the receiver's
+reasons.
+
 #### B17.7 Agent tasks and internal routes (proposed)
 
 | Task / route | Caller | What |
@@ -1685,6 +1727,14 @@ Each carries `details.reason` with the reasons named in its section.
 | `GET /internal/v1/ha` | API account, root | Lease deadline, watchdog state, boot time, set-aside copies, replicas with their base |
 
 Root keeps the access it has today; none of these is open to root only.
+
+**Amended (amendment 2):** as built, the routes are `POST
+/internal/v1/replications` (submits `guest.replicate`), `GET
+/internal/v1/replications/{task_id}/send` (the source's stream, attached
+once), `GET /internal/v1/replicas`, `GET` and `DELETE
+/internal/v1/replicas/{id}` (the record; the discard) and `GET
+/internal/v1/replicas/{id}/receive`, each open to root and the API account;
+the actor is the caller's.
 
 #### B17.8 Host operations and commands (new, all by absolute path, no shell, every dataset name through the confinement)
 
@@ -1751,6 +1801,12 @@ fix F2, B4) and `ha_state` (`activating`, `leaving` or NULL) on
 dataset, base snapshot and GUID, definition JSON, received at) and
 `set_aside` (guest ID, dataset, definition JSON, set aside at, reason).
 No change to existing columns.
+
+**Amended (amendment 2):** `replicas` as built (migration 0007): guest ID,
+kind, state (`receiving`, `ready`, `replacing`), base (the snapshot's name
+and a GUID per dataset), definition, MAC addresses, pending (the copy a
+replacement installs), origin node, received at, bytes. The dataset is
+derived from the guest ID and not stored.
 
 ### B18. What is to be confirmed on the lab
 
@@ -2217,3 +2273,140 @@ level 2, and the two 0.2 cases on the lab (a 0.2 host refused at level 2, a
 A node whose **only** snapshots on disk are above its level does not start
 (the library cannot restore any); that shows in the service's start error,
 not in health.
+
+## Amendment 2 (2026-12-07, Proposed)
+
+**Status: Proposed.** Written with the build of step 9a-2a, replication's
+agent half, from Andy's six decisions of 2026-12-07 and the step's fixed
+decisions (Andy, 2026-12-07, by sending its prompt). It waits for Andy's
+acceptance; until then nothing here is decided beyond those decisions.
+The facts it rests on are in
+[0014-evidence/9a2a-facts-20261207.md](0014-evidence/9a2a-facts-20261207.md)
+(part 1, the code; part 2, the lab's ZFS answers). The passages it changes
+are marked "Amended (amendment 2)".
+
+### 1. Andy's decisions of 2026-12-07
+
+1. 9a-2 is built in two steps: 9a-2a (the agents' half, this amendment)
+   and 9a-2b (`skep-api` and the cluster).
+2. L10 to L14 are confirmed on the lab before any product code (done:
+   section 4).
+3. A rollback of a replicated guest is allowed; it destroys the newer
+   replication snapshots, and the next run is a full copy.
+4. A "replicate now" action exists (9a-2b).
+5. A stopped guest is replicated like a running one; there is no bandwidth
+   limit; a full copy after a broken chain needs room for two copies on the
+   target.
+6. The lab uses its own test guests (`repl-j1`, `repl-j2` from `lab-tpl`).
+
+### 2. What step 9a-2a builds
+
+- **The piped runner** (`hostops.StreamRunner`): one command whose
+  standard output is copied to a writer, or whose standard input is read
+  from a reader; an absolute path, no shell, the same environment as every
+  command, the first line of standard error in the failure, no time limit
+  of its own, killed and waited for on cancel. `Run` and its callers do not
+  change.
+- **Names:** `ReplicaParent` (`<pool>/<root>/replica`, created with
+  `canmount=off`) and `ReplicaDataset` (`<id>`, `<id>.next`, `<id>.old`),
+  built from a valid guest ID only; `skep-repl-<n>` and its parser;
+  `IsReplicationSnapshot` (the name form, `skep:replication` naming the
+  guest, and no `skep:snapshot_id`). The dataset listing gained `guid`,
+  `userrefs`, `skep:replication` and `skep:replica_of`.
+- **`guest.replicate`** (resource `replication/<guest-id>`, so a start or
+  a stop of the guest is never held up): B7.1's refusals, the replication
+  snapshot (`n` = the largest of the owner's numbers and the named base's,
+  plus one), an increment only from a base equal to an owner snapshot,
+  `zfs send -nP` sizes, a 60 s wait for the stream, then B8's message
+  order (section 3) and one of three outcomes: (a) accepted with the new
+  base, the new snapshot held and every other replication snapshot
+  released and destroyed; (b) a refusal, or an end before the sender's
+  last message, the new snapshot destroyed and the old base kept with its
+  hold; (c) an end after the last message without a verdict, both kept and
+  held, `outcome_unknown` (the next run's named base decides, and its
+  outcome (a) removes the rest). An agent restart is (c) or (b) by where it
+  fell; no run leaves a snapshot that the next accepted run does not
+  remove. Cancellable everywhere; a cancel is (b) before the last message
+  and (c) after it.
+- **The receiver** (`GET /internal/v1/replicas/{id}/receive`): the header
+  checks, its refusals, "go"; each dataset checked against its byte count
+  and SHA-256 (the last chunk is held back until the check, so a mismatch
+  cuts the stream short and ZFS keeps nothing, lab facts Z5) and its new
+  snapshot's GUID against the header. A full copy goes into `<id>.next`
+  and is installed in steps R1 to R5 (record `replacing`; `<id>` →
+  `<id>.old`; `.next` → `<id>`; hold and `ready`, then the verdict;
+  destroy `.old`), each durable before the next, with a sweep at the
+  agent's start and before every receive and a crash table in
+  `internal/replication/sweep.go` with one test per row. An increment
+  goes into `<id>` without `-F` (section 4, L14).
+- **`guest.replica.discard`**: ends an open receive, releases the holds,
+  destroys `.next`, `.old` and `<id>` (each only when its
+  `skep:replica_of` names the guest), deletes the record; refused while
+  the node holds the guest itself.
+- **`replication.pool`** in agent.json (B17.9): default the first pool
+  of `storage.pools`; a value not there, or a directory pool, is a start
+  error in plain words; without a ZFS pool the agent starts and refuses
+  every receive. Skep never writes the key.
+- **The guard** (D10): start, stop, restart, force-stop and the console
+  never wait for a replication; a delete, a rollback and a disk removal
+  end a running one first, as a cancel by their own actor.
+- **Replication snapshots hidden** (B7.4 point 3): the inventory lists
+  them with their guest as owner (never "a snapshot Skep did not take"),
+  and replicas as Skep's; the snapshot lists, the rollback and clone
+  choices, the snapshot limit and a removed disk's snapshot check leave
+  them out; a rollback destroys the newer ones and names them
+  (`replication_snapshots_destroyed`); a delete of a VM, a jail or a disk
+  releases their holds first.
+
+### 3. Differences from Part B, and why
+
+| Part B | As built | Why |
+|---|---|---|
+| B8: the stream goes owner's agent → `skep-api` → 8445 → `skep-api` → target's agent | Each agent serves its end on its socket; in this step the lab driver joins them | The relay is 9a-2b (decision 1); the agents' half does not depend on it |
+| B17.7: callers the API account | Root and the API account, the actor the caller's | The lab driver runs as root on the hosts; skep-api will call as the API account |
+| B17.7 names only the receive route | Six routes (B17.7, amended) | The task needs a submission route, the source needs its stream, and the records need reading and a discard |
+| B7.1's reasons | The agent's: `directory_pool`, `encrypted`, `invalid` (a VM whose ZFS disks are not in one pool, or none), `busy`; the receiver's: `is_owner`, `no_replica_pool`, `base_mismatch`, `mac_in_use` (a full copy), `busy` (one open receive per guest, four per node), `checksum`, `receive_failed`, `invalid` | The other B7.1 reasons are the cluster's (9a-2b); the receiver's come from D12 |
+| B17.6: one code | Also `replication_failed` (`not_attached`, `stream_ended`, `outcome_unknown`) | A failure after the run started is not a refusal |
+| B7.3: forms to be confirmed | Two forms (section 4) | The filesystem properties are refused on a volume (Z6) |
+| B7.3: an increment that does not apply fails | A replica dataset with a snapshot after the base is rolled back to it first; GUIDs are checked after each dataset | Z4: ZFS 2.4.2 accepts an increment onto a later empty snapshot and skips a snapshot it has with exit 0 |
+| B7.4 point 3: never offered for rollback | A rollback of the guest destroys the newer ones | Andy's decision 3 |
+| B7.5: "stale" in status | Not built; each run is told the target's base | Status is 9a-2b |
+| B17.12: `replicas` columns | Section 2 and B17.12 (amended) | The steps of a replacement and the three outcomes need the state and the pending copy; the dataset follows from the ID |
+| B7.6: the target checks MACs at the first copy | Done for a full copy, against this node's guests only | A cluster-wide registry is in the backlog (C10) |
+
+### 4. The lab's answers (L10 to L14)
+
+From [9a2a-facts part 2](0014-evidence/9a2a-facts-20261207.md), ZFS
+2.4.2 on FreeBSD 15.1-p7, smith, langrishe and star:
+
+- **L10 (Z1):** a jail's dataset (a clone of its template) sent in full is
+  received without an origin (`origin -`), on another pool name too.
+  Confirmed.
+- **L11 (Z2, Z6):** a plain send carries no property. A filesystem:
+  `zfs receive -u -o canmount=off -o readonly=on -o exec=off -o setuid=off
+  -o devices=off -o skep:replica_of=<id> -x mountpoint -x sharenfs -x
+  sharesmb <target>`, every property `local`, not mounted. A volume:
+  `zfs receive -u -o readonly=on -o volmode=none -o skep:replica_of=<id>
+  <target>`, no device node; `volmode=dev` makes it (activation, later).
+- **L12 (Z5):** a full or incremental stream cut short leaves nothing and
+  no resume token; the whole stream then succeeds.
+- **L13 (Z3, Z7):** `zfs hold` makes `destroy` and `destroy -r` fail
+  ("it's being held"); `release` lets them; a rename carries holds and
+  children; received snapshots keep the sender's GUID.
+- **L14 (Z4):** an increment without `-F` into the read-only, never
+  mounted copy succeeds and changes no other dataset. **Not as expected:**
+  it was also accepted with a later snapshot taken by hand on the copy
+  (with no change in it), and a stream of a snapshot the copy has is
+  skipped with exit 0. Neither contradicts D14; whether a replica whose
+  data differs refuses an increment was not shown (no allowed step makes a
+  copy writable). Backlog.
+
+### 5. Not built
+
+`skep-api`'s scheduler and relay; the writers of `guest.replication` and
+`guest.replica_ready`; the "replicate now" action; the `replication`
+health check; the public routes, `skepctl` and the web pages; activation
+(`volmode=dev`, the definition into guest rows, the MAC, firmware and
+media rules of B7.6); moves, HA and backups. VM replication with zvols,
+the MAC refusal and the directory-pool and encryption refusals are unit
+tested only (the lab's guests are jails on unencrypted ZFS).

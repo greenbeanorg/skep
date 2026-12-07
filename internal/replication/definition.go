@@ -79,7 +79,7 @@ func (s *Service) loadGuest(ctx context.Context, kind, id string) (guest, error)
 		}
 		if s.opts.Ops.Conf.IsDirectory(c.Pool) {
 			return g, models.ReplicationRefused(models.ReasonDirectoryPool,
-				"the container is in the directory pool "+c.Pool+", which has no snapshots; only ZFS pools replicate", nil)
+				"the container is in the directory pool "+c.Pool+"; only guests on ZFS pools can be replicated", map[string]any{"pool": c.Pool})
 		}
 		return g, nil
 	}
@@ -95,7 +95,7 @@ func (s *Service) loadGuest(ctx context.Context, kind, id string) (guest, error)
 			g.def.Media = add(g.def.Media, d.Media)
 		case d.PoolType == hostops.PoolKindDirectory || s.opts.Ops.Conf.IsDirectory(d.Pool):
 			return g, models.ReplicationRefused(models.ReasonDirectoryPool,
-				"the virtual machine has a disk in the directory pool "+d.Pool+", which has no snapshots; only ZFS pools replicate",
+				"the VM has disks in the directory pool "+d.Pool+"; only guests on ZFS pools can be replicated",
 				map[string]any{"pool": d.Pool})
 		default:
 			pools = add(pools, d.Pool)

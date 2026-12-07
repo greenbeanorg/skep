@@ -140,7 +140,7 @@ func (s *Service) runReplicate(ctx context.Context, task tasks.Task, report task
 	for _, d := range tree.Datasets {
 		if d.Encryption != "" && d.Encryption != "off" {
 			return nil, failure(models.ReplicationRefused(models.ReasonEncrypted,
-				"the guest's dataset "+d.Name+" is encrypted; encrypted guests are not replicated", map[string]any{"dataset": d.Name}))
+				"the dataset "+d.Name+" is encrypted; encrypted guests cannot be replicated in this version", map[string]any{"dataset": d.Name}))
 		}
 	}
 

@@ -102,6 +102,25 @@ alone.
 back to 0.2 by package alone works while no member's cluster audit holds a
 `cluster.feature_level` entry.
 
+## To a 0.3 development build with replication: `agent.db` migration 0007
+
+The agent adds the `replicas` table to `agent.db` (migration 0007) at its
+first start on the new build. `skep-setup upgrade` takes the database
+backups first (keep them: `-keep 50`).
+
+- **Going back** to a build without replication needs the `agent.db`
+  backup taken before the upgrade: an older agent refuses a database at a
+  version it does not know ("migrations: database is at version 7
+  (replicas) but this binary only knows 6; refusing to run against a newer
+  schema").
+- **`replication.pool`** in `agent.json` is optional and Skep never writes
+  it. If you set it, remove it before going back: an older agent refuses
+  to start with a key it does not know.
+- Replicas and replication snapshots a host holds stay on its pools after
+  going back; they are under `<pool>/<dataset_root>/replica` and named
+  `@skep-repl-<n>`, held with the tag `skep-repl`. Remove them with
+  `zfs release` and `zfs destroy` if they are not wanted.
+
 ## To step 8f-1 or later: the drain and the cluster-store backup
 
 Nothing to do by hand; one node at a time, as always. In the **first**

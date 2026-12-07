@@ -520,6 +520,59 @@ skep-agent
 - **No API field, no configuration key, no migration.** The program is
   derived from the NIC as recorded; node IDs are read, not stored.
 
+## Replication: the agent half
+
+Milestone 9 ([ADR 0014](../decisions/0014-ha-and-backup.md) B7, amendment
+2). A guest's datasets are copied to another node as a **replica**: a
+copy that is never mounted, never started and never shown as a guest. The
+two agents do the work; what joins their streams (in this build, a lab
+driver; later `skep-api` over the node-to-node channel) only copies
+messages.
+
+```
+owner's skep-agent                               target's skep-agent
+  guest.replicate (task, resource                  GET /internal/v1/replicas/{id}/receive
+    replication/<guest-id>)                          header checks and refusals, "go"
+  @skep-repl-<n>, recursive,                         zfs receive -u -o ... into
+    skep:replication=<guest-id>                        <pool>/<root>/replica/<id>[.next]
+  zfs send [-i @skep-repl-<m>] per dataset           byte count and SHA-256 per dataset,
+  GET /internal/v1/replications/{task}/send          GUID of the received snapshot
+        |  header, go, begin, data (1 MiB), end, ..., last, verdict  |
+        +-------------- joined by the caller (relay) ----------------+
+```
+
+- **Names** come only from the confinement: `OwnerDataset` on the owner,
+  `ReplicaDataset` (`<pool>/<root>/replica/<guest-id>`, `.next`, `.old`) on
+  the target, each built from a valid guest ID. Every dataset of a replica
+  carries `skep:replica_of=<guest-id>`, and every command checks it first;
+  every dataset of the owner's tree carries the guest's owner property.
+- **Commands** run through `hostops` by absolute path; zfs send and receive
+  use the piped runner (`StreamRunner`): the stream is never held in memory
+  and a cancel kills the command. Never `receive -F` or `-s`, `send -R`,
+  `-p` or `-c`, `destroy -R` or `promote`.
+- **The base** is the last snapshot both sides hold: its short name and a
+  ZFS GUID per dataset. It is held (`zfs hold skep-repl`) on both sides
+  and released only when a newer base replaces it. An increment is sent
+  only from a base equal on both sides; anything else is a full copy.
+- **A full copy** is received into `<id>.next` and installed in steps
+  (record `replacing`, `<id>` → `<id>.old`, `.next` → `<id>`, hold and
+  `ready`, destroy `.old`), each durable before the next; a sweep at start
+  and before each receive finishes or undoes what a crash left (the table
+  is in `internal/replication/sweep.go`). **An increment** goes into
+  `<id>`, after bringing back to the base any dataset with a later snapshot.
+- **The records** are the `replicas` table of `agent.db` (migration 0007):
+  state, base, the guest's definition (its row, disks, NICs, MACs,
+  bridges, a VM's UEFI variables) and the bytes of the last copy.
+  `GET /internal/v1/replicas` adds `missing_bridges`.
+- **Guests:** start, stop, restart, force-stop and the console never wait
+  for a replication. A delete, a rollback and a disk removal end a running
+  one first, as a cancel. Replication snapshots are hidden from snapshot
+  lists and rollback and clone choices; a rollback destroys the newer ones,
+  a delete releases their holds.
+- **Limits:** two `guest.replicate` tasks per agent, four open receives,
+  one per guest. Writes are bounded by 30 s, and a stream silent for 60 s
+  ends.
+
 ## FreeBSD validation status
 
 Validated means it ran on FreeBSD 15.1-RELEASE amd64 on a lab virtual
