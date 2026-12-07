@@ -445,6 +445,7 @@ phase.
 |---|---|---|---|---|---|
 | `raft` (AppendEntries with its heartbeat fast path, RequestVote, RequestPreVote, InstallSnapshot, TimeoutNow) | no | yes | yes | yes | a server in the latest Raft configuration |
 | `join` | yes | yes | no | no | |
+| `join-levels` (the join call with the joining host's highest feature level, step 9a-1) | yes | yes | no | no | the join's body plus `max_feature_level`, the join's answer; a joining host calls it first and makes the `join` call only when a member answers `forbidden` |
 | `status` | no | yes | yes | yes | |
 | `admit` (passed to the leader) | no | no | yes | no | |
 | `withdraw` (passed to the leader) | no | no | yes | no | |

@@ -137,6 +137,12 @@ const (
 	// member to the leader (step 8g-1, D9): the level, the actor and the
 	// request ID are the body's; the origin is the calling key's node.
 	OpFeatureLevel = "feature-level"
+	// OpJoinLevels is the join call with the joining host's highest
+	// feature level (ADR 0014 B10; step 9a-1, D5): the join call's body
+	// plus max_feature_level, the join's answer. A build before it answers
+	// it as an unknown operation (forbidden); the joining host then makes
+	// the join call.
+	OpJoinLevels = "join-levels"
 )
 
 // Operation says which kinds of key may call an operation.
@@ -160,6 +166,8 @@ var Operations = []Operation{
 	// when the outcome was unknown, so its key keeps the operation
 	// after join step 1.
 	{Name: OpJoin, Pending: true, Joining: true},
+	// Open to the keys the join call is open to (step 9a-1, D5).
+	{Name: OpJoinLevels, Pending: true, Joining: true},
 	// The joining node asks every member for its applied index, as every
 	// member does, so health on every member (the joiner included) names
 	// the member being waited for.

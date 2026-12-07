@@ -409,6 +409,8 @@ func TestOperationTable(t *testing.T) {
 		// Step 8g-1, D7, D9.
 		OpFeatures:     {false, true, true, true},
 		OpFeatureLevel: {false, false, true, false},
+		// Step 9a-1, D5: open to the keys the join call is open to.
+		OpJoinLevels: {true, true, false, false},
 	}
 	if len(Operations) != len(want) {
 		t.Fatalf("%d operations, want %d", len(Operations), len(want))

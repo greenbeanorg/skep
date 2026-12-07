@@ -184,7 +184,6 @@ func (s *state) applyReplicaReady(e Entry) (change, error) {
 	return change{}, nil
 }
 
-
 // setSettings stores a guest's settings, or forgets them when empty.
 func (s *state) setSettings(g GuestSettings) {
 	if g.empty() {

@@ -153,11 +153,18 @@ func (s *Service) membershipChanged() <-chan struct{} {
 }
 
 // upToDate is the status's up_to_date: the machine is not stopped, the
-// library has applied the commit index, and everything between the
-// machine's index and the library's is the library's own.
+// library knows a commit index above 0, has applied it, and everything
+// between the machine's index and the library's is the library's own.
+//
+// The commit index is 0 after a start until a leader has sent one, or, on
+// a leader, until an entry of its own term is committed, which commits
+// every earlier one: the term's barrier (ADR 0014 B14; step 9a-1, D8;
+// 9a-1 facts section 7). Until then a restarted node's state machine is
+// empty or a snapshot's, and must not read as current.
 func upToDate(st Store, view clusterstate.View) bool {
 	stats := st.Stats()
-	return view.Stalled == nil && stats.AppliedIndex >= stats.CommitIndex && st.LibraryEntriesOnly(view.AppliedIndex, stats.AppliedIndex)
+	return view.Stalled == nil && stats.CommitIndex > 0 && stats.AppliedIndex >= stats.CommitIndex &&
+		st.LibraryEntriesOnly(view.AppliedIndex, stats.AppliedIndex)
 }
 
 // PeersRead implements localapi.Backend (D11): it waits up to wait for the
