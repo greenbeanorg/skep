@@ -207,6 +207,29 @@ func TestReceiveChecksum(t *testing.T) {
 	}
 }
 
+// A checksum refusal while the sender still has datasets to send (a VM's
+// disks after its top) reaches the sender as checksum, not as a stream
+// that ended: the receiver reads up to last before it answers.
+func TestReceiveChecksumMidStream(t *testing.T) {
+	a, b := newNode(t, "langrishe"), newNode(t, "star")
+	addVM(a, 2)
+	l := newLink()
+	l.flip = true
+	task := replicate(t, a, b, vmC, l)
+	if task.ErrorCode != models.CodeReplicationRefused || reason(task) != models.ReasonChecksum {
+		t.Fatalf("%s %s %v", task.ErrorCode, task.ErrorMessage, task.ErrorDetails)
+	}
+	if got := b.zfs.names("tank/skep/replica/"); len(got) > 1 {
+		t.Fatalf("target after a checksum refusal = %v", got)
+	}
+	if _, ok := b.record(vmC); ok {
+		t.Fatal("record left")
+	}
+	if got := a.zfs.names("tank/skep/vm/" + vmC); len(got) != 3 || slices.ContainsFunc(got, func(n string) bool { return strings.Contains(n, "@skep-repl-") }) {
+		t.Fatalf("owner kept the refused snapshot: %v", got)
+	}
+}
+
 // D12: the refusals before go; nothing is written.
 func TestReceiveRefusals(t *testing.T) {
 	cases := []struct {

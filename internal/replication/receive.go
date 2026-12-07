@@ -202,11 +202,22 @@ func (s *Service) receive(ctx context.Context, conn Conn, hdr Message) (int64, e
 // datasets receives every dataset of the stream into the slot and checks
 // that each one's new snapshot has the header's GUID: ZFS skips a stream of
 // a snapshot it already has and exits 0 (job 1L, Z4).
-func (s *Service) datasets(ctx context.Context, conn Conn, hdr Message, slot hostops.ReplicaSlot) (int64, error) {
+//
+// A refusal after go is sent only after the sender's messages up to its
+// last one were read and dropped: the sender reads nothing while it sends,
+// so a refusal sent at once would meet a write failure on its side and
+// reach it as a stream that ended, not as the reason.
+func (s *Service) datasets(ctx context.Context, conn Conn, hdr Message, slot hostops.ReplicaSlot) (total int64, err error) {
 	if err := writeMsg(ctx, conn, Message{Type: msgGo}); err != nil {
 		return 0, err
 	}
-	var total int64
+	last := false
+	defer func() {
+		var r *refusal
+		if !last && errors.As(err, &r) {
+			drainToLast(ctx, conn)
+		}
+	}()
 	for _, d := range hdr.Datasets {
 		m, err := readMsg(ctx, conn)
 		if err != nil {
@@ -241,7 +252,23 @@ func (s *Service) datasets(ctx context.Context, conn Conn, hdr Message, slot hos
 	if m.Type != msgLast {
 		return total, refuse(models.ReasonInvalid, "a %q message where last was due", m.Type)
 	}
+	last = true
 	return total, nil
+}
+
+// drainToLast reads and drops messages until the sender's last one, an
+// error, or a silence of IdleTimeout.
+func drainToLast(ctx context.Context, conn Conn) {
+	for {
+		bin, data, err := read(ctx, conn)
+		if err != nil {
+			return
+		}
+		var m Message
+		if !bin && json.Unmarshal(data, &m) == nil && m.Type == msgLast {
+			return
+		}
+	}
 }
 
 func suffix(rel string) string {

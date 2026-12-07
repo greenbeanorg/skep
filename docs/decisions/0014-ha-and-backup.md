@@ -2338,7 +2338,12 @@ are marked "Amended (amendment 2)".
   destroy `.old`), each durable before the next, with a sweep at the
   agent's start and before every receive and a crash table in
   `internal/replication/sweep.go` with one test per row. An increment
-  goes into `<id>` without `-F` (section 4, L14).
+  goes into `<id>` without `-F` (section 4, L14). A refusal after "go"
+  (`checksum`, a wrong GUID, messages out of order) stops the zfs receive
+  at once, but is sent only after the sender's messages up to "last" were
+  read and dropped: the sender reads nothing while it sends, and a refusal
+  sent at once reached it as a stream that ended (found by the race test
+  runs; `TestReceiveChecksumMidStream`).
 - **`guest.replica.discard`**: ends an open receive, releases the holds,
   destroys `.next`, `.old` and `<id>` (each only when its
   `skep:replica_of` names the guest), deletes the record; refused while
