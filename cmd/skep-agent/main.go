@@ -40,6 +40,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/nestedcheck"
 	"github.com/greenbeanorg/skep/internal/orphans"
 	"github.com/greenbeanorg/skep/internal/portcheck"
+	"github.com/greenbeanorg/skep/internal/replication"
 	"github.com/greenbeanorg/skep/internal/retention"
 	"github.com/greenbeanorg/skep/internal/storage"
 	"github.com/greenbeanorg/skep/internal/sysaccount"
@@ -230,6 +231,28 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Logger:                 log,
 	})
 	consoles := console.New(console.Options{Open: host.VMM.OpenConsole, Audit: database.NewAuditLog(db), Logger: log})
+	// Replication's agent half (ADR 0014 amendment 2): the owner's
+	// guest.replicate and the receiver's replicas. Delete, rollback and a
+	// disk removal end a running replication first.
+	if cfg.Replication.Pool == "" {
+		log.Warn("no ZFS pool for replicas: this node refuses every receive", "setting", "replication.pool")
+	}
+	replicas := replication.New(replication.Options{
+		Engine:  engine,
+		Ops:     host,
+		Store:   database.NewReplicaStore(db),
+		Guests:  guestRows{vms: database.NewVMStore(db), containers: database.NewContainerStore(db)},
+		Audit:   database.NewAuditLog(db),
+		NodeID:  nodeID,
+		Pool:    cfg.Replication.Pool,
+		Bridges: cfg.Network.Bridges,
+		Logger:  log,
+	})
+	for _, def := range replicas.Definitions() {
+		if err := engine.Register(def); err != nil {
+			return err
+		}
+	}
 	vms, err := vm.New(vm.Options{
 		Console:      consoles,
 		NodeID:       nodeID,
@@ -239,6 +262,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Engine:       engine,
 		Hypervisor:   engineBhyve,
 		Host:         host,
+		Replication:  replicas,
 		Logger:       log,
 	})
 	if err != nil {
@@ -292,6 +316,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		MaxLockedMemory: cfg.Containers.MaxLockedMemoryBytes,
 		PhysicalMemory:  physMem,
 		Audit:           database.NewAuditLog(db),
+		Replication:     replicas,
 		Logger:          log,
 	})
 	if err != nil {
@@ -483,6 +508,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err := portChecker.Check(ctx); err != nil {
 		log.Error("could not check the guest port filters", "error", err)
 	}
+	// The replicas a crash left part way, before a receive can open (D13).
+	if err := replicas.Sweep(ctx); err != nil {
+		log.Error("could not sweep the replicas", "error", err)
+	}
 	go portChecker.Run(ctx, portcheck.Interval)
 	go vms.Watch(ctx, cfg.Hypervisor.Bhyve.WatchInterval.Std())
 	go sampler.Run(ctx, monitoring.DefaultInterval)
@@ -507,6 +536,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Containers:     containerSvc,
 		Metrics:        sampler,
 		Engine:         engine,
+		Replication:    replicas,
 		APIUIDs:        apiUIDs,
 		RequestTimeout: cfg.Socket.RequestTimeout.Std(),
 		Logger:         log,
@@ -665,4 +695,16 @@ func serve(ctx context.Context, cfg config.Config, socket *internalapi.Listener,
 		return fmt.Errorf("internal API server shutdown: %w", err)
 	}
 	return nil
+}
+
+// guestRows reads the guest rows replication sends with a copy.
+type guestRows struct {
+	vms        *database.VMStore
+	containers *database.ContainerStore
+}
+
+func (g guestRows) VM(ctx context.Context, id string) (models.VM, error) { return g.vms.Get(ctx, id) }
+
+func (g guestRows) Container(ctx context.Context, id string) (models.Container, error) {
+	return g.containers.Get(ctx, id)
 }

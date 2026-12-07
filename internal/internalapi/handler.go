@@ -62,6 +62,8 @@ type Options struct {
 	// Engine is the task engine's drain, maintenance mode and lookup by
 	// idempotency key. Nil leaves their routes out.
 	Engine EngineBackend
+	// Replication is replication's agent half; nil leaves its routes out.
+	Replication ReplicationBackend
 	// APIUIDs are the UIDs of the API account, the caller of the
 	// operations whose API column says yes. Nil: every peer the listener
 	// admitted that is not root (the agent passes its allow-list without
@@ -84,6 +86,7 @@ type handler struct {
 	containers ContainerBackend
 	metrics    MetricsBackend
 	engine     EngineBackend
+	repl       ReplicationBackend
 	apiUIDs    []uint32
 	log        *slog.Logger
 }
@@ -97,7 +100,7 @@ func NewHandler(backend Backend, opts Options) http.Handler {
 		log = slog.Default()
 	}
 	h := &handler{backend: backend, vms: opts.VMs, console: opts.Console, storage: opts.Storage, templates: opts.Templates,
-		containers: opts.Containers, metrics: opts.Metrics, engine: opts.Engine, apiUIDs: opts.APIUIDs, log: log}
+		containers: opts.Containers, metrics: opts.Metrics, engine: opts.Engine, repl: opts.Replication, apiUIDs: opts.APIUIDs, log: log}
 
 	// The handlers by path; mount registers only what the operation
 	// table names, each method behind its caller check (D2).
@@ -129,6 +132,9 @@ func NewHandler(backend Backend, opts Options) http.Handler {
 	}
 	if h.metrics != nil {
 		add("/metrics", h.nodeMetrics)
+	}
+	if h.repl != nil {
+		h.registerReplication(add)
 	}
 	mux := h.mount(byPath)
 
@@ -186,7 +192,7 @@ func withRequestLog(log *slog.Logger, next http.Handler) http.Handler {
 func withLimits(timeout time.Duration, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBody)
-		if timeout > 0 && !isConsole(r) {
+		if timeout > 0 && !isConsole(r) && !isReplicationStream(r) {
 			ctx, cancel := context.WithTimeout(r.Context(), timeout)
 			defer cancel()
 			r = r.WithContext(ctx)

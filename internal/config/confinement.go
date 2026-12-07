@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -93,6 +94,15 @@ type StorageConfig struct {
 	// base.txz and its MANIFEST for dist templates. Empty means no dist
 	// source.
 	DistDir string `json:"dist_dir"`
+}
+
+// ReplicationConfig configures replication's receiving side.
+type ReplicationConfig struct {
+	// Pool is the ZFS pool that holds received replicas, under
+	// <pool>/<dataset_root>/replica. Unset means the first pool of
+	// storage.pools; with no ZFS pool at all, every receive is refused.
+	// Skep never writes this key.
+	Pool string `json:"pool"`
 }
 
 // DefaultTemplatePackages is what a pkgbase template installs when
@@ -213,6 +223,9 @@ func (c *Config) applyConfinementDefaults() {
 	if c.Network.Bridges == nil {
 		c.Network.Bridges = []string{}
 	}
+	if c.Replication.Pool == "" && len(c.Storage.Pools) > 0 {
+		c.Replication.Pool = c.Storage.Pools[0]
+	}
 	if c.Network.ManagementInterfaces == nil {
 		c.Network.ManagementInterfaces = []string{}
 	}
@@ -245,6 +258,13 @@ func (c Config) validateConfinement() []error {
 			add("storage.pools: %q is listed twice", p)
 		}
 		seen[p] = true
+	}
+	if r := c.Replication.Pool; r != "" && !slices.Contains(c.Storage.Pools, r) {
+		if slices.ContainsFunc(c.Storage.Directories, func(d DirectoryPool) bool { return d.Name == r }) {
+			add("replication.pool: %q is a directory pool; replicas need a ZFS pool from storage.pools", r)
+		} else {
+			add("replication.pool: %q is not one of storage.pools; name a ZFS pool listed there, or remove the key to use the first one", r)
+		}
 	}
 	paths := map[string]bool{}
 	for _, d := range c.Storage.Directories {

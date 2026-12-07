@@ -103,6 +103,9 @@ type Config struct {
 	Network    NetworkConfig    `json:"network"`
 	// Containers configures jails (ADR 0010 decision 8).
 	Containers ContainersConfig `json:"containers"`
+	// Replication says where this node keeps the replicas it receives
+	// (ADR 0014 amendment 2). Confinement too: read from the file only.
+	Replication ReplicationConfig `json:"replication"`
 }
 
 // RetentionConfig says how long history is kept (ADR 0007). The fields are

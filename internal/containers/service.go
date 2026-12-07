@@ -11,6 +11,8 @@ import (
 	"log/slog"
 	"os"
 	"regexp"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -66,6 +68,8 @@ type Options struct {
 	// Audit receives one entry, actor "system", per start-up sweep action.
 	Audit  audit.Writer
 	Logger *slog.Logger
+	// Replication ends a running replication first (optional).
+	Replication ReplicationGuard
 	// Now defaults to time.Now.
 	Now func() time.Time
 }
@@ -80,6 +84,7 @@ const (
 
 // Service implements the container operations of the internal API.
 type Service struct {
+	replication  ReplicationGuard
 	nodeID       string
 	store        *database.ContainerStore
 	templates    *database.TemplateStore
@@ -128,7 +133,7 @@ func New(opts Options) (*Service, error) {
 	}
 	return &Service{
 		nodeID: opts.NodeID, store: opts.Store, templates: opts.Templates, snaps: opts.Snapshots,
-		maxSnapshots: opts.MaxSnapshots, engine: opts.Engine,
+		maxSnapshots: opts.MaxSnapshots, engine: opts.Engine, replication: opts.Replication,
 		conf: opts.Host.Conf, jails: opts.Host.Jails, filters: opts.Host.Filters, zfs: opts.Host.ZFS, release: opts.Host.Templates.HostRelease,
 		stopTimeout: opts.StopTimeout, startTimeout: opts.StartTimeout, log: opts.Logger, now: opts.Now,
 		maxLocked: MaxLockedMemory(opts.MaxLockedMemory, opts.PhysicalMemory), lockedStarting: map[string]int64{},
@@ -589,4 +594,35 @@ func (s *Service) checkRelease(ctx context.Context, t models.Template) error {
 			Details: map[string]any{"template_release": t.Release, "host_release": host}}
 	}
 	return nil
+}
+
+// ReplicationGuard ends a running replication of a guest before a task
+// that needs its datasets to itself, and keeps another from starting until
+// release is called (ADR 0014 amendment 2, D10). Optional.
+type ReplicationGuard interface {
+	EndReplication(ctx context.Context, guestID string, actor models.TaskActor) (release func(), err error)
+}
+
+// endReplication calls the guard, if there is one, for the task's resource.
+func (s *Service) endReplication(ctx context.Context, task tasks.Task) (func(), error) {
+	if s.replication == nil {
+		return func() {}, nil
+	}
+	return s.replication.EndReplication(ctx, task.ResourceID, task.Actor)
+}
+
+// replicationDestroyed names, once each, the guest's replication snapshots
+// in what a rollback destroyed (D20).
+func replicationDestroyed(destroyed []hostops.Dataset, guestID string) []string {
+	out := []string{}
+	for _, d := range destroyed {
+		if !hostops.IsReplicationSnapshot(d, guestID) {
+			continue
+		}
+		_, short, _ := strings.Cut(d.Name, "@")
+		if !slices.Contains(out, short) {
+			out = append(out, short)
+		}
+	}
+	return out
 }

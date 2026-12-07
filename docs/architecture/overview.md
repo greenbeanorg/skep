@@ -237,6 +237,12 @@ test checks this table against the code.
 | `container-snapshot-rollback` | `POST /internal/v1/containers/{id}/snapshots/{sid}/rollback` | yes | yes |
 | `container-clone` | `POST /internal/v1/containers/{id}/clone` | yes | yes |
 | `metrics` | `GET /internal/v1/metrics` | yes | yes |
+| `replication-create` | `POST /internal/v1/replications` | yes | yes |
+| `replication-send` | `GET /internal/v1/replications/{task_id}/send` | yes | yes |
+| `replicas-list` | `GET /internal/v1/replicas` | yes | yes |
+| `replica-get` | `GET /internal/v1/replicas/{id}` | yes | yes |
+| `replica-discard` | `DELETE /internal/v1/replicas/{id}` | yes | yes |
+| `replica-receive` | `GET /internal/v1/replicas/{id}/receive` | yes | yes |
 
 ### The drain (step 8d-1, ADR 0013 amendment 6)
 

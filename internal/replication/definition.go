@@ -1,0 +1,125 @@
+package replication
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/greenbeanorg/skep/internal/hostops"
+	"github.com/greenbeanorg/skep/pkg/models"
+)
+
+// Definition is what travels with a copy besides its datasets (D11): the
+// guest's row with its disks and NICs; its MAC addresses and bridges
+// listed apart; the template or clone source, for the record only; for a
+// VM, its UEFI variables. Install media are named, not carried; user
+// snapshots do not travel.
+type Definition struct {
+	Kind         string            `json:"kind"`
+	VM           *models.VM        `json:"vm,omitempty"`
+	Container    *models.Container `json:"container,omitempty"`
+	MACAddresses []string          `json:"mac_addresses"`
+	Bridges      []string          `json:"bridges"`
+	TemplateID   string            `json:"template_id,omitempty"`
+	ClonedFrom   string            `json:"cloned_from_snapshot_id,omitempty"`
+	Media        []string          `json:"media,omitempty"`
+	UEFIVars     []byte            `json:"uefi_vars,omitempty"`
+}
+
+var macRE = regexp.MustCompile(`^[0-9a-f]{2}(:[0-9a-f]{2}){5}$`)
+
+func parseDefinition(raw json.RawMessage) (Definition, error) {
+	var d Definition
+	if len(raw) == 0 {
+		return d, errors.New("no definition")
+	}
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return d, err
+	}
+	for _, m := range d.MACAddresses {
+		if !macRE.MatchString(m) {
+			return d, fmt.Errorf("invalid MAC address %q", m)
+		}
+	}
+	return d, nil
+}
+
+// guest is what the owner's task needs of a guest.
+type guest struct {
+	owner hostops.Owner
+	pool  string
+	def   Definition
+}
+
+func add(list []string, v string) []string {
+	if v == "" || slices.Contains(list, v) {
+		return list
+	}
+	return append(list, v)
+}
+
+// loadGuest reads the guest and refuses what B7.1 refuses before any change.
+func (s *Service) loadGuest(ctx context.Context, kind, id string) (guest, error) {
+	g := guest{owner: hostops.Owner{Kind: kind, ID: id}, def: Definition{Kind: kind, MACAddresses: []string{}, Bridges: []string{}}}
+	if kind == hostops.OwnerContainer {
+		c, err := s.opts.Guests.Container(ctx, id)
+		if err != nil {
+			return g, err
+		}
+		g.pool, g.def.Container, g.def.TemplateID, g.def.ClonedFrom = c.Pool, &c, c.TemplateID, c.ClonedFromSnapshotID
+		for _, n := range c.NICs {
+			g.def.MACAddresses = add(g.def.MACAddresses, strings.ToLower(n.MACAddress))
+			g.def.Bridges = add(g.def.Bridges, n.Bridge)
+		}
+		if s.opts.Ops.Conf.IsDirectory(c.Pool) {
+			return g, models.ReplicationRefused(models.ReasonDirectoryPool,
+				"the container is in the directory pool "+c.Pool+", which has no snapshots; only ZFS pools replicate", nil)
+		}
+		return g, nil
+	}
+	vm, err := s.opts.Guests.VM(ctx, id)
+	if err != nil {
+		return g, err
+	}
+	g.def.VM, g.def.ClonedFrom = &vm, vm.ClonedFromSnapshotID
+	var pools []string
+	for _, d := range vm.Disks {
+		switch {
+		case d.Media != "":
+			g.def.Media = add(g.def.Media, d.Media)
+		case d.PoolType == hostops.PoolKindDirectory || s.opts.Ops.Conf.IsDirectory(d.Pool):
+			return g, models.ReplicationRefused(models.ReasonDirectoryPool,
+				"the virtual machine has a disk in the directory pool "+d.Pool+", which has no snapshots; only ZFS pools replicate",
+				map[string]any{"pool": d.Pool})
+		default:
+			pools = add(pools, d.Pool)
+		}
+	}
+	for _, n := range vm.NICs {
+		g.def.MACAddresses = add(g.def.MACAddresses, strings.ToLower(n.MACAddress))
+		g.def.Bridges = add(g.def.Bridges, n.Bridge)
+	}
+	if len(pools) != 1 {
+		return g, models.ReplicationRefused(models.ReasonInvalid,
+			"only a virtual machine whose disks are all in one ZFS pool can be replicated", nil)
+	}
+	g.pool = pools[0]
+	if s.opts.Ops.Files != nil {
+		if path, err := s.opts.Ops.Files.StateFilePath(id, hostops.VMVarsFile); err == nil {
+			b, err := os.ReadFile(path)
+			switch {
+			case err == nil:
+				g.def.UEFIVars = b
+			case !errors.Is(err, fs.ErrNotExist):
+				return g, fmt.Errorf("replication: read the UEFI variables: %w", err)
+			}
+		}
+	}
+	return g, nil
+}

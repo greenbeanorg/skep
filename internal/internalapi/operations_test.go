@@ -110,8 +110,10 @@ func TestAgentOperationTable(t *testing.T) {
 			t.Errorf("operation %+v is not in the reviewed table", op)
 		}
 	}
-	if len(internalapi.Operations) != 47 {
-		t.Errorf("%d operations; the reviewed table has 47", len(internalapi.Operations))
+	// Six replication operations, root and API both (ADR 0014
+	// amendment 2, D18).
+	if len(internalapi.Operations) != 53 {
+		t.Errorf("%d operations; the reviewed table has 53", len(internalapi.Operations))
 	}
 }
 
