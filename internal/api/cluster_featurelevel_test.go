@@ -93,14 +93,15 @@ func TestClusterFeatureLevelThroughARealSocket(t *testing.T) {
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Outcome != "unchanged" || got.Before != 1 || got.After != 1 || got.OpID != "" || got.Index != 0 {
 		t.Fatalf("raise to 1: %d %s", rec.Code, rec.Body)
 	}
-	rec = e.serve(h, request{method: http.MethodPost, path: featureLevelPath, role: auth.RoleAdmin, body: `{"level":2}`})
-	if eb := errorOf(t, rec.Body.Bytes()); rec.Code != 409 || eb.Code != CodeClusterRefused || !strings.Contains(eb.Message, "supports feature levels up to 1") {
-		t.Fatalf("raise to 2: %d %s", rec.Code, rec.Body)
+	// Above this build's highest level (2 since step 9a-1): refused.
+	rec = e.serve(h, request{method: http.MethodPost, path: featureLevelPath, role: auth.RoleAdmin, body: `{"level":3}`})
+	if eb := errorOf(t, rec.Body.Bytes()); rec.Code != 409 || eb.Code != CodeClusterRefused || !strings.Contains(eb.Message, "supports feature levels up to 2") {
+		t.Fatalf("raise to 3: %d %s", rec.Code, rec.Body)
 	}
 	rec = e.serve(h, request{method: http.MethodGet, path: Prefix + "/cluster", role: auth.RoleViewer})
 	var view models.Cluster
-	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &view) != nil || view.FeatureLevel != 1 || view.MaxFeatureLevel != 1 ||
-		!strings.Contains(rec.Body.String(), `"feature_level":1,"max_feature_level":1`) {
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &view) != nil || view.FeatureLevel != 1 || view.MaxFeatureLevel != 2 ||
+		!strings.Contains(rec.Body.String(), `"feature_level":1,"max_feature_level":2`) {
 		t.Fatalf("view: %s", rec.Body)
 	}
 }

@@ -66,9 +66,15 @@ func TestEveryRouteDeclaresWhatItRequires(t *testing.T) {
 			}
 		}
 	}
+	// Declared ahead of their routes (step 9a-1, D9: nothing checks them
+	// yet); once a route requires one, it leaves this list.
+	ahead := map[string]bool{auth.PermHAManage: true, auth.PermBackupManage: true}
 	for _, p := range auth.Permissions {
-		if !used[p] {
+		if !used[p] && !ahead[p] {
 			t.Errorf("permission %s is declared but no route requires it", p)
+		}
+		if used[p] && ahead[p] {
+			t.Errorf("permission %s is required by a route: take it off the list of permissions declared ahead", p)
 		}
 	}
 }

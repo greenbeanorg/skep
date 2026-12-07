@@ -524,3 +524,51 @@ func TestCreateUserRefusesTheSystemName(t *testing.T) {
 		t.Errorf("a refused creation left %d users", len(users))
 	}
 }
+
+// D10 (step 9a-1): a new user named ha, replication or backup is refused
+// as "system" is; a user of such a name that exists (created by an earlier
+// build) keeps working.
+func TestCreateUserRefusesTheReservedActorNames(t *testing.T) {
+	if strings.Join(auth.ReservedActorNames, ",") != audit.ActorHA+","+audit.ActorReplication+","+audit.ActorBackup {
+		t.Fatalf("reserved %v", auth.ReservedActorNames)
+	}
+	f := newFixture(t)
+	ctx := context.Background()
+	for _, name := range []string{"ha", "replication", "backup"} {
+		_, err := f.users.Create(ctx, admin, auth.NewUser{Username: name, Password: goodPassword})
+		var me *models.Error
+		if !errors.As(err, &me) || me.Code != models.CodeInvalidRequest || !strings.Contains(me.Message, `the username "`+name+`" is reserved for what Skep does by itself`) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if users, _ := f.users.List(ctx); len(users) != 0 {
+		t.Fatalf("a refused creation left %d users", len(users))
+	}
+	f.create(t, "hab", auth.RoleViewer)
+	hash, err := f.hasher.Hash(ctx, goodPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "00000000-0000-4000-8000-00000000a0a1"
+	if err := f.writer.Write(ctx, auth.UserWrite{Type: auth.WriteCreate, Actor: admin, Data: map[string]any{
+		"id": id, "username": "ha", "display_name": "", "password_hash": hash, "role_id": auth.RoleViewer}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.users.SetPassword(ctx, admin, id, goodPassword+" two"); err != nil {
+		t.Fatalf("an existing user named ha: %v", err)
+	}
+	if u, err := f.users.ByName(ctx, "ha"); err != nil || u.ID != id {
+		t.Fatalf("an existing user named ha: %+v %v", u, err)
+	}
+}
+
+// D9 (step 9a-1): ha:manage and backup:manage exist and only "*" holds
+// them.
+func TestHAAndBackupPermissions(t *testing.T) {
+	for _, p := range []string{auth.PermHAManage, auth.PermBackupManage} {
+		if !auth.KnownPermission(p) || !(auth.Role{Permissions: []string{auth.PermAll}}).Allows(p) ||
+			(auth.Role{Permissions: []string{auth.PermClusterManage}}).Allows(p) {
+			t.Errorf("%s", p)
+		}
+	}
+}

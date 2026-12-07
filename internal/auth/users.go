@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"github.com/greenbeanorg/skep/internal/audit"
 	"github.com/greenbeanorg/skep/internal/ids"
@@ -64,6 +65,9 @@ func record(ctx context.Context, w AuditWriter, log *slog.Logger, actor Actor, e
 func (u *Users) Create(ctx context.Context, actor Actor, in NewUser) (User, error) {
 	if in.Username == ReservedUsername {
 		return User{}, models.Invalid("the username \"system\" is reserved for the agent's own audit entries")
+	}
+	if slices.Contains(ReservedActorNames, in.Username) {
+		return User{}, models.Invalid(fmt.Sprintf("the username %q is reserved for what Skep does by itself", in.Username))
 	}
 	if err := ValidateUsername(in.Username); err != nil {
 		return User{}, err

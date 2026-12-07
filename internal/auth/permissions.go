@@ -43,6 +43,12 @@ const (
 	// role has it, through "*": no migration gives it to another role.
 	PermClusterManage = "cluster:manage"
 
+	// HA and backup (ADR 0014 A18, B17.5): only the admin role has them,
+	// through "*"; no migration gives them to another role. Nothing
+	// checks them yet (step 9a-1, D9).
+	PermHAManage     = "ha:manage"
+	PermBackupManage = "backup:manage"
+
 	// PermAll is how the admin role is stored: every permission,
 	// including ones added later.
 	PermAll = "*"
@@ -56,6 +62,7 @@ var Permissions = []string{
 	PermVMSnapshot, PermStorageWrite,
 	PermContainerRead, PermContainerWrite, PermContainerDelete, PermContainerPower, PermContainerSnapshot,
 	PermClusterManage,
+	PermHAManage, PermBackupManage,
 }
 
 // KnownPermission reports whether p is a declared permission.
