@@ -12,22 +12,26 @@
 //
 // On merrick:
 //
-//	replprobe join -from IP -to IP -kind K -id G [-cut N] [-flip] [-drop-verdict] [-bin /tmp/replprobe]
+//	replprobe join -from IP -to IP -kind K -id G [-cut N] [-flip] [-drop-verdict] [-replace FILE] [-bin /tmp/replprobe]
 //
 // join asks the target for its base, starts "send" on the owner and
 // "receive" on the target over ssh (the base is passed in base64, so no
 // argument needs quoting), and copies each message between them. -cut N
 // ends both after N bytes of data; -flip flips one bit of the first data
 // message; -drop-verdict ends both instead of passing the receiver's
-// verdict on. On stdio a message is a frame: one byte ('T' text, 'B'
+// verdict on; -replace FILE sends the file's bytes in place of the first
+// dataset's data, with an end message whose count and SHA-256 match them
+// (a stream the caller chose, as the review of amendment 2 asks). On stdio a message is a frame: one byte ('T' text, 'B'
 // binary), a 4-byte big-endian length, the bytes.
 package main
 
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -311,9 +315,17 @@ func join(args []string) error {
 	cut := fs.Int64("cut", 0, "end both after this many data bytes")
 	flip := fs.Bool("flip", false, "flip one bit of the first data message")
 	dropVerdict := fs.Bool("drop-verdict", false, "end both instead of passing the verdict on")
+	replace := fs.String("replace", "", "send this file's bytes in place of the first dataset's data")
 	fs.Parse(args)
 	if !validID(*id) || (*kind != "vm" && *kind != "container") {
 		return errors.New("join: a guest ID and a kind")
+	}
+	var substitute []byte
+	if *replace != "" {
+		var err error
+		if substitute, err = os.ReadFile(*replace); err != nil {
+			return err
+		}
 	}
 	remote := func(host string, a ...string) *exec.Cmd {
 		return exec.Command(*sshCmd, append([]string{"-o", "BatchMode=yes", host, "sudo", *bin}, a...)...)
@@ -348,11 +360,21 @@ func join(args []string) error {
 	go func() { // sender -> receiver
 		defer func() { io.Copy(io.Discard, sOut); done <- struct{}{} }()
 		flipped := false
+		first := 0 // with -replace: 1 inside the first dataset, 2 after it
 		for {
 			bin, b, err := readFrame(sOut)
 			if err != nil {
 				end()
 				return
+			}
+			if !bin && substitute != nil {
+				if b, err = substituted(b, &first, substitute, rIn); err != nil {
+					end()
+					return
+				}
+			}
+			if bin && first == 1 {
+				continue
 			}
 			if bin {
 				mu.Lock()
@@ -405,6 +427,32 @@ func join(args []string) error {
 	fmt.Fprintf(os.Stderr, "JOINED data_bytes=%d seconds=%.1f bytes_per_second=%.0f sender_exit=%v receiver_exit=%v\n",
 		data, secs, float64(data)/secs, serr, rerr)
 	return nil
+}
+
+// substituted follows the first dataset's begin and end messages; at its
+// end it writes the substitute to w in 1 MiB data frames and returns the
+// end message with the substitute's count and SHA-256.
+func substituted(b []byte, first *int, sub []byte, w io.Writer) ([]byte, error) {
+	var m map[string]any
+	if json.Unmarshal(b, &m) != nil {
+		return b, nil
+	}
+	switch {
+	case m["type"] == "begin" && *first == 0:
+		*first = 1
+	case m["type"] == "end" && *first == 1:
+		*first = 2
+		for off := 0; off < len(sub); off += 1 << 20 {
+			if err := writeFrame(w, true, sub[off:min(off+1<<20, len(sub))]); err != nil {
+				return nil, err
+			}
+		}
+		sum := sha256.Sum256(sub)
+		m["bytes"], m["sha256"] = len(sub), hex.EncodeToString(sum[:])
+		fmt.Fprintf(os.Stderr, "REPLACED the first dataset's data with %d bytes (sha256 %s)\n", len(sub), m["sha256"])
+		return json.Marshal(m)
+	}
+	return b, nil
 }
 
 func validID(s string) bool {
