@@ -343,8 +343,10 @@ func join(args []string) error {
 	var data int64
 	var mu sync.Mutex
 	done := make(chan struct{}, 2)
+	// Each copier drains its source to the end after it stops copying: an
+	// ssh whose output is no longer read cannot exit (a full pipe).
 	go func() { // sender -> receiver
-		defer func() { done <- struct{}{} }()
+		defer func() { io.Copy(io.Discard, sOut); done <- struct{}{} }()
 		flipped := false
 		for {
 			bin, b, err := readFrame(sOut)
@@ -375,7 +377,7 @@ func join(args []string) error {
 		}
 	}()
 	go func() { // receiver -> sender
-		defer func() { done <- struct{}{} }()
+		defer func() { io.Copy(io.Discard, rOut); done <- struct{}{} }()
 		for {
 			bin, b, err := readFrame(rOut)
 			if err != nil {
