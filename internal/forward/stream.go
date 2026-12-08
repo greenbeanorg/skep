@@ -46,9 +46,14 @@ func (a *answerReader) RoundTrip(r *http.Request) (*http.Response, error) {
 // the receiver's handler's answer, passed through.
 func (c *Client) OpenStream(ctx context.Context, p peerapi.Peer, req Request) (*websocket.Conn, Result) {
 	req.Method, req.Body, req.ContentType, req.IdempotencyKey = http.MethodGet, nil, "", ""
+	return c.openStream(ctx, p, func() (string, http.Header, *http.Transport, error) { return c.prepare(p, req) })
+}
+
+// openStream dials a WebSocket with what prepare makes for each attempt.
+func (c *Client) openStream(ctx context.Context, p peerapi.Peer, prepare func() (string, http.Header, *http.Transport, error)) (*websocket.Conn, Result) {
 	var conn *websocket.Conn
-	res := c.run(ctx, p, req.Method, func(ctx context.Context) (int, http.Header, []byte, error) {
-		u, h, tr, err := c.prepare(p, req)
+	res := c.run(ctx, p, http.MethodGet, func(ctx context.Context) (int, http.Header, []byte, error) {
+		u, h, tr, err := prepare()
 		if err != nil {
 			return 0, nil, nil, err
 		}

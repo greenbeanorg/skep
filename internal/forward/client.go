@@ -267,6 +267,38 @@ func (c *Client) sleep(ctx context.Context) bool {
 // envelope, and the transport that makes the pinned handshake. Its error
 // is ErrTooLarge or a notSentError.
 func (c *Client) prepare(p peerapi.Peer, req Request) (string, http.Header, *http.Transport, error) {
+	return c.prepareWith(p, req.URI, func(a peerapi.PeersAnswer, originKey, nonce string, now int64, path string, key *nodekey.Key) (http.Header, error) {
+		env, err := Seal(Payload{V: 1, ClusterID: a.ClusterID, Origin: a.NodeID, OriginKey: originKey,
+			Target: p.NodeID, UserID: req.UserID, Epoch: req.Epoch, RequestID: req.RequestID, IdempotencyKey: req.IdempotencyKey,
+			SourceIP: req.SourceIP, Method: req.Method, Path: path, BodySHA256: BodyHash(req.Body),
+			IssuedAt: now, ExpiresAt: now + Lifetime.Milliseconds(), Nonce: nonce}, key)
+		if err != nil {
+			return nil, err
+		}
+		// Besides the envelope only these three (D22): never Cookie,
+		// Authorization or Origin.
+		h := http.Header{}
+		h.Set(Header, env)
+		if req.ContentType != "" {
+			h.Set("Content-Type", req.ContentType)
+		}
+		if req.IdempotencyKey != "" {
+			h.Set(agentproto.HeaderIdempotencyKey, req.IdempotencyKey)
+		}
+		if req.RequestID != "" {
+			h.Set("X-Request-ID", req.RequestID)
+		}
+		return h, nil
+	})
+}
+
+// headerSealer makes one attempt's headers with a new envelope: the
+// envelope's text is the origin's key, the nonce, the time and the path.
+type headerSealer func(a peerapi.PeersAnswer, originKey, nonce string, now int64, path string, key *nodekey.Key) (http.Header, error)
+
+// prepareWith makes what one attempt sends: the URL, the headers that seal
+// builds, and the transport that makes the pinned handshake.
+func (c *Client) prepareWith(p peerapi.Peer, uri string, seal headerSealer) (string, http.Header, *http.Transport, error) {
 	fail := func(err error) (string, http.Header, *http.Transport, error) {
 		return "", nil, nil, &notSentError{err}
 	}
@@ -280,7 +312,7 @@ func (c *Client) prepare(p peerapi.Peer, req Request) (string, http.Header, *htt
 		return fail(fmt.Errorf("the peer's address %q is not ip:port", p.Address))
 	}
 	addr := net.JoinHostPort(host, strconv.Itoa(c.port))
-	u, err := url.Parse("https://" + addr + req.URI)
+	u, err := url.Parse("https://" + addr + uri)
 	if err != nil {
 		return fail(err)
 	}
@@ -292,29 +324,12 @@ func (c *Client) prepare(p peerapi.Peer, req Request) (string, http.Header, *htt
 	if _, err := rand.Read(nonce); err != nil {
 		return fail(err)
 	}
-	now := c.now().UnixMilli()
-	env, err := Seal(Payload{V: 1, ClusterID: a.ClusterID, Origin: a.NodeID, OriginKey: base64.StdEncoding.EncodeToString(spki),
-		Target: p.NodeID, UserID: req.UserID, Epoch: req.Epoch, RequestID: req.RequestID, IdempotencyKey: req.IdempotencyKey,
-		SourceIP: req.SourceIP, Method: req.Method, Path: u.RequestURI(), BodySHA256: BodyHash(req.Body),
-		IssuedAt: now, ExpiresAt: now + Lifetime.Milliseconds(), Nonce: hex.EncodeToString(nonce)}, key)
+	h, err := seal(a, base64.StdEncoding.EncodeToString(spki), hex.EncodeToString(nonce), c.now().UnixMilli(), u.RequestURI(), key)
 	if errors.Is(err, ErrTooLarge) {
 		return "", nil, nil, err
 	}
 	if err != nil {
 		return fail(err)
-	}
-	// Besides the envelope only these three (D22): never Cookie,
-	// Authorization or Origin.
-	h := http.Header{}
-	h.Set(Header, env)
-	if req.ContentType != "" {
-		h.Set("Content-Type", req.ContentType)
-	}
-	if req.IdempotencyKey != "" {
-		h.Set(agentproto.HeaderIdempotencyKey, req.IdempotencyKey)
-	}
-	if req.RequestID != "" {
-		h.Set("X-Request-ID", req.RequestID)
 	}
 	// An empty User-Agent is not sent; with compression off no
 	// Accept-Encoding is added.
