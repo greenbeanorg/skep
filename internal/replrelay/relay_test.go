@@ -80,7 +80,7 @@ func (c *pipeConn) Close(code websocket.StatusCode, _ string) error {
 	return nil
 }
 
-func (c *pipeConn) CloseNow() error { return c.Close(websocket.StatusAbnormalClosure, "") }
+func (c *pipeConn) CloseNow() error    { return c.Close(websocket.StatusAbnormalClosure, "") }
 func (c *pipeConn) SetReadLimit(int64) {}
 
 func (c *pipeConn) isClosed() bool {

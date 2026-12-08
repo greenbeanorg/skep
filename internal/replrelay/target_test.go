@@ -103,7 +103,9 @@ func TestReceiveEndsAtCheck(t *testing.T) {
 	}{
 		{"not_owner", func(r *rig) { r.ha.set(func(a *haapi.Answer) { a.Guests[0].Owner = smith }) }, ReasonNotOwner},
 		{"not_target", func(r *rig) {
-			r.ha.set(func(a *haapi.Answer) { a.Guests[0].Replication = &clusterstate.Replication{Target: smith, IntervalS: 900} })
+			r.ha.set(func(a *haapi.Answer) {
+				a.Guests[0].Replication = &clusterstate.Replication{Target: smith, IntervalS: 900}
+			})
 		}, ReasonNotTarget},
 		{"not_current", func(r *rig) { r.ha.set(func(a *haapi.Answer) { a.Current, a.Guests = false, nil }) }, ReasonNotCurrent},
 		{"key", func(r *rig) { r.nodes.mu.Lock(); r.nodes.noKey = true; r.nodes.mu.Unlock() }, "usable peer"},

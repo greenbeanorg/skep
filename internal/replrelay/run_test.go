@@ -320,7 +320,9 @@ func TestSet(t *testing.T) {
 		{"level", func(r *rig) { r.ha.set(func(a *haapi.Answer) { a.FeatureLevel = 1 }) }, models.ReplicationSetRequest{Target: str("star")}, models.ReasonLevel},
 		{"not a member", nil, models.ReplicationSetRequest{Target: str("wu")}, models.ReasonTargetNotMember},
 		{"the owner", nil, models.ReplicationSetRequest{Target: str("smith")}, models.ReasonTargetIsOwner},
-		{"not replicable", func(r *rig) { r.agent.check = models.ReplicationCheck{Reason: models.ReasonDirectoryPool, Message: "dir"} },
+		{"not replicable", func(r *rig) {
+			r.agent.check = models.ReplicationCheck{Reason: models.ReasonDirectoryPool, Message: "dir"}
+		},
 			models.ReplicationSetRequest{Target: str("langrishe")}, models.ReasonDirectoryPool},
 	} {
 		r := ownerRig(t)

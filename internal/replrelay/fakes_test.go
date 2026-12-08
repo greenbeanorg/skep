@@ -206,11 +206,11 @@ func (r *recAudit) write(_ context.Context, e audit.AccessEntry) {
 // smith, langrishe and star as members; guestA is owned by owner and
 // replicated to target at level 2.
 type rig struct {
-	svc   *Service
-	ha    *fakeHA
-	agent *fakeAgent
-	nodes *fakeNodes
-	audit *recAudit
+	svc    *Service
+	ha     *fakeHA
+	agent  *fakeAgent
+	nodes  *fakeNodes
+	audit  *recAudit
 	quorum struct {
 		sync.Mutex
 		ok bool
