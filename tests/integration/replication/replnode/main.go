@@ -8,6 +8,12 @@
 //
 //	sudo -u skep ./replnode -target 10.79.20.82:8445 -target-pin sha256:... \
 //	    -target-id ID -origin-id ID -cluster-id ID -guest GUEST_ID [-user admin]
+//
+// With -replicas it only reads this host's replica records from the
+// agent's socket (as root) and prints them as JSON: the lab hosts have no
+// sqlite3.
+//
+//	sudo ./replnode -replicas
 package main
 
 import (
@@ -17,18 +23,23 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/greenbeanorg/skep/internal/agentclient"
+	"github.com/greenbeanorg/skep/internal/agentproto"
 	"github.com/greenbeanorg/skep/internal/cluster/nodekey"
 	"github.com/greenbeanorg/skep/internal/database"
 	"github.com/greenbeanorg/skep/internal/forward"
+	"github.com/greenbeanorg/skep/pkg/models"
 )
 
 func main() {
@@ -43,8 +54,16 @@ func main() {
 		keyDir    = flag.String("key-dir", "/var/db/skep/api/nodekey", "this host's API node key directory")
 		dbPath    = flag.String("db", "/var/db/skep/api/api.db", "this host's api.db, opened read-only")
 		only      = flag.String("only", "", "run the cases whose names contain this text")
+		replicas  = flag.Bool("replicas", false, "only print this host's replica records (read from the agent's socket, as root)")
 	)
 	flag.Parse()
+	if *replicas {
+		if err := printReplicas(); err != nil {
+			fmt.Fprintln(os.Stderr, "replnode:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(*target, *targetPin, *targetID, *originID, *clusterID, *guest, *user, *keyDir, *dbPath, *only); err != nil {
 		fmt.Fprintln(os.Stderr, "replnode:", err)
 		os.Exit(1)
@@ -139,6 +158,46 @@ func run(target, pin, targetID, originID, clusterID, guest, user, keyDir, dbPath
 			continue
 		}
 		fmt.Printf("| %s | %s | %d | %s | %s | %s |\n", x.name, x.want, status, refusal, p.rid, oneLine(line))
+	}
+	return nil
+}
+
+const agentSocket = "/var/run/skep/agent.sock"
+
+// printReplicas prints the agent's replica records, one JSON line each.
+func printReplicas() error {
+	ctx := context.Background()
+	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", agentSocket)
+	}}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://agent"+agentproto.Prefix+"/health", nil)
+	resp, err := (&http.Client{Transport: tr, Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	c, err := agentclient.New(agentclient.Options{SocketPath: agentSocket, Build: resp.Header.Get(agentproto.HeaderAgentVersion), RequestTimeout: 30 * time.Second})
+	if err != nil {
+		return err
+	}
+	list, err := c.Replicas(ctx)
+	if err != nil {
+		return err
+	}
+	if len(list.Items) == 0 {
+		fmt.Println("no replica records")
+	}
+	for _, r := range list.Items {
+		b, _ := json.Marshal(struct {
+			GuestID        string              `json:"guest_id"`
+			Kind           string              `json:"kind"`
+			State          string              `json:"state"`
+			Base           *models.ReplicaBase `json:"base"`
+			OriginNode     string              `json:"origin_node"`
+			Bytes          int64               `json:"bytes"`
+			MissingBridges []string            `json:"missing_bridges"`
+		}{r.GuestID, r.Kind, r.State, r.Base, r.OriginNode, r.Bytes, r.MissingBridges})
+		fmt.Println(string(b))
 	}
 	return nil
 }
