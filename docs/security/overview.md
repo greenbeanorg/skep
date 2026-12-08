@@ -498,6 +498,30 @@ procedure in [Joining hosts into a cluster](../administration/cluster.md).
   roles the same on every node. A create on another node is reserved and
   owned by that node; no request names an owner.
 
+- **Node requests: replication between nodes (ADR 0014 amendment 3).** A
+  node also asks another node on its own behalf, with no user, for one
+  thing only: a guest's replica. It signs a **node envelope** (header
+  `Skep-Node-Envelope`, its own signing prefix, so that neither envelope's
+  signature verifies as the other's; twelve fields, no user; 30 s) with
+  its API node key, accepted only on the two node routes under
+  `/node/v1/` (the replica's state and the replica stream), on the node
+  listener only. A request with both envelopes, or with the wrong one for
+  its route, is refused `bad_envelope` before any handler. The receiver
+  makes the same transport, signature, time and replay checks as for a
+  user's request, then asks its `skep-cluster` once: its state must be
+  current, the guest's owner must be the asking node and its replication
+  target this node; otherwise `403` (`not_current`, `not_owner`,
+  `not_target`), audited with the asking node; then its quorum. Every 10 s
+  an open stream is checked again on both sides. Both `skep-api`s see the
+  guest's disk data in transit; the receiving agent checks a SHA-256 of
+  each dataset's stream, which protects against corruption, not against a
+  compromised `skep-api`. **What a compromised `skep-api` can do grows:**
+  it can read and write the replicas of the guests its node owns or is
+  the target of, set or turn off the replication of its node's guests,
+  and say a replica on its node is ready when it is not (activation, in a
+  later release, must check the replica itself). It can reach no other
+  guest and no user route with a node envelope.
+
 **Trust between nodes: pinned keys.** There is no cluster CA. Each node
 generates its own key; the replicated membership stores the SHA-256 of
 each member's public key (its pin), and a peer is accepted only by that
