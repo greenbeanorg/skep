@@ -19,8 +19,9 @@ import (
 // fakeZFS is an in-memory model of the ZFS that replication uses: one per
 // node. A stream is a JSON line naming the snapshot, then padding; a
 // receive keeps nothing of a stream that ends early, skips a snapshot it
-// already has (job 1L, Z4) and refuses a full stream onto a dataset that
-// exists. It records every mutating call.
+// already has (job 1L, Z4), refuses a full stream onto a dataset that
+// exists, and refuses an increment onto a dataset changed since its newest
+// snapshot (finish run, job 1L P2). It records every mutating call.
 type fakeZFS struct {
 	mu      sync.Mutex
 	conf    hostops.Confinement
@@ -50,6 +51,10 @@ type fakeDS struct {
 	typ       string
 	replicaOf string
 	snaps     []*fakeSnap
+	// head is the transaction group of the dataset's contents: a received
+	// snapshot's, or the one rolled back to. Destroying a snapshot leaves
+	// it; above the newest snapshot's, the dataset has been modified.
+	head int64
 }
 
 type fakeSnap struct {
@@ -340,7 +345,8 @@ func (z *fakeZFS) Receive(ctx context.Context, pool, id string, slot hostops.Rep
 		if d != nil {
 			return errors.New("cannot receive new filesystem stream: destination exists")
 		}
-		z.ds[name] = &fakeDS{typ: kind, replicaOf: id, snaps: []*fakeSnap{{short: h.Short, guid: h.GUID, txg: z.txg()}}}
+		txg := z.txg()
+		z.ds[name] = &fakeDS{typ: kind, replicaOf: id, snaps: []*fakeSnap{{short: h.Short, guid: h.GUID, txg: txg}}, head: txg}
 		z.received(slot, top, rel)
 		return nil
 	}
@@ -352,10 +358,18 @@ func (z *fakeZFS) Receive(ctx context.Context, pool, id string, slot hostops.Rep
 			return nil // ZFS 2.4.2 skips it and exits 0
 		}
 	}
+	var newest int64
+	for _, s := range d.snaps {
+		newest = max(newest, s.txg)
+	}
+	if d.head > newest {
+		return errors.New("cannot receive incremental stream: destination " + name + " has been modified\nsince most recent snapshot")
+	}
 	if !slices.ContainsFunc(d.snaps, func(s *fakeSnap) bool { return s.short == h.From }) {
 		return errors.New("cannot receive incremental stream: most recent snapshot does not match incremental source")
 	}
-	d.snaps = append(d.snaps, &fakeSnap{short: h.Short, guid: h.GUID, txg: z.txg()})
+	d.head = z.txg()
+	d.snaps = append(d.snaps, &fakeSnap{short: h.Short, guid: h.GUID, txg: d.head})
 	z.received(slot, top, rel)
 	return nil
 }
@@ -471,7 +485,7 @@ func (z *fakeZFS) RollbackReplica(_ context.Context, pool, id, rel string, n int
 	if i < 0 {
 		return errors.New("rollback: not found")
 	}
-	d.snaps = d.snaps[:i+1]
+	d.snaps, d.head = d.snaps[:i+1], d.snaps[i].txg
 	return nil
 }
 

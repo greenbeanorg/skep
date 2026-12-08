@@ -440,13 +440,7 @@ func (s *Service) receiveIncrement(ctx context.Context, conn Conn, hdr Message, 
 		return 0, refuse(models.ReasonBaseMismatch, "the replica's datasets do not hold its base; send a full copy")
 	}
 	for _, d := range tree.Datasets {
-		var newest hostops.Dataset
-		for _, sn := range tree.Snapshots {
-			if ds, _, _ := cutAt(sn.Name); ds == d.Name && sn.CreateTxg >= newest.CreateTxg {
-				newest = sn
-			}
-		}
-		if _, short, _ := cutAt(newest.Name); short != rec.Base.Snapshot {
+		if newerThan(tree, d.Name, rec.Base.Snapshot) {
 			if err := repl.RollbackReplica(ctx, pool, id, tree.Rel(d.Name), old); err != nil {
 				return 0, err
 			}

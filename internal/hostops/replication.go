@@ -612,7 +612,18 @@ func (h *host) RollbackReplica(ctx context.Context, pool, guestID, rel string, n
 	}
 	for _, s := range t.Snapshots {
 		if s.Name == ds+"@"+short {
-			// -r destroys this dataset's newer snapshots; never -R.
+			// -r destroys this dataset's newer snapshots; never -R. Skep's
+			// holds on them are released first (review fix G1); a hold
+			// under another tag makes the rollback fail.
+			var newer []Dataset
+			for _, o := range t.Snapshots {
+				if strings.HasPrefix(o.Name, ds+"@") && o.CreateTxg > s.CreateTxg {
+					newer = append(newer, o)
+				}
+			}
+			if err := h.release(ctx, newer); err != nil {
+				return err
+			}
 			_, err := h.run.Run(ctx, zfsBinary, "rollback", "-r", s.Name)
 			return err
 		}

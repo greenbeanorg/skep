@@ -108,8 +108,11 @@ func (s *Service) sweep(ctx context.Context, id string) error {
 }
 
 // tidy destroys any dataset under a ready replica that its base does not
-// name (review fix F1 c), holds its base and drops its other replication
-// snapshots.
+// name (review fix F1 c), holds its base, rolls back to the base every
+// dataset that holds a snapshot newer than it (review fix G1: destroying
+// the snapshot would leave its contents, and ZFS refuses an increment onto
+// a dataset changed since its newest snapshot), and drops the replication
+// snapshots older than the base.
 func (s *Service) tidy(ctx context.Context, id string) error {
 	repl, pool := s.opts.Ops.Repl, s.opts.Pool
 	rec, ok, err := s.opts.Store.Replica(ctx, id)
@@ -140,6 +143,21 @@ func (s *Service) tidy(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	rolled := false
+	for _, d := range tree.Datasets {
+		if newerThan(tree, d.Name, rec.Base.Snapshot) {
+			s.log.Warn("a replica dataset is rolled back to its base", "guest_id", id, "dataset", d.Name)
+			if err := repl.RollbackReplica(ctx, pool, id, tree.Rel(d.Name), base); err != nil {
+				return err
+			}
+			rolled = true
+		}
+	}
+	if rolled {
+		if tree, err = repl.ReplicaTree(ctx, pool, id, hostops.ReplicaMain); err != nil {
+			return err
+		}
+	}
 	seen := map[int64]bool{base: true}
 	for _, sn := range tree.Snapshots {
 		_, short, _ := cutAt(sn.Name)
@@ -151,6 +169,23 @@ func (s *Service) tidy(ctx context.Context, id string) error {
 		}
 	}
 	return nil
+}
+
+// newerThan reports whether the dataset named has a snapshot created after
+// its snapshot @short.
+func newerThan(tree hostops.Tree, name, short string) bool {
+	var at int64 = -1
+	for _, sn := range tree.Snapshots {
+		if sn.Name == name+"@"+short {
+			at = sn.CreateTxg
+		}
+	}
+	for _, sn := range tree.Snapshots {
+		if ds, _, _ := cutAt(sn.Name); at >= 0 && ds == name && sn.CreateTxg > at {
+			return true
+		}
+	}
+	return false
 }
 
 // Sweep runs the sweep for every record, at the agent's start; a replica

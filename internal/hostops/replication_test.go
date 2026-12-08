@@ -179,6 +179,25 @@ func TestReplicaCommands(t *testing.T) {
 	}
 }
 
+// Review fix G1: a rollback releases Skep's holds on the dataset's newer
+// snapshots first, and only those; then zfs rollback -r (never -R).
+func TestRollbackReplicaReleasesNewer(t *testing.T) {
+	ctx := context.Background()
+	h, run, top := replicaHost(t, guestR)
+	run.answers["zfs list -H -p -t snapshot -o "+listCols+" -r "+top] = zline(top+"@skep-repl-1", "snapshot", "createtxg", "5", "guid", "77", "userrefs", "1") +
+		zline(top+"@skep-repl-2", "snapshot", "createtxg", "7", "guid", "80", "userrefs", "1") +
+		zline(top+"/disk0@skep-repl-1", "snapshot", "createtxg", "5", "guid", "78", "userrefs", "1") +
+		zline(top+"/disk0@hand", "snapshot", "createtxg", "6", "guid", "79") +
+		zline(top+"/disk0@skep-repl-2", "snapshot", "createtxg", "7", "guid", "81", "userrefs", "1")
+	if err := h.RollbackReplica(ctx, "skeptest", guestR, "disk0", 1); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"zfs release skep-repl " + top + "/disk0@skep-repl-2", "zfs rollback -r " + top + "/disk0@skep-repl-1"}
+	if m := mutations(run.calls); !reflect.DeepEqual(m, want) {
+		t.Errorf("mutations =\n%s\nwant\n%s", strings.Join(m, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 // V1: the receiver's operations, the discard's destroy and the replica's
 // rollback refuse a bad guest ID or dataset name before running anything,
 // and a replica whose skep:replica_of names another guest.
