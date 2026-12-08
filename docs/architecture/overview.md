@@ -238,6 +238,8 @@ test checks this table against the code.
 | `container-clone` | `POST /internal/v1/containers/{id}/clone` | yes | yes |
 | `metrics` | `GET /internal/v1/metrics` | yes | yes |
 | `replication-create` | `POST /internal/v1/replications` | yes | yes |
+| `replication-check` | `POST /internal/v1/replications/check` | yes | yes |
+| `replication-clear` | `POST /internal/v1/replications/clear` | yes | yes |
 | `replication-send` | `GET /internal/v1/replications/{task_id}/send` | yes | yes |
 | `replicas-list` | `GET /internal/v1/replicas` | yes | yes |
 | `replica-get` | `GET /internal/v1/replicas/{id}` | yes | yes |

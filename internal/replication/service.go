@@ -28,6 +28,9 @@ import (
 const (
 	ResourceReplication = "replication"
 	ResourceReplica     = "replica"
+	// ResourceReplicationClear is guest.replication.clear's resource: it
+	// must start while guest.replicate holds ResourceReplication, to end it.
+	ResourceReplicationClear = "replication.clear"
 )
 
 // Limits (D10, D12).
@@ -106,6 +109,7 @@ func (s *Service) Definitions() []tasks.Definition {
 		{Type: models.TaskGuestReplicate, Cancellable: true, Timeout: 24 * time.Hour,
 			Validate: validateReplicate, Run: s.runReplicate},
 		{Type: models.TaskGuestReplicaDiscard, Timeout: 30 * time.Minute, Run: s.runDiscard},
+		{Type: models.TaskGuestReplicationClear, Timeout: 30 * time.Minute, Validate: validateClear, Run: s.runClear},
 	}
 }
 
@@ -137,6 +141,10 @@ type Caller struct {
 	Actor     models.TaskActor
 	PeerUID   uint32
 	RequestID string
+	// OriginNode and Envelope are the node and the node envelope skep-api
+	// received a stream with (step 9a-2b, D9); empty when root calls.
+	OriginNode string
+	Envelope   string
 }
 
 // Replicate submits guest.replicate; a third one while two are unfinished

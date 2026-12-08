@@ -107,6 +107,10 @@ var Operations = []Operation{
 	// Replication's agent half (ADR 0014 amendment 2): open to root and
 	// the API account; the actor is the caller's.
 	{"replication-create", http.MethodPost, "/replications", true, true, partReplicas},
+	// Step 9a-2b, D16 and D15: whether a guest can be replicated, and
+	// guest.replication.clear.
+	{"replication-check", http.MethodPost, "/replications/check", true, true, partReplicas},
+	{"replication-clear", http.MethodPost, "/replications/clear", true, true, partReplicas},
 	{"replication-send", http.MethodGet, "/replications/{task_id}/send", true, true, partReplicas},
 	{"replicas-list", http.MethodGet, "/replicas", true, true, partReplicas},
 	{"replica-get", http.MethodGet, "/replicas/{id}", true, true, partReplicas},

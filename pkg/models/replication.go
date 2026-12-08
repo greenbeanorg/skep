@@ -11,7 +11,31 @@ import (
 const (
 	TaskGuestReplicate      = "guest.replicate"
 	TaskGuestReplicaDiscard = "guest.replica.discard"
+	// TaskGuestReplicationClear ends a running replication of a guest the
+	// agent holds and destroys its replication snapshots (step 9a-2b, D15).
+	TaskGuestReplicationClear = "guest.replication.clear"
 )
+
+// ReplicationGuest names a guest the agent holds: the body of the check and
+// of the clear (step 9a-2b, D15, D16).
+type ReplicationGuest struct {
+	Kind    string `json:"kind"`
+	GuestID string `json:"guest_id"`
+}
+
+// ReplicationCheck is the check's answer: whether guest.replicate would
+// accept the guest, and if not, its refusal's reason and text.
+type ReplicationCheck struct {
+	Replicable bool   `json:"replicable"`
+	Reason     string `json:"reason,omitempty"`
+	Message    string `json:"message,omitempty"`
+}
+
+// ReplicationClearResult is guest.replication.clear's result.
+type ReplicationClearResult struct {
+	GuestID   string   `json:"guest_id"`
+	Destroyed []string `json:"replication_snapshots_destroyed"`
+}
 
 // Error codes of replication. Each carries details.reason.
 const (
@@ -42,6 +66,9 @@ const (
 	ReasonGuestChanged = "guest_changed"
 	ReasonSeveralPools = "several_pools"
 	ReasonNoZFSDisk    = "no_zfs_disk"
+	// ReasonNotFound is the check's answer for a guest the agent does not
+	// hold (step 9a-2b, D16).
+	ReasonNotFound = "not_found"
 )
 
 // ReplicationRefused is a replication_refused error.

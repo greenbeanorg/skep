@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"sync"
 	"time"
 
 	"github.com/greenbeanorg/skep/pkg/models"
@@ -145,22 +146,40 @@ func readMsgWithin(ctx context.Context, c Conn, wait time.Duration) (Message, er
 }
 
 // chunkWriter turns zfs send's output into binary messages of at most
-// ChunkSize bytes, counting and hashing it. It keeps at most one chunk.
+// ChunkSize bytes, counting and hashing it. It keeps at most one chunk; a
+// part-full chunk is sent FlushAfter after the last message (step 9a-2b,
+// D21), so that a slow zfs send never leaves the receiver silent for
+// IdleTimeout.
 type chunkWriter struct {
 	ctx   context.Context
 	conn  Conn
+	fail  func()
+	after time.Duration
+
+	mu    sync.Mutex
 	buf   []byte
 	n     int64
 	sum   hash.Hash
-	fail  func()
 	wrErr error
+	timer *time.Timer
+	done  bool
 }
 
+// FlushAfter is how long a part-full chunk waits for more of zfs send's
+// output after the last message.
+const FlushAfter = 10 * time.Second
+
 func newChunkWriter(ctx context.Context, c Conn, fail func()) *chunkWriter {
-	return &chunkWriter{ctx: ctx, conn: c, buf: make([]byte, 0, ChunkSize), sum: sha256.New(), fail: fail}
+	return newChunkWriterAfter(ctx, c, fail, FlushAfter)
+}
+
+func newChunkWriterAfter(ctx context.Context, c Conn, fail func(), after time.Duration) *chunkWriter {
+	return &chunkWriter{ctx: ctx, conn: c, buf: make([]byte, 0, ChunkSize), sum: sha256.New(), fail: fail, after: after}
 }
 
 func (w *chunkWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.wrErr != nil {
 		return 0, w.wrErr
 	}
@@ -170,17 +189,58 @@ func (w *chunkWriter) Write(p []byte) (int, error) {
 		w.buf = append(w.buf, p[:k]...)
 		p, done = p[k:], done+k
 		if len(w.buf) == ChunkSize {
-			if err := w.flush(); err != nil {
+			if err := w.send(); err != nil {
 				return done, err
 			}
 		}
 	}
+	if len(w.buf) > 0 && w.timer == nil && !w.done {
+		w.timer = time.AfterFunc(w.after, w.timed)
+	}
 	return done, nil
 }
 
+// timed sends a part-full chunk when no message went out for after.
+func (w *chunkWriter) timed() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.timer = nil
+	if !w.done {
+		_ = w.send()
+	}
+}
+
+// flush sends what is left; nothing is sent after it.
 func (w *chunkWriter) flush() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.done = true
+	if w.timer != nil {
+		w.timer.Stop()
+		w.timer = nil
+	}
+	return w.send()
+}
+
+// stop ends the writer without sending what is left.
+func (w *chunkWriter) stop() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.done = true
+	if w.timer != nil {
+		w.timer.Stop()
+		w.timer = nil
+	}
+}
+
+// send writes the buffered bytes as one message. Called with mu held.
+func (w *chunkWriter) send() error {
 	if len(w.buf) == 0 || w.wrErr != nil {
 		return w.wrErr
+	}
+	if w.timer != nil {
+		w.timer.Stop()
+		w.timer = nil
 	}
 	ctx, cancel := context.WithTimeout(w.ctx, WriteTimeout)
 	defer cancel()
@@ -197,4 +257,15 @@ func (w *chunkWriter) flush() error {
 	return nil
 }
 
-func (w *chunkWriter) digest() string { return hex.EncodeToString(w.sum.Sum(nil)) }
+func (w *chunkWriter) digest() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return hex.EncodeToString(w.sum.Sum(nil))
+}
+
+// counts is the bytes sent and the write error, read after flush.
+func (w *chunkWriter) counts() (int64, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.n, w.wrErr
+}

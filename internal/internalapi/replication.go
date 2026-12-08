@@ -23,6 +23,8 @@ type ReplicationBackend interface {
 	Replicas(ctx context.Context) (models.ReplicaList, error)
 	Replica(ctx context.Context, guestID string) (models.Replica, error)
 	AttachSend(taskID string) (func(replication.Conn), error)
+	Check(ctx context.Context, req models.ReplicationGuest) (models.ReplicationCheck, error)
+	Clear(ctx context.Context, who replication.Caller, req models.ReplicationGuest) (tasks.Task, error)
 	Receive(ctx context.Context, conn replication.Conn, who replication.Caller, guestID string)
 }
 
@@ -34,6 +36,8 @@ func isReplicationStream(r *http.Request) bool {
 
 func (h *handler) registerReplication(add func(string, http.HandlerFunc)) {
 	add("/replications", h.replicationCreate)
+	add("/replications/check", h.replicationCheck)
+	add("/replications/clear", h.replicationClear)
 	add("/replications/{task_id}/send", h.replicationSend)
 	add("/replicas", h.replicasList)
 	add("/replicas/{id}", h.replica)
@@ -42,7 +46,7 @@ func (h *handler) registerReplication(add func(string, http.HandlerFunc)) {
 
 func replicationCaller(r *http.Request) replication.Caller {
 	sub := submission(r)
-	return replication.Caller{Actor: sub.Actor, PeerUID: sub.PeerUID, RequestID: sub.RequestID}
+	return replication.Caller{Actor: sub.Actor, PeerUID: sub.PeerUID, RequestID: sub.RequestID, OriginNode: sub.OriginNode, Envelope: sub.Envelope}
 }
 
 func (h *handler) replicationCreate(w http.ResponseWriter, r *http.Request) {
@@ -51,6 +55,35 @@ func (h *handler) replicationCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t, err := h.repl.Replicate(r.Context(), replicationCaller(r), req)
+	if err != nil {
+		httpkit.Fail(h.log, w, r, err)
+		return
+	}
+	httpkit.WriteJSON(w, r, http.StatusAccepted, t.Public())
+}
+
+// replicationCheck answers whether a guest can be replicated (step 9a-2b,
+// D16), changing nothing.
+func (h *handler) replicationCheck(w http.ResponseWriter, r *http.Request) {
+	var req models.ReplicationGuest
+	if !decode(w, r, &req) {
+		return
+	}
+	res, err := h.repl.Check(r.Context(), req)
+	if err != nil {
+		httpkit.Fail(h.log, w, r, err)
+		return
+	}
+	httpkit.WriteJSON(w, r, http.StatusOK, res)
+}
+
+// replicationClear submits guest.replication.clear (step 9a-2b, D15).
+func (h *handler) replicationClear(w http.ResponseWriter, r *http.Request) {
+	var req models.ReplicationGuest
+	if !decode(w, r, &req) {
+		return
+	}
+	t, err := h.repl.Clear(r.Context(), replicationCaller(r), req)
 	if err != nil {
 		httpkit.Fail(h.log, w, r, err)
 		return
