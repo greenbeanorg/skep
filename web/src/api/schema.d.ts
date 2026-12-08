@@ -1605,6 +1605,146 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/vms/{id}/replication": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["VMID"];
+            };
+            cookie?: never;
+        };
+        /**
+         * The vm's replication to another node
+         * @description Served by the guest's owner (forwarded there) and without quorum.
+         *     The setting (target node and interval, or null), what the target
+         *     last said of its replica (`replica_ready`), the copy running now,
+         *     and the target's replica as the target answers now, or null with
+         *     `replica_error` when it could not be asked. Takes no `node`
+         *     parameter.
+         */
+        get: operations["getVMReplication"];
+        /**
+         * Set or turn off the replication to another node
+         * @description Needs quorum. `{"target": "<node ID or name>", "interval_s": N}`
+         *     (default 900, at least 60, at most 604800) sets the target;
+         *     `{"target": null}` turns replication off and clears the guest's
+         *     replication snapshots on its node (the answer's `task_id` is that
+         *     task). An unchanged setting answers `unchanged` and writes
+         *     nothing. A new or changed target starts the first copy at once:
+         *     `task_id` is its task, or `first_run_refused` says why it did not
+         *     start (the setting stays). Refusals are 409 `replication_refused`
+         *     with `details.reason`: `level`, `target_not_member`,
+         *     `target_is_owner`, `not_owner`, `directory_pool`, `encrypted`,
+         *     `several_pools`, `no_zfs_disk`; any other body is 400.
+         */
+        put: operations["setVMReplication"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/vms/{id}/replication/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["VMID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Copy the guest to its replication target now
+         * @description Needs quorum. Asks the target for its replica's base, submits
+         *     `guest.replicate` on the owner and relays the stream to the
+         *     target until the task ends. At most one copy of a guest runs at a
+         *     time. Refusals, before anything changes, are 409
+         *     `replication_refused` with `details.reason`: `not_configured`,
+         *     `level`, `not_owner`, `maintenance`, `target_unusable`, `busy`,
+         *     and the agent's and the target's reasons; without quorum 503
+         *     `no_quorum`.
+         */
+        post: operations["runVMReplication"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/containers/{id}/replication": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * The jail's replication to another node
+         * @description Served by the guest's owner (forwarded there) and without quorum.
+         *     The setting (target node and interval, or null), what the target
+         *     last said of its replica (`replica_ready`), the copy running now,
+         *     and the target's replica as the target answers now, or null with
+         *     `replica_error` when it could not be asked. Takes no `node`
+         *     parameter.
+         */
+        get: operations["getContainerReplication"];
+        /**
+         * Set or turn off the replication to another node
+         * @description Needs quorum. `{"target": "<node ID or name>", "interval_s": N}`
+         *     (default 900, at least 60, at most 604800) sets the target;
+         *     `{"target": null}` turns replication off and clears the guest's
+         *     replication snapshots on its node (the answer's `task_id` is that
+         *     task). An unchanged setting answers `unchanged` and writes
+         *     nothing. A new or changed target starts the first copy at once:
+         *     `task_id` is its task, or `first_run_refused` says why it did not
+         *     start (the setting stays). Refusals are 409 `replication_refused`
+         *     with `details.reason`: `level`, `target_not_member`,
+         *     `target_is_owner`, `not_owner`, `directory_pool`, `encrypted`,
+         *     `several_pools`, `no_zfs_disk`; any other body is 400.
+         */
+        put: operations["setContainerReplication"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/containers/{id}/replication/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Copy the guest to its replication target now
+         * @description Needs quorum. Asks the target for its replica's base, submits
+         *     `guest.replicate` on the owner and relays the stream to the
+         *     target until the task ends. At most one copy of a guest runs at a
+         *     time. Refusals, before anything changes, are 409
+         *     `replication_refused` with `details.reason`: `not_configured`,
+         *     `level`, `not_owner`, `maintenance`, `target_unusable`, `busy`,
+         *     and the agent's and the target's reasons; without quorum 503
+         *     `no_quorum`.
+         */
+        post: operations["runContainerReplication"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2499,6 +2639,68 @@ export interface components {
             guests_index: number;
             items: components["schemas"]["ClusterGuest"][];
         };
+        /** @description Why the target could not be asked, or why the first copy did not start. */
+        ReplicationError: {
+            code: string;
+            message: string;
+            details?: {
+                [key: string]: unknown;
+            };
+        };
+        ReplicationSetting: {
+            /** @description The target node's ID. */
+            target: string;
+            target_name: string;
+            /** Format: int64 */
+            interval_s: number;
+        };
+        ReplicaReadiness: {
+            ready: boolean;
+            /** @description The replication snapshot the replica is at. */
+            base?: string;
+            missing_bridges: string[];
+        };
+        TargetReplica: {
+            guest_id: string;
+            /** @description The replica's state on the target, or `none`. */
+            state: string;
+            base?: {
+                snapshot: string;
+                guids: {
+                    [key: string]: string;
+                };
+            };
+            /** Format: date-time */
+            received_at?: string;
+            /** Format: int64 */
+            bytes: number;
+            missing_bridges: string[];
+        };
+        ReplicationView: {
+            guest_id: string;
+            setting: components["schemas"]["ReplicationSetting"] | null;
+            replica_ready: components["schemas"]["ReplicaReadiness"] | null;
+            run_task_id?: string;
+            replica: components["schemas"]["TargetReplica"] | null;
+            replica_error?: components["schemas"]["ReplicationError"];
+        };
+        ReplicationSetRequest: {
+            /** @description A member's node ID or name; null turns replication off. */
+            target: string | null;
+            /**
+             * Format: int64
+             * @default 900
+             */
+            interval_s?: number;
+        };
+        ReplicationSetResult: {
+            guest_id: string;
+            setting: components["schemas"]["ReplicationSetting"] | null;
+            /** @enum {string} */
+            outcome: "applied" | "unchanged";
+            task_id?: string;
+            first_run_refused?: components["schemas"]["ReplicationError"];
+        };
         ErrorResponse: {
             error: {
                 /**
@@ -2507,7 +2709,7 @@ export interface components {
                  *     by task submission, which is not exposed yet.
                  * @enum {string}
                  */
-                code: "invalid_request" | "not_found" | "method_not_allowed" | "internal_error" | "service_unavailable" | "agent_unavailable" | "agent_version_mismatch" | "unauthenticated" | "invalid_credentials" | "forbidden" | "rate_limited" | "setup_required" | "username_taken" | "last_admin" | "unknown_role" | "no_quorum" | "users_import_pending" | "too_many_users" | "cluster_refused" | "voters_unanswered" | "cluster_id_mismatch" | "resource_busy" | "idempotency_key_conflict" | "not_cancellable" | "queue_full" | "shutting_down" | "node_draining" | "too_many_guests";
+                code: "invalid_request" | "not_found" | "method_not_allowed" | "internal_error" | "service_unavailable" | "agent_unavailable" | "agent_version_mismatch" | "unauthenticated" | "invalid_credentials" | "forbidden" | "rate_limited" | "setup_required" | "username_taken" | "last_admin" | "unknown_role" | "no_quorum" | "users_import_pending" | "too_many_users" | "cluster_refused" | "voters_unanswered" | "cluster_id_mismatch" | "resource_busy" | "idempotency_key_conflict" | "not_cancellable" | "queue_full" | "shutting_down" | "node_draining" | "too_many_guests" | "replication_refused";
                 /** @description Human-readable description. */
                 message: string;
                 request_id?: string;
@@ -2934,6 +3136,18 @@ export interface components {
         };
     };
     responses: {
+        /**
+         * @description The replication was refused before anything changed
+         *     (`replication_refused`); `details.reason` says why.
+         */
+        ReplicationRefused: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
         /**
          * @description The current state of the VM or the host refuses the request:
          *     `vm_not_stopped`, `vm_not_provisioned`, `vm_name_taken`,
@@ -5657,6 +5871,178 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getVMReplication: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["VMID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The replication of the guest. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplicationView"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["ReplicationRefused"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    setVMReplication: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["VMID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplicationSetRequest"];
+            };
+        };
+        responses: {
+            /** @description The setting as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplicationSetResult"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["ReplicationRefused"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    runVMReplication: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["VMID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The copy's task. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["ReplicationRefused"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getContainerReplication: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The replication of the guest. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplicationView"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["ReplicationRefused"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    setContainerReplication: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplicationSetRequest"];
+            };
+        };
+        responses: {
+            /** @description The setting as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplicationSetResult"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["ReplicationRefused"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    runContainerReplication: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The copy's task. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["ReplicationRefused"];
             503: components["responses"]["Unavailable"];
         };
     };
