@@ -41,7 +41,7 @@ import (
 // that the error's message already states or that a caller who can read
 // the task can read on the resource itself.
 var ErrorDetailKeys = map[string][]string{
-	models.CodeReplicationRefused:             {"reason", "guest_id", "pool", "dataset"},
+	models.CodeReplicationRefused:             {"reason", "guest_id", "pool", "pools", "dataset"},
 	models.CodeReplicationFailed:              {"reason", "guest_id"},
 	models.CodeBridgeNotAllowed:               {"bridge", "member"},
 	models.CodeCloneAddressingRequired:        {"slots"},

@@ -172,6 +172,16 @@ func (s *Service) runReplicate(ctx context.Context, task tasks.Task, report task
 			s.log.Error("the new replication snapshot was not destroyed", "guest_id", p.GuestID, "n", n, "error", err)
 		}
 	}
+	// Review fix F3: the definition is read after the snapshot; a disk
+	// added or removed in between fails the run.
+	if changed, err := s.changed(ctx, &g, n); err != nil || changed {
+		drop()
+		if err != nil {
+			return nil, failure(err)
+		}
+		return nil, failed(models.ReasonGuestChanged,
+			"the guest's disks changed while its replication snapshot was taken; the next replication is consistent", p.GuestID)
+	}
 	hdr, err := s.header(ctx, g, p, mode, from, n)
 	if err != nil {
 		drop()
@@ -219,6 +229,49 @@ func (s *Service) runReplicate(ctx context.Context, task tasks.Task, report task
 	}
 	return nil, &tasks.Failure{Code: models.CodeReplicationRefused, Message: "the receiver refused the copy: " + out.text,
 		Details: map[string]any{"reason": out.reason, "guest_id": p.GuestID}}
+}
+
+// zfsDisks is the sorted names, relative to the guest's top, of the
+// datasets the definition says the guest has.
+func zfsDisks(d Definition) []string {
+	out := []string{""}
+	if d.VM != nil {
+		for _, disk := range d.VM.Disks {
+			if disk.Media == "" {
+				out = append(out, "disk"+strconv.Itoa(disk.Slot))
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// changed reads the guest's definition into g and says whether its ZFS
+// disks differ from the tree's datasets or from those that carry
+// skep-repl-<n>.
+func (s *Service) changed(ctx context.Context, g *guest, n int64) (bool, error) {
+	later, err := s.loadGuest(ctx, g.owner.Kind, g.owner.ID)
+	if err != nil {
+		return false, err
+	}
+	tree, err := s.opts.Ops.Repl.ReplicationTree(ctx, g.pool, g.owner)
+	if err != nil {
+		return false, err
+	}
+	short, _ := hostops.ReplicationSnapshotName(n)
+	var all, snapped []string
+	for _, d := range tree.Datasets {
+		all = append(all, tree.Rel(d.Name))
+	}
+	for _, sn := range tree.SnapshotsNamed(short) {
+		ds, _, _ := cutAt(sn.Name)
+		snapped = append(snapped, tree.Rel(ds))
+	}
+	slices.Sort(all)
+	slices.Sort(snapped)
+	want := zfsDisks(later.def)
+	g.def = later.def
+	return later.pool != g.pool || !slices.Equal(want, all) || !slices.Equal(want, snapped), nil
 }
 
 // header builds the stream's first message.
@@ -312,7 +365,7 @@ func (s *Service) send(ctx context.Context, conn Conn, hdr Message, g guest, fro
 		return total, ended(err)
 	}
 	// From here, an end without a verdict leaves the outcome unknown (c).
-	m, err = readMsg(ctx, conn)
+	m, err = readMsgWithin(ctx, conn, VerdictTimeout)
 	switch {
 	case err != nil:
 		return total, outcome{kind: outcomeUnknown}

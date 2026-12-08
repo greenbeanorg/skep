@@ -175,6 +175,8 @@ type link struct {
 	flip        bool
 	dropVerdict bool
 	data        int64
+	// waits is how long each of the sender's reads may wait (F2).
+	waits []time.Duration
 }
 
 type msg struct {
@@ -203,6 +205,11 @@ func (l *link) close() { l.once.Do(func() { close(l.closed) }) }
 var errClosed = errors.New("link closed")
 
 func (e *end) Read(ctx context.Context) (bool, []byte, error) {
+	if dl, ok := ctx.Deadline(); ok && e.sender {
+		e.l.mu.Lock()
+		e.l.waits = append(e.l.waits, time.Until(dl))
+		e.l.mu.Unlock()
+	}
 	select {
 	case m := <-e.in:
 		return m.bin, m.data, nil

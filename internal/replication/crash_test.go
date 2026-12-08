@@ -133,8 +133,8 @@ func addVM(n *node, disks int) {
 
 // A VM: its top and its disks, parents first; a hand snapshot on a
 // replica disk is rolled back before the increment (D14); an increment
-// cut after the top dataset leaves the top's new snapshot on the replica,
-// which the next receive's sweep drops.
+// cut after the top dataset is cleared at once: the replica is back at its
+// base (review fix F1 c), and the next increment is accepted.
 func TestVMReplication(t *testing.T) {
 	ctx := context.Background()
 	a, b := newNode(t, "langrishe"), newNode(t, "star")
@@ -170,8 +170,9 @@ func TestVMReplication(t *testing.T) {
 	if reason(task) != models.ReasonStreamEnded {
 		t.Fatalf("cut: %v", task.ErrorDetails)
 	}
-	if !slices.Contains(b.zfs.names(top), top+"@skep-repl-3") {
-		t.Fatalf("expected the top's partial snapshot: %v", b.zfs.names(top))
+	atBase := []string{top, top + "/disk0", top + "/disk0@skep-repl-2 held", top + "/disk1", top + "/disk1@skep-repl-2 held", top + "@skep-repl-2 held"}
+	if got := b.zfs.names(top); !slices.Equal(got, atBase) {
+		t.Fatalf("after the cut, replica = %v", got)
 	}
 	task = replicate(t, a, b, vmC, newLink())
 	if res := result(t, task.Result); task.Status != models.TaskSucceeded || res.Base.Snapshot != "skep-repl-3" {

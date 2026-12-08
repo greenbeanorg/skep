@@ -105,9 +105,13 @@ func (s *Service) loadGuest(ctx context.Context, kind, id string) (guest, error)
 		g.def.MACAddresses = add(g.def.MACAddresses, strings.ToLower(n.MACAddress))
 		g.def.Bridges = add(g.def.Bridges, n.Bridge)
 	}
-	if len(pools) != 1 {
-		return g, models.ReplicationRefused(models.ReasonInvalid,
-			"only a virtual machine whose disks are all in one ZFS pool can be replicated", nil)
+	switch {
+	case len(pools) == 0:
+		return g, models.ReplicationRefused(models.ReasonNoZFSDisk, "the VM has no disk in a ZFS pool", nil)
+	case len(pools) > 1:
+		return g, models.ReplicationRefused(models.ReasonSeveralPools, "the VM's disks are in more than one ZFS pool ("+
+			strings.Join(pools, ", ")+"); only a VM whose disks are all in one pool can be replicated in this version",
+			map[string]any{"pools": pools})
 	}
 	g.pool = pools[0]
 	if s.opts.Ops.Files != nil {

@@ -131,6 +131,9 @@ func replicaHost(t *testing.T, replicaOf string) (*host, *script, string) {
 			zline(top+"/disk0@hand", "snapshot", "createtxg", "6", "guid", "79"),
 		"zfs list -H -p -t filesystem,volume -o " + listCols + " -r " + top + ".next": noSuchDataset(),
 		"zfs list -H -p -t filesystem,volume -o " + listCols + " " + top + ".old":     noSuchDataset(),
+		"zfs list -H -p -t filesystem,volume -o " + listCols + " " + top:              zline(top, "filesystem", "skep:replica_of", replicaOf),
+		"zfs get -H -o value,source skep:replica_of " + top:                           replicaOf + "\tlocal\n",
+		"zfs get -H -o value mountpoint skeptest/skep/replica":                        "none\n",
 	}}
 	return testHost(t, run, true), run, top
 }
@@ -159,7 +162,7 @@ func TestReplicaCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"zfs create -o canmount=off skeptest/skep/replica",
+		"zfs create -o canmount=off -o mountpoint=none skeptest/skep/replica",
 		"zfs receive -u -o canmount=off -o readonly=on -o exec=off -o setuid=off -o devices=off -o skep:replica_of=" + guestR +
 			" -x mountpoint -x sharenfs -x sharesmb " + top + ".next",
 		"zfs receive -u -o readonly=on -o volmode=none -o skep:replica_of=" + guestR + " " + top + "/disk0",
@@ -233,7 +236,7 @@ func TestReplicaRefusals(t *testing.T) {
 			t.Errorf("operation %d accepted on another guest's replica", i)
 		}
 	}
-	if m := mutations(run.calls); len(m) != 0 {
+	if m := slices.DeleteFunc(mutations(run.calls), func(c string) bool { return strings.HasPrefix(c, "zfs get") }); len(m) != 0 {
 		t.Errorf("commands ran: %v", m)
 	}
 }
@@ -357,4 +360,94 @@ func TestHeldReplicationSnapshotPresent(t *testing.T) {
 			t.Fatalf("want the release before the destroy: %v", run.calls)
 		}
 	})
+}
+
+// V1 of the review fixes, F1 (b, c, d): a slot is destroyed whatever its
+// top holds, after only its top was checked; one descendant of the ready
+// replica is destroyed by its own name; the replicas' parent never has a
+// mount point.
+func TestReplicaDestroyWithDescendants(t *testing.T) {
+	ctx := context.Background()
+	top := "skeptest/skep/replica/" + guestR
+	list := "zfs list -H -p -t filesystem,volume -o " + listCols + " "
+	snaps := "zfs list -H -p -t snapshot -o " + listCols + " -r "
+	host := func(replicaOf, source string) (*host, *script) {
+		run := &script{answers: map[string]any{
+			list + top:              zline(top, "filesystem", "skep:replica_of", replicaOf),
+			list + top + "/odd/kid": zline(top+"/odd/kid", "filesystem", "skep:replica_of", replicaOf),
+			list + "-r " + top: zline(top, "filesystem", "skep:replica_of", replicaOf) +
+				zline(top+"/odd", "filesystem", "skep:replica_of", replicaOf) + zline(top+"/odd/kid", "volume", "skep:replica_of", replicaOf),
+			"zfs get -H -o value,source skep:replica_of " + top: replicaOf + "\t" + source + "\n",
+			snaps + top: zline(top+"@skep-repl-1", "snapshot", "createtxg", "5", "userrefs", "1") +
+				zline(top+"/odd/kid@x", "snapshot", "createtxg", "6", "userrefs", "1"),
+			snaps + top + "/odd/kid": zline(top+"/odd/kid@x", "snapshot", "createtxg", "6", "userrefs", "1"),
+		}}
+		return testHost(t, run, true), run
+	}
+	h, run := host(guestR, "local")
+	if c, err := h.ReplicaContents(ctx, "skeptest", guestR, ReplicaMain); err != nil || len(c.Datasets) != 3 || len(c.Snapshots) != 2 {
+		t.Fatalf("contents = %+v, %v", c, err)
+	}
+	if _, err := h.ReplicaTree(ctx, "skeptest", guestR, ReplicaMain); err == nil {
+		t.Fatal("ReplicaTree accepted a dataset that is not the top or a disk")
+	}
+	if err := h.DestroyReplica(ctx, "skeptest", guestR, ReplicaMain); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.DestroyReplicaDescendant(ctx, "skeptest", guestR, top+"/odd/kid"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"zfs release skep-repl " + top + "@skep-repl-1", "zfs release skep-repl " + top + "/odd/kid@x", "zfs destroy -r " + top,
+		"zfs release skep-repl " + top + "/odd/kid@x", "zfs destroy -r " + top + "/odd/kid",
+	}
+	if m := slices.DeleteFunc(mutations(run.calls), func(c string) bool { return strings.HasPrefix(c, "zfs get") }); !reflect.DeepEqual(m, want) {
+		t.Errorf("mutations =\n%s\nwant\n%s", strings.Join(m, "\n"), strings.Join(want, "\n"))
+	}
+	run.calls = nil
+	for _, name := range []string{top, top + "x/kid", "skeptest/skep/replica/11111111-2222-4333-8444-555555555555/kid", top + "/kid@x", ""} {
+		if err := h.DestroyReplicaDescendant(ctx, "skeptest", guestR, name); err == nil {
+			t.Errorf("descendant %q destroyed", name)
+		}
+	}
+	// A top whose skep:replica_of names another guest, or only inherits it.
+	for _, c := range [][2]string{{"11111111-2222-4333-8444-555555555555", "local"}, {guestR, "inherited from skeptest/skep/replica"}} {
+		h, r := host(c[0], c[1])
+		if h.DestroyReplica(ctx, "skeptest", guestR, ReplicaMain) == nil || h.DestroyReplicaDescendant(ctx, "skeptest", guestR, top+"/odd/kid") == nil {
+			t.Errorf("%v: accepted", c)
+		}
+		run.calls = append(run.calls, r.calls...)
+	}
+	if m := slices.DeleteFunc(mutations(run.calls), func(c string) bool { return strings.HasPrefix(c, "zfs get") }); len(m) != 0 {
+		t.Errorf("commands ran: %v", m)
+	}
+}
+
+// F1 (d): the parent is created with mountpoint=none, and an existing one
+// with another value is set to none; a missing one is left missing.
+func TestProtectReplicaParent(t *testing.T) {
+	ctx := context.Background()
+	parent := "skeptest/skep/replica"
+	for _, c := range []struct {
+		exists bool
+		value  string
+		want   []string
+	}{
+		{true, "/skep/replica\n", []string{"zfs set mountpoint=none " + parent}},
+		{true, "none\n", nil},
+		{false, "", nil},
+	} {
+		run := &script{answers: map[string]any{"zfs get -H -o value mountpoint " + parent: c.value}}
+		if c.exists {
+			run.answers["zfs list -H -p -t filesystem,volume -o "+listCols+" "+parent] = fsys(parent, "", 1)
+		} else {
+			run.answers["zfs list -H -p -t filesystem,volume -o "+listCols+" "+parent] = noSuchDataset()
+		}
+		if err := testHost(t, run, true).ProtectReplicaParent(ctx, "skeptest"); err != nil {
+			t.Fatal(err)
+		}
+		if m := slices.DeleteFunc(mutations(run.calls), func(c string) bool { return strings.HasPrefix(c, "zfs get") }); !slices.Equal(m, c.want) {
+			t.Errorf("%+v: mutations = %v", c, m)
+		}
+	}
 }

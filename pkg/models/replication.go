@@ -38,6 +38,10 @@ const (
 	ReasonStreamEnded   = "stream_ended"
 	ReasonOutcomeKnown  = "outcome_unknown"
 	ReasonInvalid       = "invalid"
+	// Review fixes F3 and F5 of amendment 2.
+	ReasonGuestChanged = "guest_changed"
+	ReasonSeveralPools = "several_pools"
+	ReasonNoZFSDisk    = "no_zfs_disk"
 )
 
 // ReplicationRefused is a replication_refused error.

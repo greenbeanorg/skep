@@ -3,6 +3,8 @@ package replication
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/greenbeanorg/skep/internal/hostops"
@@ -105,12 +107,30 @@ func (s *Service) sweep(ctx context.Context, id string) error {
 	return s.tidy(ctx, rec.GuestID)
 }
 
-// tidy holds a ready replica's base and drops its other replication snapshots.
+// tidy destroys any dataset under a ready replica that its base does not
+// name (review fix F1 c), holds its base and drops its other replication
+// snapshots.
 func (s *Service) tidy(ctx context.Context, id string) error {
 	repl, pool := s.opts.Ops.Repl, s.opts.Pool
 	rec, ok, err := s.opts.Store.Replica(ctx, id)
 	if err != nil || !ok || rec.State != models.ReplicaReady {
 		return err
+	}
+	all, err := repl.ReplicaContents(ctx, pool, id, hostops.ReplicaMain)
+	if err != nil {
+		return err
+	}
+	var gone []string
+	for _, d := range all.Datasets {
+		_, named := rec.Base.GUIDs[all.Rel(d.Name)]
+		if named || slices.ContainsFunc(gone, func(g string) bool { return strings.HasPrefix(d.Name, g+"/") }) {
+			continue
+		}
+		s.log.Warn("a dataset the replica's base does not name is destroyed", "guest_id", id, "dataset", d.Name)
+		if err := repl.DestroyReplicaDescendant(ctx, pool, id, d.Name); err != nil {
+			return err
+		}
+		gone = append(gone, d.Name)
 	}
 	base, _ := hostops.ParseReplicationName(rec.Base.Snapshot)
 	if err := repl.HoldReplica(ctx, pool, id, hostops.ReplicaMain, base); err != nil {
@@ -136,6 +156,11 @@ func (s *Service) tidy(ctx context.Context, id string) error {
 // Sweep runs the sweep for every record, at the agent's start; a replica
 // that cannot be swept is logged and left for the next receive.
 func (s *Service) Sweep(ctx context.Context) error {
+	if repl, pool := s.opts.Ops.Repl, s.opts.Pool; repl != nil && pool != "" {
+		if err := repl.ProtectReplicaParent(ctx, pool); err != nil {
+			s.log.Error("the replicas' parent dataset was not set to mountpoint=none", "error", err)
+		}
+	}
 	recs, err := s.opts.Store.Replicas(ctx)
 	if err != nil {
 		return err
@@ -195,7 +220,7 @@ func (s *Service) runDiscard(ctx context.Context, task tasks.Task, report tasks.
 	res := DiscardResult{GuestID: id, Destroyed: []string{}}
 	if repl, pool := s.opts.Ops.Repl, s.opts.Pool; repl != nil && pool != "" {
 		for _, slot := range []hostops.ReplicaSlot{hostops.ReplicaNext, hostops.ReplicaOld, hostops.ReplicaMain} {
-			t, err := repl.ReplicaTree(ctx, pool, id, slot)
+			t, err := repl.ReplicaContents(ctx, pool, id, slot)
 			if err != nil {
 				return nil, err
 			}

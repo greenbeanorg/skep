@@ -201,7 +201,8 @@ func (s *Service) receive(ctx context.Context, conn Conn, hdr Message) (int64, e
 
 // datasets receives every dataset of the stream into the slot and checks
 // that each one's new snapshot has the header's GUID: ZFS skips a stream of
-// a snapshot it already has and exits 0 (job 1L, Z4).
+// a snapshot it already has and exits 0 (job 1L, Z4). After each one the
+// slot must hold exactly the header's datasets so far (checkSlot).
 //
 // A refusal after go is sent only after the sender's messages up to its
 // last one were read and dropped: the sender reads nothing while it sends,
@@ -218,7 +219,7 @@ func (s *Service) datasets(ctx context.Context, conn Conn, hdr Message, slot hos
 			drainToLast(ctx, conn)
 		}
 	}()
-	for _, d := range hdr.Datasets {
+	for i, d := range hdr.Datasets {
 		m, err := readMsg(ctx, conn)
 		if err != nil {
 			return total, err
@@ -231,7 +232,11 @@ func (s *Service) datasets(ctx context.Context, conn Conn, hdr Message, slot hos
 		if err != nil {
 			return total, err
 		}
-		t, err := s.opts.Ops.Repl.ReplicaTree(ctx, s.opts.Pool, hdr.GuestID, slot)
+		want := hdr.Datasets
+		if slot == hostops.ReplicaNext {
+			want = hdr.Datasets[:i+1]
+		}
+		t, err := s.checkSlot(ctx, hdr.GuestID, slot, want)
 		if err != nil {
 			return total, err
 		}
@@ -254,6 +259,38 @@ func (s *Service) datasets(ctx context.Context, conn Conn, hdr Message, slot hos
 	}
 	last = true
 	return total, nil
+}
+
+// checkSlot is review fix F1 (a): what a stream brought is chosen by the
+// caller of the receive route, so the slot must hold exactly want, the top
+// a filesystem and each disk<slot> a volume, and nothing else. A full
+// copy's slot holds the header's datasets received so far; an increment's
+// holds them all from the start.
+func (s *Service) checkSlot(ctx context.Context, id string, slot hostops.ReplicaSlot, want []StreamDataset) (hostops.Tree, error) {
+	t, err := s.opts.Ops.Repl.ReplicaContents(ctx, s.opts.Pool, id, slot)
+	if err != nil {
+		return t, err
+	}
+	kinds := map[string]string{}
+	for _, d := range want {
+		kinds[d.Rel] = d.Kind
+	}
+	for _, d := range t.Datasets {
+		k, ok := kinds[t.Rel(d.Name)]
+		switch {
+		case !ok:
+			return t, refuse(models.ReasonReceiveFailed, "the copy brought the dataset %s, which the header does not name", d.Name)
+		case k != d.Type:
+			return t, refuse(models.ReasonReceiveFailed, "the dataset %s is a %s, not a %s", d.Name, d.Type, k)
+		}
+		delete(kinds, t.Rel(d.Name))
+	}
+	for _, d := range want {
+		if _, missing := kinds[d.Rel]; missing {
+			return t, refuse(models.ReasonReceiveFailed, "the dataset %q is missing from the replica", d.Rel)
+		}
+	}
+	return t, nil
 }
 
 // drainToLast reads and drops messages until the sender's last one, an
@@ -355,6 +392,9 @@ func (s *Service) receiveFull(ctx context.Context, conn Conn, hdr Message, rec d
 		}
 	}
 	n, err := s.datasets(ctx, conn, hdr, hostops.ReplicaNext)
+	if err == nil {
+		_, err = s.checkSlot(ctx, id, hostops.ReplicaNext, hdr.Datasets)
+	}
 	if err != nil {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 		defer cancel()
@@ -379,7 +419,11 @@ func (s *Service) receiveFull(ctx context.Context, conn Conn, hdr Message, rec d
 	if err := writeMsg(ctx, conn, Message{Type: msgVerdict, Accepted: true, Base: hdr.Base}); err != nil {
 		s.log.Warn("the verdict was not delivered; the sender's next run finds the base", "guest_id", id, "error", err)
 	}
-	return n, s.replace(ctx, id, true)
+	// Review fix F4: the copy is accepted; an old copy left is the sweep's.
+	if err := s.replace(ctx, id, true); err != nil {
+		s.log.Error("the old copy was not destroyed; the sweep destroys it", "guest_id", id, "error", err)
+	}
+	return n, nil
 }
 
 // receiveIncrement is D14: into <G> without -F, after bringing back to the
@@ -409,7 +453,16 @@ func (s *Service) receiveIncrement(ctx context.Context, conn Conn, hdr Message, 
 		}
 	}
 	n, err := s.datasets(ctx, conn, hdr, hostops.ReplicaMain)
+	if err == nil {
+		_, err = s.checkSlot(ctx, id, hostops.ReplicaMain, hdr.Datasets)
+	}
 	if err != nil {
+		// Back to the base: what the stream brought is destroyed (F1 c).
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cancel()
+		if terr := s.tidy(cctx, id); terr != nil {
+			s.log.Error("a refused increment was not cleared; the sweep clears it", "guest_id", id, "error", terr)
+		}
 		return n, err
 	}
 	// The record's base and definition change in one statement; until

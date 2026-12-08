@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,11 +46,22 @@ type Replication interface {
 	// DropReplication releases and destroys the guest's skep-repl-<n>.
 	DropReplication(ctx context.Context, pool string, o Owner, n int64) error
 
-	// EnsureReplicaParent makes <pool>/<root>/replica, never mounted.
+	// EnsureReplicaParent makes <pool>/<root>/replica, never mounted, with
+	// mountpoint=none.
 	EnsureReplicaParent(ctx context.Context, pool string) error
+	// ProtectReplicaParent sets mountpoint=none on <pool>/<root>/replica
+	// when it exists with another value (review fix F1 d).
+	ProtectReplicaParent(ctx context.Context, pool string) error
 	// ReplicaTree lists a replica's datasets, parents first, and its
 	// snapshots; empty when the slot has no dataset.
 	ReplicaTree(ctx context.Context, pool, guestID string, slot ReplicaSlot) (Tree, error)
+	// ReplicaContents lists everything under a slot, parents first, each
+	// name checked to be under the slot's top and nothing else: what a
+	// stream brought, to be checked against the header (review fix F1 a).
+	ReplicaContents(ctx context.Context, pool, guestID string, slot ReplicaSlot) (Tree, error)
+	// DestroyReplicaDescendant destroys one dataset under the ready
+	// replica's top, by its name from ReplicaContents (review fix F1 c).
+	DestroyReplicaDescendant(ctx context.Context, pool, guestID, name string) error
 	// Receive receives one dataset's stream from r into the slot, with the
 	// properties of B7.3 set whatever the stream carries. kind is
 	// "filesystem" or "volume".
@@ -63,8 +75,9 @@ type Replication interface {
 	// RollbackReplica brings one dataset of the replica back to its
 	// skep-repl-<n>, destroying only that dataset's newer snapshots.
 	RollbackReplica(ctx context.Context, pool, guestID, rel string, n int64) error
-	// DestroyReplica releases the holds of a replica's slot and destroys it.
-	// A missing slot is not an error.
+	// DestroyReplica releases the holds of a replica's slot and destroys it,
+	// whatever its top holds; only the top is checked (review fix F1 b). A
+	// missing slot is not an error.
 	DestroyReplica(ctx context.Context, pool, guestID string, slot ReplicaSlot) error
 }
 
@@ -329,13 +342,38 @@ func (h *host) EnsureReplicaParent(ctx context.Context, pool string) error {
 		return err
 	}
 	parent := pool
-	for _, part := range append(strings.Split(h.conf.DatasetRoot, "/"), "replica") {
+	for _, part := range strings.Split(h.conf.DatasetRoot, "/") {
 		parent += "/" + part
 		if err := h.ensureUnlockedDataset(ctx, parent); err != nil {
 			return err
 		}
 	}
-	return nil
+	if err := h.ensureUnlockedDataset(ctx, parent+"/replica", "mountpoint=none"); err != nil {
+		return err
+	}
+	return h.ProtectReplicaParent(ctx, pool)
+}
+
+// ProtectReplicaParent implements Replication: nothing under the parent
+// can then have a mount point, whatever a stream carried (job 1L of the
+// fix round, Q2).
+func (h *host) ProtectReplicaParent(ctx context.Context, pool string) error {
+	parent, err := h.conf.ReplicaParent(pool)
+	if err != nil {
+		return err
+	}
+	if err := h.zfsLoaded(); err != nil {
+		return err
+	}
+	if list, err := h.listDatasets(ctx, parent, false); err != nil || len(list) == 0 {
+		return err
+	}
+	out, err := h.run.Run(ctx, zfsBinary, "get", "-H", "-o", "value", "mountpoint", parent)
+	if err != nil || strings.TrimSpace(string(out)) == "none" {
+		return err
+	}
+	_, err = h.run.Run(ctx, zfsBinary, "set", "mountpoint=none", parent)
+	return err
 }
 
 // ReplicaTree implements Replication.
@@ -366,6 +404,88 @@ func (h *host) ReplicaTree(ctx context.Context, pool, guestID string, slot Repli
 	}
 	parentsFirst(list)
 	return Tree{Top: top, Datasets: list, Snapshots: snaps}, nil
+}
+
+// ReplicaContents implements Replication.
+func (h *host) ReplicaContents(ctx context.Context, pool, guestID string, slot ReplicaSlot) (Tree, error) {
+	top, err := h.conf.ReplicaDataset(pool, guestID, slot)
+	if err != nil {
+		return Tree{}, err
+	}
+	if err := h.zfsLoaded(); err != nil {
+		return Tree{}, err
+	}
+	list, err := h.listDatasets(ctx, top, true)
+	if err != nil || len(list) == 0 {
+		return Tree{Top: top}, err
+	}
+	snaps, err := h.listSnapshots(ctx, top, true)
+	if err != nil {
+		return Tree{}, err
+	}
+	for _, d := range append(slices.Clone(list), snaps...) {
+		if d.Name != top && !strings.HasPrefix(d.Name, top+"/") && !strings.HasPrefix(d.Name, top+"@") {
+			return Tree{}, fmt.Errorf("hostops: refusing %s: it is not under %s", d.Name, top)
+		}
+	}
+	parentsFirst(list)
+	return Tree{Top: top, Datasets: list, Snapshots: snaps}, nil
+}
+
+// replicaTop returns a slot's top dataset and whether it exists; one that
+// exists must carry skep:replica_of naming the guest, set locally (the
+// receive's -o): a descendant only inherits it.
+func (h *host) replicaTop(ctx context.Context, pool, guestID string, slot ReplicaSlot) (string, bool, error) {
+	top, err := h.conf.ReplicaDataset(pool, guestID, slot)
+	if err != nil {
+		return "", false, err
+	}
+	if err := h.zfsLoaded(); err != nil {
+		return "", false, err
+	}
+	if list, err := h.listDatasets(ctx, top, false); err != nil || len(list) == 0 {
+		return top, false, err
+	}
+	out, err := h.run.Run(ctx, zfsBinary, "get", "-H", "-o", "value,source", propReplicaOf, top)
+	if err != nil {
+		return "", false, err
+	}
+	if f := strings.Split(strings.TrimSpace(string(out)), "\t"); len(f) != 2 || f[0] != guestID || f[1] != "local" {
+		return "", false, fmt.Errorf("hostops: refusing %s: its %s is not set to %s on it", top, propReplicaOf, guestID)
+	}
+	return top, true, nil
+}
+
+// destroyTree releases Skep's holds on every snapshot under name and
+// destroys it with its descendants (-r; never -R, never -f).
+func (h *host) destroyTree(ctx context.Context, name string) error {
+	snaps, err := h.listSnapshots(ctx, name, true)
+	if err != nil {
+		return err
+	}
+	if clones := clonesOf(snaps); len(clones) > 0 {
+		return hasClones(clones)
+	}
+	if err := h.release(ctx, snaps); err != nil {
+		return err
+	}
+	_, err = h.run.Run(ctx, zfsBinary, "destroy", "-r", name)
+	return err
+}
+
+// DestroyReplicaDescendant implements Replication.
+func (h *host) DestroyReplicaDescendant(ctx context.Context, pool, guestID, name string) error {
+	top, ok, err := h.replicaTop(ctx, pool, guestID, ReplicaMain)
+	if err != nil {
+		return err
+	}
+	if !ok || !strings.HasPrefix(name, top+"/") || strings.ContainsAny(name, "@#") {
+		return invalid("%q is not a dataset under the replica %s", printable(name), top)
+	}
+	if list, err := h.listDatasets(ctx, name, false); err != nil || len(list) == 0 {
+		return err
+	}
+	return h.destroyTree(ctx, name)
 }
 
 // receiveArgs is B7.3's property set, in the forms the lab's ZFS 2.4.2
@@ -502,16 +622,9 @@ func (h *host) RollbackReplica(ctx context.Context, pool, guestID, rel string, n
 
 // DestroyReplica implements Replication.
 func (h *host) DestroyReplica(ctx context.Context, pool, guestID string, slot ReplicaSlot) error {
-	t, err := h.ReplicaTree(ctx, pool, guestID, slot)
-	if err != nil || len(t.Datasets) == 0 {
+	top, ok, err := h.replicaTop(ctx, pool, guestID, slot)
+	if err != nil || !ok {
 		return err
 	}
-	if clones := clonesOf(t.Snapshots); len(clones) > 0 {
-		return hasClones(clones)
-	}
-	if err := h.release(ctx, t.Snapshots); err != nil {
-		return err
-	}
-	_, err = h.run.Run(ctx, zfsBinary, "destroy", "-r", t.Top)
-	return err
+	return h.destroyTree(ctx, top)
 }

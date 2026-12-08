@@ -109,15 +109,28 @@ func writeMsg(ctx context.Context, c Conn, m Message) error {
 // errBinary is a binary message where a text message was due.
 var errBinary = errors.New("replication: a binary message where a text message was due")
 
+// VerdictTimeout is how long the sender waits for the verdict after its
+// last message (review fix F2): the receiver still waits for its last zfs
+// receive to end and installs the copy before it answers.
+const VerdictTimeout = 5 * time.Minute
+
 // read reads the next message, waiting at most IdleTimeout.
 func read(ctx context.Context, c Conn) (bool, []byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, IdleTimeout)
+	return readWithin(ctx, c, IdleTimeout)
+}
+
+func readWithin(ctx context.Context, c Conn, wait time.Duration) (bool, []byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	return c.Read(ctx)
 }
 
 func readMsg(ctx context.Context, c Conn) (Message, error) {
-	bin, data, err := read(ctx, c)
+	return readMsgWithin(ctx, c, IdleTimeout)
+}
+
+func readMsgWithin(ctx context.Context, c Conn, wait time.Duration) (Message, error) {
+	bin, data, err := readWithin(ctx, c, wait)
 	if err != nil {
 		return Message{}, err
 	}

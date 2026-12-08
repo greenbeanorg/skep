@@ -36,6 +36,14 @@ type fakeZFS struct {
 	// at its first call; failAt at its n-th call.
 	fail   map[string]bool
 	failAt map[string]int
+	// onReceive, when set, runs after each successful receive with the
+	// lock held: a stream that brought more than the dataset named.
+	onReceive func(slot hostops.ReplicaSlot, top, rel string)
+	// onSnapshot, when set, runs after the replication snapshot is taken,
+	// without the lock.
+	onSnapshot func()
+	// parentMount is the replicas' parent's mountpoint ("" before it exists).
+	parentMount string
 }
 
 type fakeDS struct {
@@ -141,7 +149,17 @@ func (z *fakeZFS) snapsNamed(top, short string) []*fakeSnap {
 	return out
 }
 
-func (z *fakeZFS) TakeReplicationSnapshot(_ context.Context, pool string, o hostops.Owner, n int64) error {
+func (z *fakeZFS) TakeReplicationSnapshot(ctx context.Context, pool string, o hostops.Owner, n int64) error {
+	if err := z.takeSnapshot(pool, o, n); err != nil {
+		return err
+	}
+	if z.onSnapshot != nil {
+		z.onSnapshot()
+	}
+	return nil
+}
+
+func (z *fakeZFS) takeSnapshot(pool string, o hostops.Owner, n int64) error {
 	z.mu.Lock()
 	defer z.mu.Unlock()
 	if err := z.step("snapshot"); err != nil {
@@ -264,6 +282,7 @@ func (z *fakeZFS) EnsureReplicaParent(_ context.Context, pool string) error {
 	p, err := z.conf.ReplicaParent(pool)
 	if err == nil && z.ds[p] == nil {
 		z.ds[p] = &fakeDS{typ: "filesystem"}
+		z.parentMount = "none"
 	}
 	return err
 }
@@ -280,6 +299,9 @@ func (z *fakeZFS) ReplicaTree(_ context.Context, pool, id string, slot hostops.R
 		return hostops.Tree{}, err
 	}
 	return z.tree(top, func(name string, d *fakeDS) error {
+		if rel := strings.TrimPrefix(name, top+"/"); name != top && !hostops.ValidTreeName(hostops.OwnerVM, rel) {
+			return fmt.Errorf("refusing %s: it is not a dataset of a replica", name)
+		}
 		if d.replicaOf != id {
 			return fmt.Errorf("refusing %s: its skep:replica_of does not name %s", name, id)
 		}
@@ -319,6 +341,7 @@ func (z *fakeZFS) Receive(ctx context.Context, pool, id string, slot hostops.Rep
 			return errors.New("cannot receive new filesystem stream: destination exists")
 		}
 		z.ds[name] = &fakeDS{typ: kind, replicaOf: id, snaps: []*fakeSnap{{short: h.Short, guid: h.GUID, txg: z.txg()}}}
+		z.received(slot, top, rel)
 		return nil
 	}
 	if d == nil {
@@ -333,7 +356,57 @@ func (z *fakeZFS) Receive(ctx context.Context, pool, id string, slot hostops.Rep
 		return errors.New("cannot receive incremental stream: most recent snapshot does not match incremental source")
 	}
 	d.snaps = append(d.snaps, &fakeSnap{short: h.Short, guid: h.GUID, txg: z.txg()})
+	z.received(slot, top, rel)
 	return nil
+}
+
+func (z *fakeZFS) received(slot hostops.ReplicaSlot, top, rel string) {
+	if z.onReceive != nil {
+		z.onReceive(slot, top, rel)
+	}
+}
+
+func (z *fakeZFS) ReplicaContents(_ context.Context, pool, id string, slot hostops.ReplicaSlot) (hostops.Tree, error) {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	top, err := z.replicaTop(pool, id, slot)
+	if err != nil {
+		return hostops.Tree{}, err
+	}
+	return z.tree(top, nil)
+}
+
+func (z *fakeZFS) DestroyReplicaDescendant(_ context.Context, pool, id, name string) error {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	top, _ := z.replicaTop(pool, id, hostops.ReplicaMain)
+	if z.ds[top] == nil || z.ds[top].replicaOf != id || !strings.HasPrefix(name, top+"/") {
+		return errors.New("refusing " + name)
+	}
+	if err := z.step("destroy-descendant " + strings.TrimPrefix(name, top+"/")); err != nil {
+		return err
+	}
+	z.destroyUnder(name)
+	return nil
+}
+
+func (z *fakeZFS) destroyUnder(name string) {
+	for n := range z.ds {
+		if n == name || strings.HasPrefix(n, name+"/") {
+			delete(z.ds, n)
+		}
+	}
+}
+
+func (z *fakeZFS) ProtectReplicaParent(_ context.Context, pool string) error {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	p, err := z.conf.ReplicaParent(pool)
+	if err != nil || z.ds[p] == nil || z.parentMount == "none" {
+		return err
+	}
+	z.parentMount = "none"
+	return z.step("protect-parent")
 }
 
 func (z *fakeZFS) RenameReplica(_ context.Context, pool, id string, from, to hostops.ReplicaSlot) error {
@@ -409,14 +482,13 @@ func (z *fakeZFS) DestroyReplica(_ context.Context, pool, id string, slot hostop
 	if z.ds[top] == nil {
 		return nil
 	}
+	if z.ds[top].replicaOf != id {
+		return errors.New("refusing " + top + ": its skep:replica_of does not name " + id)
+	}
 	if err := z.step("destroy " + string(slot)); err != nil {
 		return err
 	}
-	for name := range z.ds {
-		if name == top || strings.HasPrefix(name, top+"/") {
-			delete(z.ds, name)
-		}
-	}
+	z.destroyUnder(top)
 	return nil
 }
 
