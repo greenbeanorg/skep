@@ -29,6 +29,8 @@ type StageOutcome struct {
 	Standalone string
 	Attempts   []string
 	Answer     *JoinAnswer
+	// Fallback is JoinOutcome.Fallback (step 9a-2b, D20).
+	Fallback []string
 }
 
 // StageJoin is the part of "skep-cluster join" that runs as the service
@@ -41,7 +43,13 @@ type StageOutcome struct {
 // D4's limits before anything changes, recorded in join.json with its
 // first write (D14), and sent with every join call of this join.
 func StageJoin(ctx context.Context, dataDir string, cfg clusterconf.Config, key *nodekey.Key, adm joincode.Admission, guests []clusterstate.JoinGuest, now time.Time, pause time.Duration) StageOutcome {
-	return stageJoin(ctx, dataDir, cfg, key, adm, guests, now, pause, nil)
+	return StageJoinLogged(ctx, dataDir, cfg, key, adm, guests, now, pause, nil)
+}
+
+// StageJoinLogged is StageJoin with the join call's log (step 9a-2b, D20):
+// the fallback to the join call is logged there, whatever the outcome.
+func StageJoinLogged(ctx context.Context, dataDir string, cfg clusterconf.Config, key *nodekey.Key, adm joincode.Admission, guests []clusterstate.JoinGuest, now time.Time, pause time.Duration, log *slog.Logger) StageOutcome {
+	return stageJoinLog(ctx, dataDir, cfg, key, adm, guests, now, pause, nil, log)
 }
 
 // Crash points a test stops the stage at (stageJoin's stop, outcome "stopped").
@@ -51,6 +59,10 @@ const (
 )
 
 func stageJoin(ctx context.Context, dataDir string, cfg clusterconf.Config, key *nodekey.Key, adm joincode.Admission, guests []clusterstate.JoinGuest, now time.Time, pause time.Duration, stop func(point string) bool) StageOutcome {
+	return stageJoinLog(ctx, dataDir, cfg, key, adm, guests, now, pause, stop, nil)
+}
+
+func stageJoinLog(ctx context.Context, dataDir string, cfg clusterconf.Config, key *nodekey.Key, adm joincode.Admission, guests []clusterstate.JoinGuest, now time.Time, pause time.Duration, stop func(point string) bool, log *slog.Logger) StageOutcome {
 	stopped := func(point string) bool { return stop != nil && stop(point) }
 	if adm.For.NodeID != cfg.NodeID || adm.For.Pin != key.Pin() {
 		return StageOutcome{Outcome: "not_alone", Message: fmt.Sprintf("the admission is for the key %s, this host's key is %s", adm.For.Pin, key.Pin())}
@@ -98,8 +110,8 @@ func stageJoin(ctx context.Context, dataDir string, cfg clusterconf.Config, key 
 		return StageOutcome{Outcome: "error", Message: "writing join.json failed: " + err.Error()}
 	}
 	caller := raftnet.Caller{NodeID: cfg.NodeID, Certificate: key.Certificate}
-	out := JoinCall(ctx, caller, js.Peers(cfg.NodeID), adm.ClusterID, opID, guests, clusterstate.MaxFeatureLevel(), 3, pause, nil)
-	res := StageOutcome{Outcome: out.Result, Message: out.Message, Standalone: standalone, Attempts: out.Attempts, Answer: out.Answer}
+	out := JoinCall(ctx, caller, js.Peers(cfg.NodeID), adm.ClusterID, opID, guests, clusterstate.MaxFeatureLevel(), 3, pause, log)
+	res := StageOutcome{Outcome: out.Result, Message: out.Message, Standalone: standalone, Attempts: out.Attempts, Answer: out.Answer, Fallback: out.Fallback}
 	switch out.Result {
 	case JoinAccepted:
 		js.Phase, js.Answer = joinstate.PhaseAccepted, out.Answer.Members

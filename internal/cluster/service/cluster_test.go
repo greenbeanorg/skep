@@ -303,7 +303,8 @@ func (h *harness) admit(m, j *tnode) joincode.Admission {
 func (h *harness) join(j *tnode, adm joincode.Admission) StageOutcome {
 	h.t.Helper()
 	h.stop(j)
-	out := StageJoin(context.Background(), j.dir, j.cfg, j.key, adm, nil, time.Now(), 100*time.Millisecond)
+	out := StageJoinLogged(context.Background(), j.dir, j.cfg, j.key, adm, nil, time.Now(), 100*time.Millisecond,
+		slog.New(slog.NewTextHandler(j.logs, nil)))
 	h.start(j)
 	return out
 }

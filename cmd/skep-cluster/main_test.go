@@ -1213,3 +1213,27 @@ func TestAdmitAndJoinRefuseAnotherPort(t *testing.T) {
 		}
 	}
 }
+
+// Step 9a-2b, D19: waitJoined reads this node's member entry only from a
+// state machine that is up to date: a stale "joining" entry while the
+// machine catches up is not reported; the up-to-date "member" entry is.
+func TestWaitJoinedWaitsForUpToDate(t *testing.T) {
+	const id = "0b5e3a52-7f0e-4c58-9d0b-3f1d6f0a9c11"
+	f := &fakeService{status: localapi.Status{Members: []clusterstate.Member{{ID: id, Name: "star", State: clusterstate.StateJoining}},
+		StateMachine: localapi.StateMachineStatus{AppliedIndex: 3}}}
+	socket := f.start(t)
+	go func() {
+		time.Sleep(1500 * time.Millisecond)
+		f.mu.Lock()
+		f.status = localapi.Status{Members: []clusterstate.Member{{ID: id, Name: "star", State: clusterstate.StateMember}},
+			StateMachine: localapi.StateMachineStatus{AppliedIndex: 9, UpToDate: true}}
+		f.mu.Unlock()
+	}()
+	var out bytes.Buffer
+	if err := waitJoined(context.Background(), env{stdout: &out, stderr: &out}, socket, id, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "This node has applied its member entry: state member.") || strings.Contains(out.String(), "joining") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+}
