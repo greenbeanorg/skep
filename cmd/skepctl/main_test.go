@@ -151,8 +151,9 @@ func newStackWith(t *testing.T, cert **tls.Certificate) *stack {
 	jails := &fakeJails{}
 	h := api.NewHandler(api.Options{
 		Backend: fakeBackend{}, VMs: vms, Containers: jails, Auth: authn, Users: users, Audit: access, AuditLog: access, Logger: quiet,
-		Cluster: memberapi.NewClient(node.Socket),
-		Guests:  guestinv.Service{Inventory: guestinv.New(guestapi.NewClient(node.Socket), quiet)},
+		Cluster:     memberapi.NewClient(node.Socket),
+		Guests:      guestinv.Service{Inventory: guestinv.New(guestapi.NewClient(node.Socket), quiet)},
+		Replication: &fakeReplication{},
 	})
 	s := &stack{db: db, authn: authn, fakeVMs: vms, jails: jails}
 	s.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -98,6 +98,7 @@ Virtual machines:
   vm clone VM NAME [--snapshot SNAPSHOT]     a linked clone
   vm snapshot list | create | rollback | delete
                                              see "skepctl vm snapshot"
+  vm replication show | set | off | run      see "skepctl vm replication"
 
 Jails:
   jail list | show JAIL | create -f FILE | start JAIL | stop JAIL [--timeout S]
@@ -107,6 +108,7 @@ Jails:
   jail console-log JAIL                      the end of its console log
   jail snapshot list | create | rollback | delete
                                              see "skepctl jail snapshot"
+  jail replication show | set | off | run    see "skepctl jail replication"
 
 Cluster:
   cluster show [--json]                      this node's view of its cluster
