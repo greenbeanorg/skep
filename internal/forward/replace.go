@@ -70,6 +70,7 @@ func (n *Node) checkKey(ctx context.Context, a peerapi.PeersAnswer) bool {
 func (n *Node) cutOff() {
 	n.closeListener()
 	n.streams.endAll(false)
+	n.replStreams.endAll(false)
 }
 
 // replaceKey does D16's work while node.key.next exists: it registers the
@@ -140,6 +141,7 @@ func (n *Node) finishSwitch(ctx context.Context, a peerapi.PeersAnswer, key *nod
 	n.switching, n.nextErr, n.keyErr, n.lastRenew = "", nil, nil, n.now()
 	n.mu.Unlock()
 	n.streams.endAll(false)
+	n.replStreams.endAll(false)
 	if n.o.Switched != nil {
 		n.o.Switched(ctx, old, want)
 	}

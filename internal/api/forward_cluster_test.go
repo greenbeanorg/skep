@@ -101,6 +101,8 @@ type nodeStack struct {
 	agent  *recAgent
 	sock   *guestinvtest.Socket
 	quorum atomic.Bool
+	// repl is the node's replication service (step 9a-2b).
+	repl *fakeRepl
 }
 
 // consoleTick is the consoles' periodic check in these tests.
@@ -167,7 +169,8 @@ func newThreeNodes(t *testing.T, e *env) *threeNodes {
 			Users: users, Port: port, Logger: quiet})
 		st := &nodeStack{id: ids[i], node: node, users: users, keyDir: keyDir, agent: newRecAgent(ids[i]), sock: r.cl.Node(ids[i])}
 		st.quorum.Store(true)
-		opts := Options{Backend: st.agent, Auth: e.authn, Users: e.users, Audit: e.access, AuditLog: e.access, Logger: quiet,
+		st.repl = &fakeRepl{}
+		opts := Options{Backend: st.agent, Replication: st.repl, Auth: e.authn, Users: e.users, Audit: e.access, AuditLog: e.access, Logger: quiet,
 			Forward: node, Quorum: st.quorum.Load, ConsoleSessionCheck: consoleTick, Guests: guestinv.Service{Inventory: guestinv.New(st.sock, quiet)}}
 		st.h = NewHandler(opts)
 		opts.Forward, opts.Streams = nil, node

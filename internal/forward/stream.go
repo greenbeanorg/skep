@@ -87,6 +87,8 @@ type Streams struct {
 	origin map[string]int
 	in     int
 	closed bool
+	// perOrigin and all are the limits of Accept.
+	perOrigin, all int
 }
 
 // Stream is one open stream.
@@ -99,16 +101,27 @@ type Stream struct {
 }
 
 // NewStreams returns an empty set.
-func NewStreams() *Streams {
-	return &Streams{open: map[*Stream]struct{}{}, origin: map[string]int{}}
+func NewStreams() *Streams { return NewStreamsLimited(MaxStreamsPerOrigin, MaxStreams) }
+
+// NewStreamsLimited returns an empty set whose Accept takes at most
+// perOrigin streams of one origin and all in all.
+func NewStreamsLimited(perOrigin, all int) *Streams {
+	return &Streams{open: map[*Stream]struct{}{}, origin: map[string]int{}, perOrigin: perOrigin, all: all}
 }
+
+// Replication stream limits (step 9a-2b, D9): separate from the
+// console's.
+const (
+	MaxReplicationPerOrigin = 2
+	MaxReplication          = 4
+)
 
 // Accept counts a stream of an origin node against D10's limits; false
 // over either, or when skep-api is stopping. The caller calls Done.
 func (s *Streams) Accept(origin string) (*Stream, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.in >= MaxStreams || s.origin[origin] >= MaxStreamsPerOrigin {
+	if s.closed || s.in >= s.all || s.origin[origin] >= s.perOrigin {
 		return nil, false
 	}
 	s.in++

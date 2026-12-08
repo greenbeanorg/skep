@@ -161,3 +161,81 @@ func (r ReplicateResult) AuditDetails() map[string]any {
 	return map[string]any{"guest_id": r.GuestID, "mode": r.Mode, "bytes_sent": r.Bytes,
 		"base": r.Base.Snapshot, "replication_snapshots_destroyed": r.Destroyed}
 }
+
+// Replication between nodes, the public API (step 9a-2b, D17).
+
+// Refusal reasons of a replication setting or run, besides the agent's.
+const (
+	ReasonNotConfigured   = "not_configured"
+	ReasonLevel           = "level"
+	ReasonNotOwner        = "not_owner"
+	ReasonMaintenance     = "maintenance"
+	ReasonTargetUnusable  = "target_unusable"
+	ReasonTargetNotMember = "target_not_member"
+	ReasonTargetIsOwner   = "target_is_owner"
+)
+
+// ReplicationSetting is a guest's replication setting: its target node and
+// how often it is copied.
+type ReplicationSetting struct {
+	Target     string `json:"target"`
+	TargetName string `json:"target_name"`
+	IntervalS  int64  `json:"interval_s"`
+}
+
+// ReplicaReadiness is what the target last said of its replica.
+type ReplicaReadiness struct {
+	Ready          bool     `json:"ready"`
+	Base           string   `json:"base,omitempty"`
+	MissingBridges []string `json:"missing_bridges"`
+}
+
+// TargetReplica is the replica the target holds: state "none" when it
+// holds none.
+type TargetReplica struct {
+	GuestID        string       `json:"guest_id"`
+	State          string       `json:"state"`
+	Base           *ReplicaBase `json:"base,omitempty"`
+	ReceivedAt     *time.Time   `json:"received_at,omitempty"`
+	Bytes          int64        `json:"bytes"`
+	MissingBridges []string     `json:"missing_bridges"`
+}
+
+// ReplicationView is GET /vms/{id}/replication and
+// /containers/{id}/replication. Setting is null without a setting; Replica
+// is null, with ReplicaError, when the target could not be asked.
+type ReplicationView struct {
+	GuestID      string              `json:"guest_id"`
+	Setting      *ReplicationSetting `json:"setting"`
+	ReplicaReady *ReplicaReadiness   `json:"replica_ready"`
+	RunTaskID    string              `json:"run_task_id,omitempty"`
+	Replica      *TargetReplica      `json:"replica"`
+	ReplicaError *ErrorBody          `json:"replica_error,omitempty"`
+}
+
+// ReplicationSetRequest is the body of PUT …/replication: a target (a node
+// ID or name) and an interval, or a null target to turn replication off.
+type ReplicationSetRequest struct {
+	Target    *string `json:"target"`
+	IntervalS *int64  `json:"interval_s,omitempty"`
+}
+
+// Interval bounds of a replication setting.
+const (
+	DefaultReplicationInterval = 900
+	MinReplicationInterval     = 60
+	MaxReplicationInterval     = 7 * 24 * 3600
+)
+
+// ReplicationSetResult is PUT …/replication's answer. Outcome is applied
+// or unchanged. TaskID is the first copy's task for a new or changed
+// target, or the clear's when replication was turned off;
+// FirstRunRefused says why the first copy did not start (the setting
+// stays).
+type ReplicationSetResult struct {
+	GuestID         string              `json:"guest_id"`
+	Setting         *ReplicationSetting `json:"setting"`
+	Outcome         string              `json:"outcome"`
+	TaskID          string              `json:"task_id,omitempty"`
+	FirstRunRefused *ErrorBody          `json:"first_run_refused,omitempty"`
+}

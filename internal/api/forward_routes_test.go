@@ -454,7 +454,7 @@ func TestEveryGuestRouteByOwner(t *testing.T) {
 			r := newFwRig(t, e)
 			agent := newRecAgent(fwSelf)
 			r.h = NewHandler(Options{Backend: agent, Auth: e.authn, Users: e.users, Audit: e.access, AuditLog: e.access,
-				Logger: quietLog(), Forward: r.f})
+				Logger: quietLog(), Forward: r.f, Replication: &fakeRepl{}})
 			r.f.owners[fwGuest] = c.owner
 			if c.set != nil {
 				c.set(r)
@@ -462,6 +462,9 @@ func TestEveryGuestRouteByOwner(t *testing.T) {
 			rq := request{method: rt.method, path: concretePath(rt), role: auth.RoleAdmin}
 			if rt.method != http.MethodGet {
 				rq.body = `{}`
+			}
+			if rt.method == http.MethodPut && strings.HasSuffix(rt.path, "/replication") {
+				rq.body = `{"target":null}`
 			}
 			rec := e.serve(r.h, rq)
 			want := c.forward && rt.fwd
@@ -582,11 +585,17 @@ func TestEveryRouteAcrossThreeNodes(t *testing.T) {
 		"GET /metrics": "Metrics", "GET /storage/template-sources": "TemplateSources", "GET /storage/templates": "Templates",
 		"POST /storage/templates": "CreateTemplate", "GET /storage/templates/{id}": "Template",
 		"DELETE /storage/templates/{id}": "DeleteTemplate", "GET /nodes/{id}/hardware": "Hardware",
+		// The replication routes check the guest on the owner's agent
+		// first (step 9a-2b).
+		"GET /vms/{id}/replication": "VM", "PUT /vms/{id}/replication": "VM", "POST /vms/{id}/replication/run": "VM",
+		"GET /containers/{id}/replication": "Container", "PUT /containers/{id}/replication": "Container",
+		"POST /containers/{id}/replication/run": "Container",
 	}
 	bodies := map[string]string{
 		"POST /vms/{id}/actions": `{"action":"stop"}`, "POST /containers/{id}/actions": `{"action":"stop"}`,
 		"POST /vms/{id}/clone": `{"name":"cl-vm"}`, "POST /containers/{id}/clone": `{"name":"cl-ct"}`,
 		"POST /vms": `{"name":"new-vm"}`, "POST /containers": `{"name":"new-ct","template_id":"x"}`,
+		"PUT /vms/{id}/replication": `{"target":"langrishe"}`, "PUT /containers/{id}/replication": `{"target":"langrishe"}`,
 	}
 	for _, rt := range newHandler(Options{}).routes() {
 		if !rt.fwd || rt.path == consolePath { // a stream: console_forward_test.go
