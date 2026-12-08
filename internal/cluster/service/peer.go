@@ -141,6 +141,11 @@ func (s *Service) HandlePeer(ctx context.Context, op string, from raftnet.Peer, 
 			return nil, &raftnet.PeerError{Code: raftnet.CodeUnavailable, Message: "this node was removed from the cluster"}
 		}
 		return s.handleMaintenance(ctx, from, body)
+	case raftnet.OpHAWrite:
+		if s.isRemoved() {
+			return nil, &raftnet.PeerError{Code: raftnet.CodeUnavailable, Message: "this node was removed from the cluster"}
+		}
+		return s.handleHAWrite(from, body)
 	case raftnet.OpRemoved:
 		n, err := decodeNotice(body)
 		if err != nil {

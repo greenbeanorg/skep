@@ -211,6 +211,10 @@ type Service struct {
 	// change (the users-read long poll waits on it).
 	usersMu sync.Mutex
 	usersCh chan struct{}
+	// haMu guards haCh, closed and replaced whenever level 2's settings
+	// change (step 9a-2b, D1).
+	haMu sync.Mutex
+	haCh chan struct{}
 	// peersMu guards peersCh, closed and replaced whenever the
 	// membership or the pending entries change (the peers-read long poll
 	// waits on it, step 8e-1).

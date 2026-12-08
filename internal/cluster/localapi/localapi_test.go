@@ -16,6 +16,7 @@ import (
 
 	"github.com/greenbeanorg/skep/internal/cluster/clusterbackup"
 	"github.com/greenbeanorg/skep/internal/cluster/guestapi"
+	"github.com/greenbeanorg/skep/internal/cluster/haapi"
 	"github.com/greenbeanorg/skep/internal/cluster/memberapi"
 	"github.com/greenbeanorg/skep/internal/cluster/peerapi"
 	"github.com/greenbeanorg/skep/internal/cluster/store"
@@ -62,6 +63,12 @@ func (fakeBackend) RaiseFeatureLevel(_ context.Context, level int, actor, reques
 }
 func (fakeBackend) Features(context.Context) (memberapi.FeaturesAnswer, error) {
 	return memberapi.FeaturesAnswer{FeatureLevel: 1, MaxFeatureLevel: 1}, nil
+}
+func (fakeBackend) HARead(_ context.Context, after uint64, _ time.Duration) (haapi.Answer, error) {
+	return haapi.Answer{ClusterID: "c", Index: after + 1}, nil
+}
+func (fakeBackend) HAWrite(_ context.Context, req haapi.WriteRequest) (haapi.WriteResult, error) {
+	return haapi.WriteResult{Index: 7, Outcome: req.Actor}, nil
 }
 func (fakeBackend) Backup(context.Context) (clusterbackup.Document, error) {
 	return clusterbackup.Document{Format: 1, NodeName: "smith", State: []byte("s")}, nil
@@ -204,9 +211,11 @@ func TestOperationTable(t *testing.T) {
 		"maintenance":        {false, true}, // step 8f-2, D7: no root override
 		"feature-level":      {true, true},  // step 8g-1, D15
 		"features":           {true, true},
+		"ha-read":            {false, true}, // step 9a-2b, D1
+		"ha-write":           {false, true}, // step 9a-2b, D2
 	}
 	writes := map[string]bool{"admit": true, "admit-withdraw": true, "remove": true, "key-rotate": true, "key-abort": true, "users-write": true, "guests-write": true, "api-key": true, "maintenance": true,
-		"feature-level": true}
+		"feature-level": true, "ha-write": true}
 	if len(Operations) != len(want) {
 		t.Fatalf("%d operations, want %d", len(Operations), len(want))
 	}

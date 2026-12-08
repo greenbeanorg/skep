@@ -143,6 +143,12 @@ const (
 	// it as an unknown operation (forbidden); the joining host then makes
 	// the join call.
 	OpJoinLevels = "join-levels"
+	// OpHAWrite is a guest.replication or guest.replica_ready entry passed
+	// by a member to the leader (ADR 0014 amendment 3; step 9a-2b, D2).
+	// The leader takes the entry's origin from the calling key, never from
+	// the body. A build before it answers it as an unknown operation
+	// (forbidden).
+	OpHAWrite = "ha-write"
 )
 
 // Operation says which kinds of key may call an operation.
@@ -193,6 +199,7 @@ var Operations = []Operation{
 	// Every key that may call status may ask for the feature level.
 	{Name: OpFeatures, Joining: true, Member: true, Removing: true},
 	{Name: OpFeatureLevel, Member: true},
+	{Name: OpHAWrite, Member: true},
 }
 
 // Allowed reports whether a key of this kind may call the operation. An

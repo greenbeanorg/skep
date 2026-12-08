@@ -254,3 +254,59 @@ func (s state) describeLevelTwoGuest(e Entry) (a AuditEntry) {
 	}
 	return a
 }
+
+// settingsEqual reports whether two settings maps hold the same values.
+func settingsEqual(a, b map[string]GuestSettings) bool {
+	return maps.EqualFunc(a, b, func(x, y GuestSettings) bool {
+		return x.GuestID == y.GuestID && equalReplication(x.Replication, y.Replication) &&
+			slices.EqualFunc(x.ReplicaReady, y.ReplicaReady, func(p, q ReplicaReady) bool {
+				return p.Target == q.Target && p.Ready == q.Ready && p.Base == q.Base && slices.Equal(p.MissingBridges, q.MissingBridges)
+			})
+	})
+}
+
+func equalReplication(a, b *Replication) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
+}
+
+// SetOnSettings installs a function called, without the machine's lock,
+// after every entry that changed level 2's per-guest settings and after a
+// restore: the ha-read long poll waits on it (step 9a-2b, D1).
+func (m *Machine) SetOnSettings(f func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onSettings = f
+}
+
+// HAGuest is one guest with its level-2 settings, as one read sees them.
+type HAGuest struct {
+	Guest    Guest
+	Settings GuestSettings
+}
+
+// HAView is level 2's settings as one read sees them (step 9a-2b, D1).
+type HAView struct {
+	ClusterID string
+	// Index changes whenever any guest's settings change.
+	Index        uint64
+	FeatureLevel int
+	// Guests are the guests whose owner is node or whose replication
+	// target is node, by ID.
+	Guests []HAGuest
+}
+
+// HA returns the settings of the guests that node owns or is the
+// replication target of.
+func (m *Machine) HA(node string) HAView {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	v := HAView{ClusterID: m.st.clusterID, Index: m.settingsIndex, FeatureLevel: max(m.st.featureLevel, 1), Guests: []HAGuest{}}
+	for _, g := range m.st.sortedGuests() {
+		set := m.st.settings[g.ID]
+		set.GuestID = g.ID
+		if g.Owner == node || (set.Replication != nil && set.Replication.Target == node) {
+			v.Guests = append(v.Guests, HAGuest{Guest: g, Settings: set})
+		}
+	}
+	return v
+}

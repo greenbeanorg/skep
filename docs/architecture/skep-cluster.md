@@ -354,6 +354,8 @@ forbidden`.
 | `maintenance` | `POST /cluster/v1/maintenance` | no | yes |
 | `feature-level` | `POST /cluster/v1/feature-level` | yes | yes |
 | `features` | `GET /cluster/v1/features` | yes | yes |
+| `ha-read` | `GET /cluster/v1/ha` | no | yes |
+| `ha-write` | `POST /cluster/v1/ha/write` | no | yes |
 
 `backup` (step 8f-1) is root-only: its answer holds every password hash.
 Its errors are `409 removed`, `joining` and `stalled` and `500 too_large`;
@@ -461,6 +463,7 @@ phase.
 | `maintenance` (passed to the leader, step 8f-2) | no | no | yes | no | the leader answers only after its barrier, if the cluster's feature level allows the entry (step 8g-1); the node it names, the actor and the request ID are the body's |
 | `features` (this build's highest feature level, step 8g-1) | no | yes | yes | yes | |
 | `feature-level` (a raise passed to the leader, step 8g-1) | no | no | yes | no | the leader answers only after its barrier; the level, the actor and the request ID are the body's, the origin is the calling key's node |
+| `ha-write` (a `guest.replication` or `guest.replica_ready` entry passed to the leader, step 9a-2b) | no | no | yes | no | the leader answers only after its barrier, if the cluster is at feature level 2 (`409 level` otherwise); the entry's origin is the node of the calling key, never the body; the operation ID is prefixed with that node |
 
 The table is `raftnet.Operations`; the tests are driven from it. On a
 joining node that its own membership does not list yet, the admission's

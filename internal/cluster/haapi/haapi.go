@@ -1,0 +1,269 @@
+// Package haapi is the messages and the client of skep-cluster's two
+// socket operations for feature level 2 (ADR 0014 B17.3; step 9a-2b, D1 to
+// D3): ha-read, the level-2 settings of the guests this node owns or is
+// the replication target of, and ha-write, which writes guest.replication
+// and guest.replica_ready. skep-api imports it without the rest of
+// skep-cluster.
+package haapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"time"
+
+	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
+	"github.com/greenbeanorg/skep/pkg/models"
+)
+
+// Paths of the two operations.
+const (
+	PathHARead  = "/cluster/v1/ha"
+	PathHAWrite = "/cluster/v1/ha/write"
+)
+
+// MaxWait is ha-read's longest wait.
+const MaxWait = 5 * time.Second
+
+// ActorReplication is the actor of guest.replica_ready (D3): Skep's own,
+// a name no username can have.
+const ActorReplication = "skep:replication"
+
+// Guest is one guest of an ha-read answer.
+type Guest struct {
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+	Name  string `json:"name"`
+	Owner string `json:"owner"`
+	// Replication is the setting, nil when off.
+	Replication *clusterstate.Replication `json:"replication"`
+	// ReplicaReady is what each target last said of its replica.
+	ReplicaReady []clusterstate.ReplicaReady `json:"replica_ready"`
+}
+
+// Ready returns what target last said of its replica, and whether it said
+// anything.
+func (g Guest) Ready(target string) (clusterstate.ReplicaReady, bool) {
+	for _, r := range g.ReplicaReady {
+		if r.Target == target {
+			return r, true
+		}
+	}
+	return clusterstate.ReplicaReady{}, false
+}
+
+// Answer is ha-read's answer (D1). Guests is set only when Current.
+type Answer struct {
+	ClusterID    string `json:"cluster_id"`
+	NodeID       string `json:"node_id"`
+	FeatureLevel int    `json:"feature_level"`
+	// Index changes whenever any guest's level-2 settings change.
+	Index uint64 `json:"index"`
+	// Current is peers-read's rule: the accepted keys come from the state
+	// machine and the machine is up to date.
+	Current bool    `json:"current"`
+	Guests  []Guest `json:"guests"`
+	Joining bool    `json:"joining"`
+	Removed bool    `json:"removed"`
+	Stalled bool    `json:"stalled"`
+}
+
+// Find returns a guest of the answer by its ID.
+func (a Answer) Find(id string) (Guest, bool) {
+	for _, g := range a.Guests {
+		if g.ID == id {
+			return g, true
+		}
+	}
+	return Guest{}, false
+}
+
+// ReplicationData is the data of a guest.replication write: the setting.
+type ReplicationData struct {
+	GuestID   string `json:"guest_id"`
+	Target    string `json:"target"`
+	IntervalS int64  `json:"interval_s"`
+}
+
+// ReadyData is the data of a guest.replica_ready write: the target is the
+// writer's node, never the body's.
+type ReadyData struct {
+	GuestID        string   `json:"guest_id"`
+	Ready          bool     `json:"ready"`
+	Base           string   `json:"base"`
+	MissingBridges []string `json:"missing_bridges"`
+}
+
+// WriteRequest is ha-write's body (D2). It names no origin and no time.
+type WriteRequest struct {
+	Type      string          `json:"type"`
+	OpID      string          `json:"op_id"`
+	Actor     string          `json:"actor"`
+	RequestID string          `json:"request_id,omitempty"`
+	Data      json.RawMessage `json:"data"`
+}
+
+// Outcomes of a write, as guests-write's.
+const (
+	WriteApplied   = "applied"
+	WriteDuplicate = "duplicate"
+	WriteUnchanged = "unchanged"
+)
+
+// WriteResult is ha-write's answer: the applied entry's index and the
+// outcome.
+type WriteResult struct {
+	Index     uint64 `json:"index"`
+	ClusterID string `json:"cluster_id,omitempty"`
+	Outcome   string `json:"outcome"`
+}
+
+// CodeLevel is the refusal code below feature level 2; LevelText is B7.1's
+// text.
+const (
+	CodeLevel = "level"
+	LevelText = "the cluster is at feature level 1; raise it to 2 first"
+)
+
+var (
+	userActorRE = regexp.MustCompile(`^user:[a-z][a-z0-9._-]{0,31}$`)
+	opIDRE      = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,96}$`)
+)
+
+// ValidActor is D3's rule: user:NAME for guest.replication and
+// skep:replication for guest.replica_ready, nothing else.
+func ValidActor(typ, actor string) bool {
+	switch typ {
+	case clusterstate.TypeGuestReplication:
+		return userActorRE.MatchString(actor)
+	case clusterstate.TypeGuestReplicaReady:
+		return actor == ActorReplication
+	}
+	return false
+}
+
+// ValidOpID is the caller's part of an operation ID.
+func ValidOpID(id string) bool { return opIDRE.MatchString(id) }
+
+func strict(b []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if dec.More() {
+		return errors.New("more than one JSON value")
+	}
+	return nil
+}
+
+// Entry builds the entry's data from a write's data and the writer's node:
+// the target of guest.replica_ready is the writer's node.
+func Entry(typ string, data json.RawMessage, node string) (any, error) {
+	switch typ {
+	case clusterstate.TypeGuestReplication:
+		var d ReplicationData
+		if err := strict(data, &d); err != nil {
+			return nil, err
+		}
+		return clusterstate.GuestReplication{GuestID: d.GuestID, Target: d.Target, IntervalS: d.IntervalS}, nil
+	case clusterstate.TypeGuestReplicaReady:
+		var d ReadyData
+		if err := strict(data, &d); err != nil {
+			return nil, err
+		}
+		if d.MissingBridges == nil {
+			d.MissingBridges = []string{}
+		}
+		return clusterstate.GuestReplicaReady{GuestID: d.GuestID, Target: node, Ready: d.Ready, Base: d.Base, MissingBridges: d.MissingBridges}, nil
+	}
+	return nil, errors.New("not a level-2 guest entry type")
+}
+
+// Client calls the two operations on skep-cluster's socket.
+type Client struct {
+	http *http.Client
+}
+
+// NewClient returns a client of the socket at path.
+func NewClient(socket string) *Client {
+	return &Client{http: &http.Client{
+		Timeout: 25 * time.Second,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", socket)
+			},
+			DisableKeepAlives: true,
+		},
+	}}
+}
+
+// Error is a refusal of skep-cluster.
+type Error struct {
+	HTTPStatus int
+	Code       string
+	Message    string
+}
+
+func (e *Error) Error() string {
+	return fmt.Sprintf("skep-cluster answered %d %s: %s", e.HTTPStatus, e.Code, e.Message)
+}
+
+// ErrNoAnswer is a request that got no complete answer.
+var ErrNoAnswer = errors.New("skep-cluster did not answer")
+
+func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://skep-cluster"+path, body)
+	if err != nil {
+		return err
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrNoAnswer, err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrNoAnswer, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		var e models.ErrorResponse
+		_ = json.Unmarshal(b, &e)
+		return &Error{HTTPStatus: resp.StatusCode, Code: e.Error.Code, Message: e.Error.Message}
+	}
+	return json.Unmarshal(b, out)
+}
+
+// Read asks ha-read, waiting up to wait for the index to differ from after.
+func (c *Client) Read(ctx context.Context, after uint64, wait time.Duration) (Answer, error) {
+	q := url.Values{"after": {strconv.FormatUint(after, 10)}, "wait": {strconv.Itoa(int(wait / time.Second))}}
+	var a Answer
+	err := c.do(ctx, http.MethodGet, PathHARead+"?"+q.Encode(), nil, &a)
+	return a, err
+}
+
+// Write asks ha-write.
+func (c *Client) Write(ctx context.Context, req WriteRequest) (WriteResult, error) {
+	var res WriteResult
+	err := c.do(ctx, http.MethodPost, PathHAWrite, req, &res)
+	return res, err
+}
