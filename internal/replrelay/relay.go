@@ -51,13 +51,23 @@ func (e End) String() string {
 	return e.Why + ": " + e.Err.Error()
 }
 
+// Conn is the side of a WebSocket the relay uses: *websocket.Conn.
+type Conn interface {
+	Read(ctx context.Context) (websocket.MessageType, []byte, error)
+	Write(ctx context.Context, typ websocket.MessageType, data []byte) error
+	Ping(ctx context.Context) error
+	Close(code websocket.StatusCode, reason string) error
+	CloseNow() error
+	SetReadLimit(n int64)
+}
+
 // Relay copies a replication stream between two WebSockets, unchanged, in
 // both directions (D9): each message is written before the next is read
 // from the same side, so the relay holds at most one message each way.
 type Relay struct {
 	// Agent is the connection to this node's agent; Node the connection
 	// to the other node.
-	Agent, Node *websocket.Conn
+	Agent, Node Conn
 	// Check is D10's check; an error ends the stream.
 	Check func(context.Context) error
 	// Every is how often Check runs; CheckEvery when zero.
@@ -83,7 +93,7 @@ func (l *Relay) Run(parent context.Context) End {
 		}
 	}
 	var over atomic.Bool
-	copyTo := func(from, to *websocket.Conn, fromName, toName string) {
+	copyTo := func(from, to Conn, fromName, toName string) {
 		for {
 			typ, data, err := from.Read(ctx)
 			if err != nil {
