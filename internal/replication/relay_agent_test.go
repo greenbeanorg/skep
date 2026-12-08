@@ -159,7 +159,10 @@ type recConn struct {
 	at   []time.Time
 }
 
-func (c *recConn) Read(ctx context.Context) (bool, []byte, error) { <-ctx.Done(); return false, nil, ctx.Err() }
+func (c *recConn) Read(ctx context.Context) (bool, []byte, error) {
+	<-ctx.Done()
+	return false, nil, ctx.Err()
+}
 func (c *recConn) Write(_ context.Context, _ bool, data []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
