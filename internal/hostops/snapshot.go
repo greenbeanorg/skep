@@ -263,8 +263,17 @@ func (h *host) Rollback(ctx context.Context, pool string, o Owner, snapshotID st
 		}
 	}
 	sortByTxg(newer)
+	// The guest's replication snapshots newer than the target go with the
+	// rollback without destroy_newer, which is about user snapshots (D20
+	// of step 9a-2a): released here, destroyed by rollback -r.
+	var user []Dataset
+	for _, s := range newer {
+		if !IsReplicationSnapshot(s, o.ID) {
+			user = append(user, s)
+		}
+	}
 	if len(newer) > 0 {
-		ids, foreign := newerIDs(newer)
+		ids, foreign := newerIDs(user)
 		switch {
 		case len(foreign) > 0:
 			// A snapshot Skep did not take is not Skep's to destroy.
@@ -273,7 +282,7 @@ func (h *host) Rollback(ctx context.Context, pool string, o Owner, snapshotID st
 				Message: "newer snapshots that Skep did not take exist; an administrator removes them first",
 				Details: map[string]any{"snapshot_id": snapshotID, "foreign_snapshots": foreign},
 			}
-		case !destroyNewer:
+		case !destroyNewer && len(ids) > 0:
 			return nil, &models.Error{
 				Code:    models.CodeSnapshotNotLatest,
 				Message: "the snapshot is not the latest; rolling back to it destroys the newer ones, which needs destroy_newer",
@@ -282,6 +291,9 @@ func (h *host) Rollback(ctx context.Context, pool string, o Owner, snapshotID st
 		}
 		if clones := clonesOf(newer); len(clones) > 0 {
 			return nil, hasClones(clones)
+		}
+		if err := h.releaseReplication(ctx, newer, o.ID); err != nil {
+			return nil, err
 		}
 	}
 	for _, t := range targets {

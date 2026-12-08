@@ -168,6 +168,17 @@ func ClassifySnapshot(root string, d hostops.Dataset, datasets map[string]hostop
 	if owner.Kind == models.DatasetOwnerUnowned {
 		return owner
 	}
+	// A replication snapshot is Skep's: the guest's, or the replica's
+	// (ADR 0014 B7, D19 of step 9a-2a).
+	if owner.Kind == models.DatasetOwnerSkep && parent.ReplicaOf != "" {
+		if _, ok := hostops.ParseReplicationName(short); ok && d.SnapshotID == "" {
+			return owner
+		}
+		return unowned("a snapshot Skep did not take")
+	}
+	if hostops.IsReplicationSnapshot(d, owner.ID) {
+		return owner
+	}
 	if d.SnapshotID == "" || short != hostops.SnapshotPrefix+d.SnapshotID {
 		return unowned("a snapshot Skep did not take")
 	}
@@ -203,6 +214,9 @@ func Classify(root string, d hostops.Dataset, owners database.Owners) models.Dat
 		return unowned("outside the dataset root")
 	}
 	parts := strings.Split(rel, "/")
+	if parts[0] == "replica" {
+		return classifyReplica(parts, d)
+	}
 	kind, known := places[parts[0]]
 	if !known {
 		return unowned("not a place where Skep creates datasets")
@@ -239,6 +253,24 @@ func Classify(root string, d hostops.Dataset, owners database.Owners) models.Dat
 		return unowned("its owner does not exist in the agent's database")
 	}
 	return models.DatasetOwner{Kind: kind, ID: id}
+}
+
+// classifyReplica says what a dataset under <root>/replica is: the
+// container and every dataset of a replica (<guest-id>, .next or .old, and
+// a VM replica's disks) whose skep:replica_of names its guest are Skep's
+// (kind skep: a replica has no row of its own among the guests).
+func classifyReplica(parts []string, d hostops.Dataset) models.DatasetOwner {
+	if len(parts) == 1 {
+		return models.DatasetOwner{Kind: models.DatasetOwnerSkep}
+	}
+	id := strings.TrimSuffix(strings.TrimSuffix(parts[1], string(hostops.ReplicaNext)), string(hostops.ReplicaOld))
+	switch {
+	case !hostops.ValidID(id) || len(parts) > 3 || (len(parts) == 3 && !isDisk(parts[2])):
+		return unowned("not a place where Skep creates datasets")
+	case d.ReplicaOf != id:
+		return unowned("its skep:replica_of does not name its replica")
+	}
+	return models.DatasetOwner{Kind: models.DatasetOwnerSkep}
 }
 
 func isDisk(s string) bool {

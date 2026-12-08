@@ -495,13 +495,17 @@ type RollbackResult struct {
 	Name              string        `json:"name"`
 	Destroyed         []SnapshotRef `json:"destroyed_snapshots"`
 	DatasetsDestroyed []DatasetInfo `json:"datasets_destroyed"`
+	// ReplicationDestroyed are the replication snapshots newer than the
+	// target that the rollback destroyed (ADR 0014 amendment 2, D20).
+	ReplicationDestroyed []string `json:"replication_snapshots_destroyed"`
 }
 
 // AuditDetails implements tasks.Audited: every snapshot a rollback
 // destroyed is on the record (decision 14).
 func (r RollbackResult) AuditDetails() map[string]any {
 	return map[string]any{"snapshot_id": r.SnapshotID, "snapshot_name": r.Name,
-		"snapshots_destroyed": r.Destroyed, "datasets_destroyed": r.DatasetsDestroyed}
+		"snapshots_destroyed": r.Destroyed, "datasets_destroyed": r.DatasetsDestroyed,
+		"replication_snapshots_destroyed": r.ReplicationDestroyed}
 }
 
 func (s *Service) runSnapshotRollback(ctx context.Context, task tasks.Task, report tasks.Reporter) (any, error) {
@@ -509,6 +513,11 @@ func (s *Service) runSnapshotRollback(ctx context.Context, task tasks.Task, repo
 	if err != nil {
 		return nil, err
 	}
+	release, err := s.endReplication(ctx, task)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	vm, target, newer, err := s.checkRollback(ctx, task.ResourceID, p.SnapshotID, p.DestroyNewer)
 	if err != nil {
 		return nil, failure(err)
@@ -546,7 +555,7 @@ func (s *Service) runSnapshotRollback(ctx context.Context, task tasks.Task, repo
 	s.ensureDevices(ctx, vm.ID, vm.Disks, report)
 	s.log.Info("vm rolled back", "vm_id", vm.ID, "snapshot_id", target.ID, "destroyed", len(gone))
 	return RollbackResult{VMID: vm.ID, SnapshotID: target.ID, Name: target.Name, Destroyed: gone,
-		DatasetsDestroyed: datasetInfo(destroyed)}, nil
+		DatasetsDestroyed: datasetInfo(destroyed), ReplicationDestroyed: replicationDestroyed(destroyed, vm.ID)}, nil
 }
 
 // refreshVolumes records what the VM's volumes look like now, and makes

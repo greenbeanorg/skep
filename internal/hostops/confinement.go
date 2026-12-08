@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/greenbeanorg/skep/pkg/models"
 )
@@ -369,3 +370,120 @@ func SnapshotName(snapshotID string) (string, error) {
 
 // RootDataset is <pool>/<root>, the top of what Skep owns in a pool.
 func (c Confinement) RootDataset(pool string) (string, error) { return c.rootDataset(pool) }
+
+// Replica slots: a replica of guest G is <pool>/<root>/replica/<G>; a full
+// copy is received into <G>.next and an old replica is set aside as <G>.old
+// while it is replaced (ADR 0014 B7.2, amendment 2).
+type ReplicaSlot string
+
+const (
+	ReplicaMain ReplicaSlot = ""
+	ReplicaNext ReplicaSlot = ".next"
+	ReplicaOld  ReplicaSlot = ".old"
+)
+
+// ReplicaParent is <pool>/<root>/replica, which holds every replica.
+func (c Confinement) ReplicaParent(pool string) (string, error) {
+	root, err := c.rootDataset(pool)
+	if err != nil {
+		return "", err
+	}
+	return root + "/replica", nil
+}
+
+// ReplicaDataset is the top dataset of a replica in one of its three slots.
+// It is built from a valid guest ID and nothing else.
+func (c Confinement) ReplicaDataset(pool, guestID string, slot ReplicaSlot) (string, error) {
+	if slot != ReplicaMain && slot != ReplicaNext && slot != ReplicaOld {
+		return "", invalid("invalid replica slot")
+	}
+	if !ValidID(guestID) {
+		return "", invalid("invalid guest ID")
+	}
+	parent, err := c.ReplicaParent(pool)
+	if err != nil {
+		return "", err
+	}
+	return parent + "/" + guestID + string(slot), nil
+}
+
+// ReplicationPrefix starts every replication snapshot's name: skep-repl-<n>
+// (D4 of step 9a-2a). It also starts with SnapshotPrefix; a snapshot is a
+// replication snapshot only with the name and skep:replication both.
+const ReplicationPrefix = "skep-repl-"
+
+// maxReplicationNumber bounds n in skep-repl-<n>.
+const maxReplicationNumber = 1 << 40
+
+// ReplicationSnapshotName is skep-repl-<n>, n from 1.
+func ReplicationSnapshotName(n int64) (string, error) {
+	if n < 1 || n > maxReplicationNumber {
+		return "", invalid("invalid replication snapshot number")
+	}
+	return ReplicationPrefix + strconv.FormatInt(n, 10), nil
+}
+
+// ParseReplicationName returns n of a short name skep-repl-<n>: digits
+// only, no leading zero.
+func ParseReplicationName(short string) (int64, bool) {
+	digits, ok := strings.CutPrefix(short, ReplicationPrefix)
+	if !ok || digits == "" || digits[0] == '0' || len(digits) > 13 {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil || n < 1 || n > maxReplicationNumber || strconv.FormatInt(n, 10) != digits {
+		return 0, false
+	}
+	return n, true
+}
+
+// IsReplicationSnapshot reports whether d is a replication snapshot of the
+// guest: a snapshot named skep-repl-<n> whose skep:replication names the
+// guest and which has no skep:snapshot_id.
+func IsReplicationSnapshot(d Dataset, guestID string) bool {
+	_, short, ok := strings.Cut(d.Name, "@")
+	if !ok || d.Replication != guestID || guestID == "" || d.SnapshotID != "" {
+		return false
+	}
+	_, ok = ParseReplicationName(short)
+	return ok
+}
+
+// ReplicationNames lists, in order and once each, the short names of the
+// guest's replication snapshots in list.
+func ReplicationNames(list []Dataset, guestID string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, d := range list {
+		if !IsReplicationSnapshot(d, guestID) {
+			continue
+		}
+		_, short, _ := strings.Cut(d.Name, "@")
+		if !seen[short] {
+			seen[short] = true
+			out = append(out, short)
+		}
+	}
+	return out
+}
+
+// ValidTreeName reports whether rel names a dataset of a guest's tree of
+// the kind: "" for the top, "disk<slot>" for a VM's disk.
+func ValidTreeName(kind, rel string) bool {
+	_, err := childName("t", kind, rel)
+	return err == nil
+}
+
+// childName is a dataset of a guest's tree by its name relative to the top:
+// "" for the top, "disk<slot>" for a VM's disk. Anything else is refused.
+func childName(top, kind, rel string) (string, error) {
+	if rel == "" {
+		return top, nil
+	}
+	n, ok := strings.CutPrefix(rel, "disk")
+	slot, err := strconv.Atoi(n)
+	if kind != OwnerVM || !ok || err != nil || slot < 0 || slot > MaxSlot || strconv.Itoa(slot) != n {
+		return "", invalid("invalid dataset name %q in the guest's tree", printable(rel))
+	}
+	return top + "/" + rel, nil
+}

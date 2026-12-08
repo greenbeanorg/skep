@@ -402,6 +402,13 @@ func (s *Service) runUpdate(ctx context.Context, task tasks.Task, report tasks.R
 		return nil, failure(err)
 	}
 	result := UpdateResult{VMID: next.ID, Changed: changed}
+	if len(work.plan.Remove) > 0 {
+		release, err := s.endReplication(ctx, task)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
 	if err := s.applyDisks(ctx, next, work, &result, report); err != nil {
 		// What was done is in the database and the result's log line;
 		// what failed is the task's error.
@@ -489,6 +496,11 @@ func (s *Service) deletableVM(ctx context.Context, id string) (models.VM, error)
 }
 
 func (s *Service) runDelete(ctx context.Context, task tasks.Task, report tasks.Reporter) (any, error) {
+	release, err := s.endReplication(ctx, task)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	vm, err := s.deletableVM(ctx, task.ResourceID)
 	if err != nil {
 		return nil, failure(err)

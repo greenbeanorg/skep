@@ -3,6 +3,7 @@ package store
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/raft"
 	raftboltdb "github.com/hashicorp/raft-boltdb/v2"
@@ -47,6 +48,12 @@ func TestRestoreNewStoreElectsItself(t *testing.T) {
 	}
 	r := openLeader(t, dir)
 	defer r.Close()
+	// The leader state is visible before the term's first (no-op) entry
+	// is stored (raft v1.8.0: setState(Leader), then runLeader dispatches
+	// it): wait for the entry, then check where it went.
+	for deadline := time.Now().Add(10 * time.Second); r.Stats().LastIndex <= applied && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
 	if st := r.Stats(); st.Term != 1 || st.LastIndex != applied+1 {
 		t.Fatalf("after the election: %+v (applied %d)", st, applied)
 	}

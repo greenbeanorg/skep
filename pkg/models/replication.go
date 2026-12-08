@@ -1,0 +1,136 @@
+package models
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// Replication's agent half (ADR 0014 B7, amendment 2; step 9a-2a).
+
+// Task types of replication.
+const (
+	TaskGuestReplicate      = "guest.replicate"
+	TaskGuestReplicaDiscard = "guest.replica.discard"
+)
+
+// Error codes of replication. Each carries details.reason.
+const (
+	// CodeReplicationRefused: a replication refused before it changed
+	// anything, or refused by the receiver (B7.1, B17.6).
+	CodeReplicationRefused = "replication_refused"
+	// CodeReplicationFailed: a replication that failed after it started:
+	// the stream was not attached, ended, or its outcome is unknown.
+	CodeReplicationFailed = "replication_failed"
+)
+
+// Reasons (details.reason) of the two codes.
+const (
+	ReasonDirectoryPool = "directory_pool"
+	ReasonEncrypted     = "encrypted"
+	ReasonBusy          = "busy"
+	ReasonIsOwner       = "is_owner"
+	ReasonNoReplicaPool = "no_replica_pool"
+	ReasonBaseMismatch  = "base_mismatch"
+	ReasonMACInUse      = "mac_in_use"
+	ReasonChecksum      = "checksum"
+	ReasonReceiveFailed = "receive_failed"
+	ReasonNotAttached   = "not_attached"
+	ReasonStreamEnded   = "stream_ended"
+	ReasonOutcomeKnown  = "outcome_unknown"
+	ReasonInvalid       = "invalid"
+	// Review fixes F3 and F5 of amendment 2.
+	ReasonGuestChanged = "guest_changed"
+	ReasonSeveralPools = "several_pools"
+	ReasonNoZFSDisk    = "no_zfs_disk"
+)
+
+// ReplicationRefused is a replication_refused error.
+func ReplicationRefused(reason, message string, details map[string]any) *Error {
+	d := map[string]any{"reason": reason}
+	for k, v := range details {
+		d[k] = v
+	}
+	return &Error{Code: CodeReplicationRefused, Message: message, Details: d}
+}
+
+// Replica states (B17.1 as built).
+const (
+	ReplicaReceiving = "receiving"
+	ReplicaReady     = "ready"
+	ReplicaReplacing = "replacing"
+)
+
+// ReplicaBase is a replication base: the snapshot's short name and, per
+// dataset by its name relative to the guest's top ("" for the top,
+// "disk<slot>" for a VM's disk), the snapshot's ZFS guid (D6).
+type ReplicaBase struct {
+	Snapshot string            `json:"snapshot"`
+	GUIDs    map[string]string `json:"guids"`
+}
+
+// Same reports whether two bases are the same: the name, the dataset list
+// and every GUID equal.
+func (b ReplicaBase) Same(o ReplicaBase) bool {
+	if b.Snapshot == "" || b.Snapshot != o.Snapshot || len(b.GUIDs) != len(o.GUIDs) {
+		return false
+	}
+	for k, v := range b.GUIDs {
+		if v == "" || o.GUIDs[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// Replica is a replica record as the agent's internal API answers it
+// (GET /internal/v1/replicas).
+type Replica struct {
+	GuestID string `json:"guest_id"`
+	// Kind is "vm" or "container".
+	Kind  string `json:"kind"`
+	State string `json:"state"`
+	// Base is the complete copy's base; nil while the first copy is
+	// received.
+	Base *ReplicaBase `json:"base,omitempty"`
+	// Next is the base a replacement installs (state replacing).
+	Next         *ReplicaBase    `json:"next,omitempty"`
+	Definition   json.RawMessage `json:"definition,omitempty"`
+	MACAddresses []string        `json:"mac_addresses"`
+	// MissingBridges are the definition's bridges that this node's
+	// network.bridges does not list.
+	MissingBridges []string `json:"missing_bridges"`
+	// OriginNode is the origin as the caller named it, not verified.
+	OriginNode string     `json:"origin_node,omitempty"`
+	ReceivedAt *time.Time `json:"received_at,omitempty"`
+	Bytes      int64      `json:"bytes"`
+}
+
+// ReplicaList is the answer of GET /internal/v1/replicas.
+type ReplicaList struct {
+	Items []Replica `json:"items"`
+}
+
+// ReplicateRequest is the body of POST /internal/v1/replications: the
+// guest and the base its target has (none for a first copy).
+type ReplicateRequest struct {
+	Kind    string       `json:"kind"`
+	GuestID string       `json:"guest_id"`
+	Base    *ReplicaBase `json:"base"`
+}
+
+// ReplicateResult is a successful guest.replicate's result.
+type ReplicateResult struct {
+	GuestID string      `json:"guest_id"`
+	Mode    string      `json:"mode"`
+	Bytes   int64       `json:"bytes_sent"`
+	Seconds float64     `json:"seconds"`
+	Base    ReplicaBase `json:"base"`
+	// Destroyed are the replication snapshots the run removed.
+	Destroyed []string `json:"replication_snapshots_destroyed"`
+}
+
+// AuditDetails is the result in the task's "finished" audit entry.
+func (r ReplicateResult) AuditDetails() map[string]any {
+	return map[string]any{"guest_id": r.GuestID, "mode": r.Mode, "bytes_sent": r.Bytes,
+		"base": r.Base.Snapshot, "replication_snapshots_destroyed": r.Destroyed}
+}

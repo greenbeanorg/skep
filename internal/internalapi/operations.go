@@ -41,6 +41,7 @@ const (
 	partContainers = "containers"
 	partMetrics    = "metrics"
 	partEngine     = "engine"
+	partReplicas   = "replication"
 )
 
 // Operations is the whole internal API. Every route is registered from
@@ -102,6 +103,15 @@ var Operations = []Operation{
 	{"container-clone", http.MethodPost, "/containers/{id}/clone", true, true, partContainers},
 
 	{"metrics", http.MethodGet, "/metrics", true, true, partMetrics},
+
+	// Replication's agent half (ADR 0014 amendment 2): open to root and
+	// the API account; the actor is the caller's.
+	{"replication-create", http.MethodPost, "/replications", true, true, partReplicas},
+	{"replication-send", http.MethodGet, "/replications/{task_id}/send", true, true, partReplicas},
+	{"replicas-list", http.MethodGet, "/replicas", true, true, partReplicas},
+	{"replica-get", http.MethodGet, "/replicas/{id}", true, true, partReplicas},
+	{"replica-discard", http.MethodDelete, "/replicas/{id}", true, true, partReplicas},
+	{"replica-receive", http.MethodGet, "/replicas/{id}/receive", true, true, partReplicas},
 }
 
 // EngineBackend is the task engine's drain, its maintenance mode and its

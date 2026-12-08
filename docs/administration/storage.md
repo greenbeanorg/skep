@@ -81,8 +81,20 @@ the Storage section, list every filesystem, volume, and snapshot under
 | Owner | Meaning |
 |---|---|
 | `vm` | A VM's dataset, zvol, or snapshot, where the tree, the `skep:vm_id` property, and the database all agree |
-| `skep` | The datasets that only hold others: `<root>`, `<root>/vm`, `<root>/jail`, `<root>/templates` |
+| `skep` | The datasets that only hold others: `<root>`, `<root>/vm`, `<root>/jail`, `<root>/templates`, `<root>/replica`; and the replicas of other members' guests under `<root>/replica` (each dataset's `skep:replica_of` names its guest) with their `@skep-repl-<n>` snapshots |
 | `unowned` | Anything else under the root, with the reason: an interrupted create, a dataset made by hand, a snapshot Skep did not take |
+
+`<root>/replica` has `mountpoint=none` (the agent sets it when it
+creates the dataset and again at each start), so no replica, and nothing
+a replication stream might have carried under one, is ever mounted. A
+dataset under a replica that the replica's base does not name is
+destroyed by the agent and logged; do not keep anything of your own under
+`<root>/replica`.
+
+A guest's replication snapshots (`@skep-repl-<n>`, with the property
+`skep:replication` naming the guest) are listed with the guest as its
+owner. They are not user snapshots: the snapshot lists, the rollback and
+clone choices and the snapshot limit leave them out.
 
 Unowned entries are listed and never removed automatically. A snapshot
 made by hand under a VM's dataset also blocks a rollback past it, because
@@ -116,6 +128,11 @@ variables, to the snapshot; everything written since is lost.
   the task result and the audit entry name each one. Without the flag the
   request is refused with `snapshot_not_latest`, listing them.
 - A newer snapshot that a clone depends on blocks it (`snapshot_has_clones`).
+- Replication snapshots newer than the target are destroyed with the
+  rollback, without `destroy_newer`; the task result and the audit entry
+  name them (`replication_snapshots_destroyed`). The guest's next
+  replication is then a full copy. A replication running at that moment
+  is ended first.
 - A snapshot taken before a disk was added cannot be rolled back to while
   that disk exists (`snapshot_incomplete`). Remove the disks added since
   first.

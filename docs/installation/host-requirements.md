@@ -266,6 +266,14 @@ agent reads it; the API can never change it):
   can be created, or none can have a NIC.
 - `management_interfaces`: every interface that carries the host's own
   management traffic. Skep refuses a guest on a bridge that contains one.
+- `replication.pool`: the ZFS pool that holds the replicas this host
+  receives from other members, under `<pool>/<dataset_root>/replica`.
+  Unset (the usual case) means the first pool of `storage.pools`. A pool
+  not in `storage.pools`, or a directory pool, stops the agent with a
+  plain error. A host with no ZFS pool starts, and refuses every receive.
+  Skep never writes this key. A build before replication does not know
+  it and refuses to start with it in the file: remove it before going
+  back to such a build.
 - Every other key has a default; the full list with defaults is
   `packaging/etc/agent.json.sample`.
 
@@ -383,7 +391,11 @@ Created by the rc.d scripts at every start:
 At run time, the agent creates and removes only its own objects:
 
 - datasets and zvols under `<pool>/<dataset_root>` (`vm/`, `jail/`,
-  `templates/`), and VM disk files under `<directory pool>/skep/vm/`;
+  `templates/`, and `replica/` for the copies of other members' guests,
+  never mounted), and VM disk files under `<directory pool>/skep/vm/`;
+- replication snapshots `@skep-repl-<n>` of guests and their holds
+  (`zfs holds` shows the tag `skep-repl`); a delete or a rollback through
+  Skep releases them;
 - `epair` and `tap` interfaces for running guests, and their netgraph
   `ng_bpf` nodes, added to allow-listed bridges only;
 - devfs ruleset 6001 in the kernel (not in `/etc/devfs.rules`) when a jail

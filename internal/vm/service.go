@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/greenbeanorg/skep/internal/audit"
@@ -52,7 +54,9 @@ type Options struct {
 	// Console is told what the watcher observes, so a running VM's
 	// console is open from the start. Optional.
 	Console ConsoleTracker
-	Logger  *slog.Logger
+	// Replication ends a running replication first (optional).
+	Replication ReplicationGuard
+	Logger      *slog.Logger
 	// Now defaults to time.Now. Tests replace it.
 	Now func() time.Time
 }
@@ -64,13 +68,14 @@ type ConsoleTracker interface {
 
 // Service implements the VM and storage operations of the internal API.
 type Service struct {
-	console ConsoleTracker
-	nodeID  string
-	store   *database.VMStore
-	engine  Engine
-	hv      hypervisor.Hypervisor
-	host    hostops.Ops
-	snaps   *database.SnapshotStore
+	replication ReplicationGuard
+	console     ConsoleTracker
+	nodeID      string
+	store       *database.VMStore
+	engine      Engine
+	hv          hypervisor.Hypervisor
+	host        hostops.Ops
+	snaps       *database.SnapshotStore
 	// maxSnapshots bounds the snapshots of one VM.
 	maxSnapshots int
 	log          *slog.Logger
@@ -95,7 +100,7 @@ func New(opts Options) (*Service, error) {
 	return &Service{
 		nodeID: opts.NodeID, store: opts.Store, engine: opts.Engine, hv: opts.Hypervisor,
 		host: opts.Host, log: opts.Logger, now: opts.Now, console: opts.Console,
-		snaps: opts.Snapshots, maxSnapshots: opts.MaxSnapshots,
+		snaps: opts.Snapshots, maxSnapshots: opts.MaxSnapshots, replication: opts.Replication,
 	}, nil
 }
 
@@ -251,4 +256,35 @@ func (s *Service) ObserveAll(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// ReplicationGuard ends a running replication of a guest before a task
+// that needs its datasets to itself, and keeps another from starting until
+// release is called (ADR 0014 amendment 2, D10). Optional.
+type ReplicationGuard interface {
+	EndReplication(ctx context.Context, guestID string, actor models.TaskActor) (release func(), err error)
+}
+
+// endReplication calls the guard, if there is one, for the task's resource.
+func (s *Service) endReplication(ctx context.Context, task tasks.Task) (func(), error) {
+	if s.replication == nil {
+		return func() {}, nil
+	}
+	return s.replication.EndReplication(ctx, task.ResourceID, task.Actor)
+}
+
+// replicationDestroyed names, once each, the guest's replication snapshots
+// in what a rollback destroyed (D20).
+func replicationDestroyed(destroyed []hostops.Dataset, guestID string) []string {
+	out := []string{}
+	for _, d := range destroyed {
+		if !hostops.IsReplicationSnapshot(d, guestID) {
+			continue
+		}
+		_, short, _ := strings.Cut(d.Name, "@")
+		if !slices.Contains(out, short) {
+			out = append(out, short)
+		}
+	}
+	return out
 }

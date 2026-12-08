@@ -181,6 +181,36 @@ func runCommand(ctx context.Context, o runOpts, path string, args ...string) ([]
 	return stdout.buf.Bytes(), nil
 }
 
+// runStream runs one command for StreamRunner: stdin and stdout are the
+// caller's streams, standard error is capped at maxOutput for its first
+// line, and only ctx bounds the run. When the command ends, its input is
+// no longer read and its output pipe is drained for at most a second
+// (WaitDelay), so a reader that never ends cannot hold the caller.
+func runStream(ctx context.Context, env []string, stdin io.Reader, stdout io.Writer, path string, args ...string) error {
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("hostops: refusing to run non-absolute command %q", path)
+	}
+	stderr := capped{limit: maxOutput}
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Env = env
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, &stderr
+	cmd.WaitDelay = time.Second
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		ce := &CommandError{Name: filepath.Base(path), ExitCode: -1, Err: err}
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			ce.ExitCode = exit.ExitCode()
+		}
+		line, _, _ := strings.Cut(strings.TrimSpace(stderr.buf.String()), "\n")
+		ce.Stderr = strings.TrimSpace(line)
+		return ce
+	}
+	return nil
+}
+
 // discardedMarker is the line written where output was dropped.
 func discardedMarker(n int64) string {
 	return fmt.Sprintf("\nskep: %d bytes discarded\n", n)

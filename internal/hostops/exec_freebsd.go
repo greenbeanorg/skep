@@ -4,8 +4,13 @@ package hostops
 
 import (
 	"context"
+	"io"
 	"time"
 )
+
+// commandEnv is the whole environment of every command Run and RunStream
+// start.
+var commandEnv = []string{"LC_ALL=C", "PATH=/sbin:/bin:/usr/sbin:/usr/bin"}
 
 // execRunner is the real Runner: an absolute path, an explicit argument
 // list, a fixed minimal environment, no stdin, a timeout, capped output.
@@ -16,7 +21,12 @@ type execRunner struct {
 
 func (r execRunner) Run(ctx context.Context, path string, args ...string) ([]byte, error) {
 	return runCommand(ctx, runOpts{timeout: r.timeout, limit: maxOutput, over: overflowCut,
-		env: []string{"LC_ALL=C", "PATH=/sbin:/bin:/usr/sbin:/usr/bin"}}, path, args...)
+		env: commandEnv}, path, args...)
+}
+
+// RunStream implements StreamRunner with Run's environment.
+func (r execRunner) RunStream(ctx context.Context, stdin io.Reader, stdout io.Writer, path string, args ...string) error {
+	return runStream(ctx, commandEnv, stdin, stdout, path, args...)
 }
 
 // RunEnv implements EnvRunner: the same rules as Run, with the command's

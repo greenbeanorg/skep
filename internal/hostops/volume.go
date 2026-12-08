@@ -74,8 +74,21 @@ func (h *host) DestroyVolume(ctx context.Context, spec VolumeSpec) (Dataset, err
 	if err != nil {
 		return Dataset{}, err
 	}
-	if len(snaps) > 0 {
-		return Dataset{}, fmt.Errorf("hostops: refusing to destroy %s: it still has %d snapshots", name, len(snaps))
+	// The VM's replication snapshots of the volume go with it (D19 of step
+	// 9a-2a); any other snapshot refuses the destroy.
+	var repl, other []Dataset
+	for _, s := range snaps {
+		if IsReplicationSnapshot(s, spec.VMID) {
+			repl = append(repl, s)
+		} else {
+			other = append(other, s)
+		}
+	}
+	if len(other) > 0 {
+		return Dataset{}, fmt.Errorf("hostops: refusing to destroy %s: it still has %d snapshots", name, len(other))
+	}
+	if err := h.drop(ctx, repl); err != nil {
+		return Dataset{}, err
 	}
 	if _, err := h.run.Run(ctx, zfsBinary, "destroy", name); err != nil {
 		return Dataset{}, err

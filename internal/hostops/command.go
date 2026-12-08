@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 	"unicode"
@@ -26,6 +27,18 @@ const (
 // is reported as a *CommandError.
 type Runner interface {
 	Run(ctx context.Context, path string, args ...string) ([]byte, error)
+}
+
+// StreamRunner runs one command whose standard input is read from stdin
+// and whose standard output is copied to stdout (D1 of step 9a-2a): a
+// zfs send or receive. Either may be nil (no input; output discarded).
+// The rules are Run's: an absolute path, an explicit argument list, no
+// shell, the same environment, a failure as a *CommandError with the
+// first line of standard error. Nothing of the stream is kept, and there
+// is no time limit of its own: cancelling ctx kills the process, which
+// is waited for, and the result is ctx's error.
+type StreamRunner interface {
+	RunStream(ctx context.Context, stdin io.Reader, stdout io.Writer, path string, args ...string) error
 }
 
 // CommandError is a command that exited with a failure.

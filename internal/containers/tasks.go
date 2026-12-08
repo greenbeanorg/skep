@@ -618,6 +618,11 @@ func (r DeleteResult) AuditDetails() map[string]any {
 }
 
 func (s *Service) runDelete(ctx context.Context, task tasks.Task, report tasks.Reporter) (any, error) {
+	release, err := s.endReplication(ctx, task)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	c, err := s.store.Get(ctx, task.ResourceID)
 	if err != nil {
 		return nil, err
