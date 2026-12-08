@@ -546,6 +546,18 @@ owner's skep-agent                               target's skep-agent
   the target, each built from a valid guest ID. Every dataset of a replica
   carries `skep:replica_of=<guest-id>`, and every command checks it first;
   every dataset of the owner's tree carries the guest's owner property.
+  `<pool>/<root>/replica` has `mountpoint=none` (set when it is created
+  and by the sweep at the agent's start), so nothing under it has a mount
+  point.
+- **What a stream brought is checked** (amendment 2, review fix F1): the
+  caller of the receive route chooses the bytes, and ZFS receives every
+  dataset a stream carries. After each dataset, and before a copy is
+  accepted, the slot must hold exactly the header's datasets (the top a
+  filesystem, each `disk<slot>` a volume); anything else is refused with
+  `receive_failed`. A slot is destroyed after only its top is checked,
+  whatever it holds, and a dataset the base does not name under a ready
+  replica is destroyed by its own name by the sweep and by the receive
+  that found it.
 - **Commands** run through `hostops` by absolute path; zfs send and receive
   use the piped runner (`StreamRunner`): the stream is never held in memory
   and a cancel kills the command. Never `receive -F` or `-s`, `send -R`,
@@ -556,10 +568,15 @@ owner's skep-agent                               target's skep-agent
   only from a base equal on both sides; anything else is a full copy.
 - **A full copy** is received into `<id>.next` and installed in steps
   (record `replacing`, `<id>` → `<id>.old`, `.next` → `<id>`, hold and
-  `ready`, destroy `.old`), each durable before the next; a sweep at start
+  `ready`, the verdict, destroy `.old`; a failed destroy of `.old` is left
+  to the sweep and the copy stays accepted), each durable before the next; a sweep at start
   and before each receive finishes or undoes what a crash left (the table
   is in `internal/replication/sweep.go`). **An increment** goes into
-  `<id>`, after bringing back to the base any dataset with a later snapshot.
+  `<id>`, after bringing back to the base any dataset with a later
+  snapshot; a refused increment is brought back to its base at once.
+- **The definition** travels with the copy and is read after the
+  replication snapshot is taken; a disk added or removed in between fails
+  the run with `guest_changed`.
 - **The records** are the `replicas` table of `agent.db` (migration 0007):
   state, base, the guest's definition (its row, disks, NICs, MACs,
   bridges, a VM's UEFI variables) and the bytes of the last copy.
@@ -571,7 +588,10 @@ owner's skep-agent                               target's skep-agent
   a delete releases their holds.
 - **Limits:** two `guest.replicate` tasks per agent, four open receives,
   one per guest. Writes are bounded by 30 s, and a stream silent for 60 s
-  ends.
+  ends, except the sender's wait for the verdict after its last message
+  (5 minutes: the receiver still finishes its last zfs receive and
+  installs the copy). A VM is replicated only when its disks are all in
+  one ZFS pool (`several_pools`, `no_zfs_disk`).
 
 ## FreeBSD validation status
 

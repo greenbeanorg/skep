@@ -84,6 +84,13 @@ the Storage section, list every filesystem, volume, and snapshot under
 | `skep` | The datasets that only hold others: `<root>`, `<root>/vm`, `<root>/jail`, `<root>/templates`, `<root>/replica`; and the replicas of other members' guests under `<root>/replica` (each dataset's `skep:replica_of` names its guest) with their `@skep-repl-<n>` snapshots |
 | `unowned` | Anything else under the root, with the reason: an interrupted create, a dataset made by hand, a snapshot Skep did not take |
 
+`<root>/replica` has `mountpoint=none` (the agent sets it when it
+creates the dataset and again at each start), so no replica, and nothing
+a replication stream might have carried under one, is ever mounted. A
+dataset under a replica that the replica's base does not name is
+destroyed by the agent and logged; do not keep anything of your own under
+`<root>/replica`.
+
 A guest's replication snapshots (`@skep-repl-<n>`, with the property
 `skep:replication` naming the guest) are listed with the guest as its
 owner. They are not user snapshots: the snapshot lists, the rollback and
