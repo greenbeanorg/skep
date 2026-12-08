@@ -2288,13 +2288,17 @@ not in health.
 replication's agent half, from Andy's six decisions of 2026-12-07 and the
 step's fixed decisions (Andy, 2026-12-07, by sending its prompt), then
 reviewed: the review chat's fixes F1 to F5 are worked in (section 6) and
-marked "review fix F<n>" where they change a passage. The build run's
+marked "review fix F<n>" where they change a passage; fix G1, from the
+review of the fix round (Andy, 2026-12-08, by sending the prompt of the
+finish run), is worked in the same way and marked "review fix G1". The build run's
 eleven decisions for review are accepted as built, the first as changed
 by F5, and so are its deviations, the size (3,180 non-test Go lines
 against 2,200) included (review decision F6). The facts it rests on are in
 [0014-evidence/9a2a-facts-20261207.md](0014-evidence/9a2a-facts-20261207.md)
 (part 1, the code; part 2, the lab's ZFS answers; part 3, the review's
-facts R1 to R7; part 4, what a `zfs send -R` stream does to a receive).
+facts R1 to R7; part 4, what a `zfs send -R` stream does to a receive;
+part 5, facts T1 to T4 and an increment onto a dataset changed since its
+newest snapshot).
 The passages it changes are marked "Amended (amendment 2)".
 
 ### 1. Andy's decisions of 2026-12-07
@@ -2467,8 +2471,9 @@ checked on the branch (facts part 3) and Andy approved five fixes:
   `disk<slot>` a volume, nothing else; anything else refuses the copy
   with `receive_failed` and a text that names the dataset. A refused
   full copy's `.next` is destroyed as before; a refused increment's
-  datasets go back to the base at once (what it brought is destroyed and
-  its new snapshots dropped), and the replica stays ready.
+  datasets go back to the base at once (a dataset it brought is
+  destroyed, and a dataset that holds anything newer than the base is
+  rolled back to the base, review fix G1), and the replica stays ready.
   (b) Destroying a slot does not depend on what is inside it:
   `DestroyReplica` checks only the slot's top (its name from the
   confinement; its `skep:replica_of` naming the guest, set locally), then
@@ -2496,3 +2501,25 @@ checked on the branch (facts part 3) and Andy approved five fixes:
   that cannot be replicated (B7.1, amended); "What 0.3 will not have"
   lists a VM with disks in more than one ZFS pool (a replica lives in one
   pool on the target, B7.2).
+- **G1 (review fix G1). A replica dataset that holds anything newer than
+  its base is brought back by a rollback to the base, never by destroying
+  the newer snapshot.** Why: destroying a received snapshot leaves its
+  contents in the dataset, and ZFS refuses every increment onto a dataset
+  changed since its newest snapshot (facts part 5, job 1L P2 on star,
+  ZFS 2.4.2: "cannot receive incremental stream: destination … has been
+  modified since most recent snapshot"; after `zfs rollback -r` to the
+  older snapshot the same increment was accepted, P3 and P4). A VM's
+  increment cut after its first dataset therefore left a replica that no
+  later increment could advance until it was discarded. Where the sweep
+  runs (the agent's start, before every receive, and after a failed
+  increment), for each dataset of a ready replica that has a snapshot
+  newer than the base's, Skep's hold on those newer snapshots is released
+  and the dataset is rolled back with `zfs rollback -r <dataset>@<base>`
+  (never `-R`), which destroys its newer snapshots and puts its contents
+  back. Replication snapshots older than the base are released and
+  destroyed as before. The receive's own check before an increment stays.
+  This is still the one rollback a replica ever gets: to its recorded
+  base, only under `replica/<G>`. A dataset already changed without a
+  newer snapshot (the state the build before the fixes could leave after
+  an agent restart) is not detected by this rule; no lab replica is in
+  that state, and the backlog has a row for it.

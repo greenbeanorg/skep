@@ -573,7 +573,10 @@ owner's skep-agent                               target's skep-agent
   and before each receive finishes or undoes what a crash left (the table
   is in `internal/replication/sweep.go`). **An increment** goes into
   `<id>`, after bringing back to the base any dataset with a later
-  snapshot; a refused increment is brought back to its base at once.
+  snapshot; a refused increment is brought back to its base at once. A
+  dataset is always brought back by `zfs rollback -r` to the base, never
+  by destroying the later snapshot, whose contents would stay and make ZFS
+  refuse the next increment (ADR 0014 amendment 2, review fix G1).
 - **The definition** travels with the copy and is read after the
   replication snapshot is taken; a disk added or removed in between fails
   the run with `guest_changed`.
