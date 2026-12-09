@@ -68,11 +68,34 @@ func add(list []string, v string) []string {
 	return append(list, v)
 }
 
+// Refusals is how Load and CheckUnencrypted refuse: the verb of their
+// texts and the error they make. Backups refuse as replication does
+// (step 9a-3a, D8).
+type Refusals struct {
+	Verb string
+	Err  func(reason, message string, details map[string]any) *models.Error
+}
+
+// ReplicationRefusals are replication's own.
+var ReplicationRefusals = Refusals{Verb: "replicated", Err: models.ReplicationRefused}
+
 // loadGuest reads the guest and refuses what B7.1 refuses before any change.
 func (s *Service) loadGuest(ctx context.Context, kind, id string) (guest, error) {
+	def, pool, err := Load(ctx, s.opts.Ops, s.opts.Guests, kind, id, ReplicationRefusals)
+	return guest{owner: hostops.Owner{Kind: kind, ID: id}, pool: pool, def: def}, err
+}
+
+// Load reads a guest's definition and pool and refuses a directory pool,
+// no ZFS disk and several pools before any change (B7.1).
+func Load(ctx context.Context, ops hostops.Ops, guests Guests, kind, id string, r Refusals) (Definition, string, error) {
+	g, err := load(ctx, ops, guests, kind, id, r)
+	return g.def, g.pool, err
+}
+
+func load(ctx context.Context, ops hostops.Ops, guests Guests, kind, id string, r Refusals) (guest, error) {
 	g := guest{owner: hostops.Owner{Kind: kind, ID: id}, def: Definition{Kind: kind, MACAddresses: []string{}, Bridges: []string{}}}
 	if kind == hostops.OwnerContainer {
-		c, err := s.opts.Guests.Container(ctx, id)
+		c, err := guests.Container(ctx, id)
 		if err != nil {
 			return g, err
 		}
@@ -81,13 +104,13 @@ func (s *Service) loadGuest(ctx context.Context, kind, id string) (guest, error)
 			g.def.MACAddresses = add(g.def.MACAddresses, strings.ToLower(n.MACAddress))
 			g.def.Bridges = add(g.def.Bridges, n.Bridge)
 		}
-		if s.opts.Ops.Conf.IsDirectory(c.Pool) {
-			return g, models.ReplicationRefused(models.ReasonDirectoryPool,
-				"the container is in the directory pool "+c.Pool+"; only guests on ZFS pools can be replicated", map[string]any{"pool": c.Pool})
+		if ops.Conf.IsDirectory(c.Pool) {
+			return g, r.Err(models.ReasonDirectoryPool,
+				"the container is in the directory pool "+c.Pool+"; only guests on ZFS pools can be "+r.Verb, map[string]any{"pool": c.Pool})
 		}
 		return g, nil
 	}
-	vm, err := s.opts.Guests.VM(ctx, id)
+	vm, err := guests.VM(ctx, id)
 	if err != nil {
 		return g, err
 	}
@@ -97,9 +120,9 @@ func (s *Service) loadGuest(ctx context.Context, kind, id string) (guest, error)
 		switch {
 		case d.Media != "":
 			g.def.Media = add(g.def.Media, d.Media)
-		case d.PoolType == hostops.PoolKindDirectory || s.opts.Ops.Conf.IsDirectory(d.Pool):
-			return g, models.ReplicationRefused(models.ReasonDirectoryPool,
-				"the VM has disks in the directory pool "+d.Pool+"; only guests on ZFS pools can be replicated",
+		case d.PoolType == hostops.PoolKindDirectory || ops.Conf.IsDirectory(d.Pool):
+			return g, r.Err(models.ReasonDirectoryPool,
+				"the VM has disks in the directory pool "+d.Pool+"; only guests on ZFS pools can be "+r.Verb,
 				map[string]any{"pool": d.Pool})
 		default:
 			pools = add(pools, d.Pool)
@@ -111,15 +134,15 @@ func (s *Service) loadGuest(ctx context.Context, kind, id string) (guest, error)
 	}
 	switch {
 	case len(pools) == 0:
-		return g, models.ReplicationRefused(models.ReasonNoZFSDisk, "the VM has no disk in a ZFS pool", nil)
+		return g, r.Err(models.ReasonNoZFSDisk, "the VM has no disk in a ZFS pool", nil)
 	case len(pools) > 1:
-		return g, models.ReplicationRefused(models.ReasonSeveralPools, "the VM's disks are in more than one ZFS pool ("+
-			strings.Join(pools, ", ")+"); only a VM whose disks are all in one pool can be replicated in this version",
+		return g, r.Err(models.ReasonSeveralPools, "the VM's disks are in more than one ZFS pool ("+
+			strings.Join(pools, ", ")+"); only a VM whose disks are all in one pool can be "+r.Verb+" in this version",
 			map[string]any{"pools": pools})
 	}
 	g.pool = pools[0]
-	if s.opts.Ops.Files != nil {
-		if path, err := s.opts.Ops.Files.StateFilePath(id, hostops.VMVarsFile); err == nil {
+	if ops.Files != nil {
+		if path, err := ops.Files.StateFilePath(id, hostops.VMVarsFile); err == nil {
 			b, err := os.ReadFile(path)
 			switch {
 			case err == nil:

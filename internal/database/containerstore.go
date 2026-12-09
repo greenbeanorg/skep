@@ -150,13 +150,9 @@ func (s *ContainerStore) InsertTx(ctx context.Context, tx *sql.Tx, nodeID string
 	if n > 0 {
 		return &models.Error{Code: models.CodeContainerNameTaken, Message: "another container already has this name"}
 	}
-	var pool string
-	err := tx.QueryRowContext(ctx, `SELECT storage_pool_id FROM container_templates WHERE id = ?`, c.TemplateID).Scan(&pool)
-	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("template %q: %w", c.TemplateID, models.ErrNotFound)
-	}
+	pool, template, err := containerPool(ctx, tx, nodeID, c)
 	if err != nil {
-		return fmt.Errorf("database: read the container's template: %w", err)
+		return err
 	}
 	cfg, err := configJSON(c)
 	if err != nil {
@@ -173,19 +169,37 @@ func (s *ContainerStore) InsertTx(ctx context.Context, tx *sql.Tx, nodeID string
 		INSERT INTO containers (id, node_id, name, kind, hostname, vnet, config, desired_state, observed_state,
 			template_id, storage_pool_id, provisioned, started_once, cloned_from_snapshot_id, created_at, updated_at)
 		VALUES (?, ?, ?, 'jail', ?, 1, ?, 'stopped', 'unknown', ?, ?, 0, ?, ?, ?, ?)`,
-		c.ID, nodeID, c.Name, c.Hostname, cfg, c.TemplateID, pool, boolInt(c.StartedOnce), origin, at, at); err != nil {
+		c.ID, nodeID, c.Name, c.Hostname, cfg, template, pool, boolInt(c.StartedOnce), origin, at, at); err != nil {
 		return fmt.Errorf("database: insert container: %w", err)
 	}
 	return insertNICs(ctx, tx, c, at)
 }
 
-const containerColumns = `c.id, c.name, c.hostname, c.config, c.template_id, t.name, p.name,
+// containerPool is the pool of a container from a template, the
+// template's; and of one restored from a backup, which has none, its own
+// (step 9a-3a, D16: template_id stays NULL).
+func containerPool(ctx context.Context, tx *sql.Tx, nodeID string, c models.Container) (pool string, template any, err error) {
+	if c.TemplateID == "" {
+		pool, err = poolID(ctx, tx, nodeID, c.Pool, PoolTypeZFS)
+		return pool, nil, err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT storage_pool_id FROM container_templates WHERE id = ?`, c.TemplateID).Scan(&pool)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, fmt.Errorf("template %q: %w", c.TemplateID, models.ErrNotFound)
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("database: read the container's template: %w", err)
+	}
+	return pool, c.TemplateID, nil
+}
+
+const containerColumns = `c.id, c.name, c.hostname, c.config, COALESCE(c.template_id, ''), COALESCE(t.name, ''), p.name,
 	COALESCE(t.observed_release, ''), c.provisioned, c.started_once, c.desired_state, c.observed_state,
 	c.observed_jid, COALESCE(c.observed_detail, ''), c.observed_at, c.created_at, c.updated_at,
 	COALESCE(c.cloned_from_snapshot_id, '')`
 
 const containerFrom = ` FROM containers c
-	JOIN container_templates t ON t.id = c.template_id
+	LEFT JOIN container_templates t ON t.id = c.template_id
 	JOIN storage_pools p ON p.id = c.storage_pool_id`
 
 func scanContainer(row rowScanner) (models.Container, error) {
