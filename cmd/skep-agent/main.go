@@ -259,8 +259,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// Guest backups (ADR 0014 amendment 5): guest.backup and
 	// guest.restore. A delete, rollback or disk change ends a running
 	// backup first, as it ends a replication. The health check backup is
-	// not registered in this build (see the amendment): the directory's
-	// state is in GET /backups and the log.
+	// registered below with the other checks, not critical.
 	if cfg.Backup.Directory == "" {
 		log.Info("no backup directory: this node refuses every backup and restore", "setting", "backup.directory")
 	}
@@ -438,6 +437,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return fmt.Sprintf("in maintenance mode since %s (by %s): only stops, cancellation, reads and the agent's own housekeeping run",
 			m.Since.UTC().Format(time.RFC3339), m.ChangedBy)
 	}
+	// The backup directory's last check (amendment 5, D19, review fix
+	// J1): not critical; it never touches the file system.
+	checks[models.CheckBackup] = backups.Probe
 	svc, err := agent.NewService(agent.Options{
 		Bhyve:      vms.Capabilities,
 		Containers: containerSvc.Capabilities,

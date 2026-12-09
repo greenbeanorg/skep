@@ -177,3 +177,22 @@ func TestUpgradeAcceptsHealthDegradedOnlyByMaintenance(t *testing.T) {
 		}
 	})
 }
+
+// J2 (step 9a-3a review): an upgrade whose agent health after the restart
+// is degraded by a non-critical backup check alone ends 0 with the
+// accepted line.
+func TestUpgradeAcceptsHealthDegradedByBackupAlone(t *testing.T) {
+	u, h := newUpgrade(t)
+	h.importState, h.importTo = "pending", "done"
+	n := 0
+	u.Agent = seqAgent{builds: []string{"0.1.0+dd7a8b6", "0.1.1+abc1234"}, n: &n, health: models.HealthDegraded,
+		problems: []HealthProblem{{Name: "backup"}}}
+	var out strings.Builder
+	u.Out = &out
+	if err := u.Upgrade(context.Background()); err != nil {
+		t.Fatalf("err %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "  agent health: degraded by the backup directory check: accepted; ") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+}
