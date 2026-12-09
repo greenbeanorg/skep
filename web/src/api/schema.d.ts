@@ -518,7 +518,10 @@ export interface paths {
          *     VM's datasets recursively, its persistent state, and its rows. The
          *     VM must be stopped (`vm_not_stopped`). Install media files are
          *     never touched. The finished audit entry lists every dataset
-         *     destroyed and its size.
+         *     destroyed and its size. When the VM has a replication setting, the
+         *     target is asked to discard its replica once the task is accepted;
+         *     if it cannot be asked or refuses, the delete goes on and its
+         *     access-audit entry carries `replica_left`.
          */
         delete: operations["deleteVM"];
         options?: never;
@@ -1061,7 +1064,10 @@ export interface paths {
          *     when `jail -r` fails); if that removal fails again, the task fails
          *     with `container_remove_failed` (both `jail -r` and `jail -R`
          *     failed) or `container_quarantined`, and the jail stays
-         *     quarantined (amendment u).
+         *     quarantined (amendment u). When the jail has a replication
+         *     setting, the target is asked to discard its replica once the task
+         *     is accepted; if it cannot be asked or refuses, the delete goes on
+         *     and its access-audit entry carries `replica_left`.
          */
         delete: operations["deleteContainer"];
         options?: never;
@@ -1630,10 +1636,14 @@ export interface paths {
          *     (default 900, at least 60, at most 604800) sets the target;
          *     `{"target": null}` turns replication off and clears the guest's
          *     replication snapshots on its node (the answer's `task_id` is that
-         *     task). An unchanged setting answers `unchanged` and writes
-         *     nothing. A new or changed target starts the first copy at once:
-         *     `task_id` is its task, or `first_run_refused` says why it did not
-         *     start (the setting stays). Refusals are 409 `replication_refused`
+         *     task, or `clear_refused` says why it was not submitted). An
+         *     unchanged setting answers `unchanged` and writes nothing. A new or
+         *     changed target starts the first copy at once: `task_id` is its
+         *     task, or `first_run_refused` says why it did not start (the
+         *     setting stays). Turning replication off, or changing the target,
+         *     first asks the old target to discard its replica; when it cannot
+         *     be asked or refuses, the change goes on and `replica_left` names
+         *     that node: its copy stays until it is discarded there. Refusals are 409 `replication_refused`
          *     with `details.reason`: `level`, `target_not_member`,
          *     `target_is_owner`, `not_owner`, `directory_pool`, `encrypted`,
          *     `several_pools`, `no_zfs_disk`; any other body is 400.
@@ -1700,10 +1710,14 @@ export interface paths {
          *     (default 900, at least 60, at most 604800) sets the target;
          *     `{"target": null}` turns replication off and clears the guest's
          *     replication snapshots on its node (the answer's `task_id` is that
-         *     task). An unchanged setting answers `unchanged` and writes
-         *     nothing. A new or changed target starts the first copy at once:
-         *     `task_id` is its task, or `first_run_refused` says why it did not
-         *     start (the setting stays). Refusals are 409 `replication_refused`
+         *     task, or `clear_refused` says why it was not submitted). An
+         *     unchanged setting answers `unchanged` and writes nothing. A new or
+         *     changed target starts the first copy at once: `task_id` is its
+         *     task, or `first_run_refused` says why it did not start (the
+         *     setting stays). Turning replication off, or changing the target,
+         *     first asks the old target to discard its replica; when it cannot
+         *     be asked or refuses, the change goes on and `replica_left` names
+         *     that node: its copy stays until it is discarded there. Refusals are 409 `replication_refused`
          *     with `details.reason`: `level`, `target_not_member`,
          *     `target_is_owner`, `not_owner`, `directory_pool`, `encrypted`,
          *     `several_pools`, `no_zfs_disk`; any other body is 400.
@@ -2700,6 +2714,23 @@ export interface components {
             outcome: "applied" | "unchanged";
             task_id?: string;
             first_run_refused?: components["schemas"]["ReplicationError"];
+            /** @description Why the clear of the guest's replication snapshots was not submitted when replication was turned off. */
+            clear_refused?: components["schemas"]["ReplicationError"];
+            replica_left?: components["schemas"]["ReplicaLeft"];
+        };
+        /**
+         * @description A replica another node still holds: it could not be asked to
+         *     discard it, or refused, when replication was turned off, its
+         *     target changed or its guest deleted. Its copy stays until it is
+         *     discarded on that node.
+         */
+        ReplicaLeft: {
+            /** @description The node's ID. */
+            target: string;
+            target_name: string;
+            /** @description The error code (such as `node_unreachable`) or the node's refusal reason (`not_target`, `not_owner`, `not_current`). */
+            reason: string;
+            message: string;
         };
         ErrorResponse: {
             error: {
