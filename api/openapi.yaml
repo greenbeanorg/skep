@@ -159,6 +159,8 @@ tags:
     description: Storage pools and install media VMs may use
   - name: replication
     description: The replicas a node holds of other nodes' guests
+  - name: backups
+    description: Guest backups in a node's backup directory, and restores
 paths:
   /health:
     get:
@@ -2975,6 +2977,43 @@ paths:
           $ref: "#/components/responses/ReplicationRefused"
         "503":
           $ref: "#/components/responses/Unavailable"
+  /vms/{id}/backups:
+    parameters:
+      - $ref: "#/components/parameters/VMID"
+    post:
+      tags: [backups]
+      operationId: backupVM
+      summary: Back the VM up now
+      x-skep-permission: backup:manage
+      description: |
+        Submits `guest.backup` on the VM's node, the user the actor: one
+        recursive snapshot of the VM's datasets (crash-consistent for a
+        running guest), streamed in full into one file in the node's
+        backup directory, then the snapshot is destroyed. Served without
+        quorum: a backup changes no shared state. Refusals, before
+        anything changes, are 409 `backup_refused` with `details.reason`:
+        `not_configured`, `directory_unsafe`, `directory_pool`,
+        `encrypted`, `no_zfs_disk`, `several_pools` or `busy`; the task
+        fails with `no_space` (with `details.needed_bytes` and
+        `details.free_bytes`) when the directory lacks the room. Audited
+        as `backup.create` with the guest's ID and name.
+      responses:
+        "202":
+          description: The backup's task; its result is a BackupResult.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/BackupRefused"
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /replicas:
     get:
       tags: [replication]
@@ -3055,6 +3094,91 @@ paths:
           $ref: "#/components/responses/ReplicationRefused"
         "503":
           $ref: "#/components/responses/ClusterNoQuorum"
+  /backups:
+    get:
+      tags: [backups]
+      operationId: listBackups
+      summary: The backup files a node holds
+      x-skep-permission: system:read
+      description: |
+        The backup files in the node's backup directory, at its top level
+        and in each per-guest subdirectory: only each file's header is
+        read. A file whose header does not parse is listed with its path
+        and the reader's error, and no ID; two files with the same backup
+        ID are both marked `duplicate`; `.partial` files are listed apart
+        as unfinished. With the directory check's last outcome. Served
+        without quorum. Takes `node`.
+      parameters:
+        - $ref: "#/components/parameters/Node"
+      responses:
+        "200":
+          description: The backup files.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackupList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /backups/restore:
+    post:
+      tags: [backups]
+      operationId: restoreBackup
+      summary: Restore a backup as a new guest
+      x-skep-permission: backup:manage
+      description: |
+        Needs quorum, `backup:manage`, and `vm:write` or `container:write`
+        by the backup's kind. `mode` `new` restores the backup the node's
+        directory holds as a new guest with a new ID and new MAC
+        addresses, named `name` (default: the backup's) in `pool`
+        (default: the backup's pool when the node has it); install media
+        are dropped and the template and clone fields are empty. The name
+        is reserved in the cluster as a create's is. The whole file is
+        read and every checksum checked before anything is received.
+        `mode` `over` is 409 `restore_refused` with `details.reason`
+        `not_built` in this build. Other refusals are 409
+        `restore_refused` with `details.reason`: `not_configured`,
+        `directory_unsafe`, `duplicate`, `kind`, `no_pool`,
+        `directory_pool`, `missing_bridges`, `no_space`, `busy`; the task
+        fails with `checksum`, `truncated`, `invalid` or `format` (naming
+        the part) for a damaged file. No file with the ID is 404. Audited
+        as `backup.restore`. Takes `node`.
+      parameters:
+        - $ref: "#/components/parameters/Node"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RestoreRequest"
+      responses:
+        "202":
+          description: The restore's task and the guest it makes.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RestoreStarted"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/RestoreRefused"
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /containers/{id}/replication:
     parameters:
       - name: id
@@ -3177,6 +3301,48 @@ paths:
           $ref: "#/components/responses/ReplicationRefused"
         "503":
           $ref: "#/components/responses/Unavailable"
+  /containers/{id}/backups:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,64}$"
+    post:
+      tags: [backups]
+      operationId: backupContainer
+      summary: Back the jail up now
+      x-skep-permission: backup:manage
+      description: |
+        Submits `guest.backup` on the jail's node, the user the actor: one
+        recursive snapshot of the jail's datasets (crash-consistent for a
+        running guest), streamed in full into one file in the node's
+        backup directory, then the snapshot is destroyed. Served without
+        quorum: a backup changes no shared state. Refusals, before
+        anything changes, are 409 `backup_refused` with `details.reason`:
+        `not_configured`, `directory_unsafe`, `directory_pool`,
+        `encrypted`, `no_zfs_disk`, `several_pools` or `busy`; the task
+        fails with `no_space` (with `details.needed_bytes` and
+        `details.free_bytes`) when the directory lacks the room. Audited
+        as `backup.create` with the guest's ID and name.
+      responses:
+        "202":
+          description: The backup's task; its result is a BackupResult.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/BackupRefused"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 components:
   parameters:
     Node:
@@ -3262,6 +3428,22 @@ components:
       schema:
         type: string
   responses:
+    BackupRefused:
+      description: |
+        The backup was refused before anything changed
+        (`backup_refused`); `details.reason` says why.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    RestoreRefused:
+      description: |
+        The restore was refused before anything was received
+        (`restore_refused`); `details.reason` says why.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
     ReplicationRefused:
       description: |
         The replication was refused before anything changed
@@ -4874,6 +5056,190 @@ components:
         role:
           type: string
           enum: [target, left_over, unknown]
+    BackupDataset:
+      type: object
+      required: [role, type, pool]
+      properties:
+        role:
+          type: string
+          description: "`root` or `disk<slot>`."
+        type:
+          type: string
+          enum: [filesystem, volume]
+        pool:
+          type: string
+        bytes:
+          type: integer
+          format: int64
+    BackupResult:
+      type: object
+      description: The result of a `guest.backup` task.
+      required: [backup_id, guest_id, file, size_bytes, datasets, seconds]
+      properties:
+        backup_id:
+          type: string
+        guest_id:
+          type: string
+        file:
+          type: string
+          description: The file's path relative to the backup directory.
+        size_bytes:
+          type: integer
+          format: int64
+        datasets:
+          type: array
+          items:
+            $ref: "#/components/schemas/BackupDataset"
+        seconds:
+          type: number
+    DirectoryCheck:
+      type: object
+      required: [directory, ok]
+      properties:
+        directory:
+          type: string
+        ok:
+          type: boolean
+        problem:
+          type: string
+        at:
+          type: string
+          format: date-time
+    BackupFile:
+      type: object
+      required: [path, size_bytes, modified]
+      properties:
+        path:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+        modified:
+          type: string
+          format: date-time
+        error:
+          type: string
+          description: Set when the header does not parse; the fields below are then absent.
+        duplicate:
+          type: boolean
+        backup_id:
+          type: string
+        guest_id:
+          type: string
+        kind:
+          type: string
+          enum: [vm, container]
+        name:
+          type: string
+        created:
+          type: string
+          format: date-time
+        node_id:
+          type: string
+        node_name:
+          type: string
+        version:
+          type: string
+        snapshot:
+          type: string
+        datasets:
+          type: array
+          items:
+            $ref: "#/components/schemas/BackupDataset"
+    UnfinishedBackup:
+      type: object
+      required: [path, size_bytes, modified]
+      properties:
+        path:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+        modified:
+          type: string
+          format: date-time
+    BackupList:
+      type: object
+      required: [configured, items, unfinished]
+      properties:
+        node_id:
+          type: string
+        node_name:
+          type: string
+        configured:
+          type: boolean
+        directory:
+          $ref: "#/components/schemas/DirectoryCheck"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BackupFile"
+        unfinished:
+          type: array
+          items:
+            $ref: "#/components/schemas/UnfinishedBackup"
+    RestoreRequest:
+      type: object
+      required: [backup_id, mode]
+      properties:
+        backup_id:
+          type: string
+        mode:
+          type: string
+          enum: [new, over]
+        name:
+          type: string
+        pool:
+          type: string
+    RestoreStarted:
+      type: object
+      required: [task, guest_id, kind, name, pool]
+      properties:
+        task:
+          $ref: "#/components/schemas/Task"
+        guest_id:
+          type: string
+        kind:
+          type: string
+          enum: [vm, container]
+        name:
+          type: string
+        pool:
+          type: string
+    RestoreResult:
+      type: object
+      description: The result of a `guest.restore` task.
+      required: [guest_id, name, kind, pool, datasets, backup_id, original_guest_id, original_name, media_dropped, seconds]
+      properties:
+        guest_id:
+          type: string
+        name:
+          type: string
+        kind:
+          type: string
+          enum: [vm, container]
+        pool:
+          type: string
+        datasets:
+          type: array
+          items:
+            $ref: "#/components/schemas/BackupDataset"
+        backup_id:
+          type: string
+        original_guest_id:
+          type: string
+        original_name:
+          type: string
+        media_dropped:
+          type: array
+          items:
+            type: string
+        template_id:
+          type: string
+        cloned_from_snapshot_id:
+          type: string
+        seconds:
+          type: number
     NodeReplicaList:
       type: object
       required: [node_id, items]
