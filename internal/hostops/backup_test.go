@@ -103,10 +103,10 @@ func TestRestoreCommands(t *testing.T) {
 	top := final + ".restoring-" + taskR
 	list := "zfs list -H -p -t filesystem,volume -o " + listCols + " "
 	run := &script{answers: map[string]any{
-		list + final:              noSuchDataset(),
-		list + top:                noSuchDataset(),
-		list + top + "/disk0":     noSuchDataset(),
-		list + "-r " + top:        fsys(top, vmA, 10),
+		list + final:          noSuchDataset(),
+		list + top:            noSuchDataset(),
+		list + top + "/disk0": noSuchDataset(),
+		list + "-r " + top:    fsys(top, vmA, 10),
 		"zfs list -H -p -t filesystem,volume -o " + listCols + " -r " + final: fsys(final, vmA, 10),
 	}}
 	h := testHost(t, run, true)
