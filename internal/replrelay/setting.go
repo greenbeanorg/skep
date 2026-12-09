@@ -146,7 +146,10 @@ func (s *Service) writeSetting(ctx context.Context, d haapi.ReplicationData) (ha
 
 // Set is PUT …/replication (D17). A new or changed target starts the first
 // copy at once; turning replication off clears the guest's replication
-// snapshots on this node (D15).
+// snapshots on this node (D15). Turning it off, or changing the target,
+// first asks the old target to discard its replica (review fix G1); when
+// it cannot be asked or refuses, the change goes on and ReplicaLeft names
+// it.
 func (s *Service) Set(ctx context.Context, kind, guestID string, req models.ReplicationSetRequest) (models.ReplicationSetResult, error) {
 	a, g, err := s.ownGuest(ctx, kind, guestID)
 	if err != nil {
@@ -160,6 +163,9 @@ func (s *Service) Set(ctx context.Context, kind, guestID string, req models.Repl
 		if g.Replication == nil {
 			return out, nil
 		}
+		// The target is asked to discard its replica before the off
+		// entry, while it is still the target (review fix G1).
+		out.ReplicaLeft = s.AskDiscard(ctx, g.Replication.Target, guestID)
 		if _, err := s.writeSetting(ctx, haapi.ReplicationData{GuestID: guestID}); err != nil {
 			return out, err
 		}
@@ -167,7 +173,7 @@ func (s *Service) Set(ctx context.Context, kind, guestID string, req models.Repl
 		t, err := s.o.Agent.ClearReplication(ctx, models.ReplicationGuest{Kind: kind, GuestID: guestID})
 		if err != nil {
 			s.log.Warn("replication: turned off, but the clear was not submitted", "guest_id", guestID, "error", err)
-			out.FirstRunRefused = errorBody(err)
+			out.ClearRefused = errorBody(err)
 			return out, nil
 		}
 		out.TaskID = t.ID
@@ -192,6 +198,11 @@ func (s *Service) Set(ctx context.Context, kind, guestID string, req models.Repl
 	}
 	if !c.Replicable {
 		return out, refused(c.Reason, c.Message)
+	}
+	if g.Replication != nil && g.Replication.Target != target {
+		// The old target is asked to discard its replica before the new
+		// setting is written (review fix G1).
+		out.ReplicaLeft = s.AskDiscard(ctx, g.Replication.Target, guestID)
 	}
 	if _, err := s.writeSetting(ctx, haapi.ReplicationData{GuestID: guestID, Target: target, IntervalS: interval}); err != nil {
 		return out, err

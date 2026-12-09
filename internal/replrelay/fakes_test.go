@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -65,6 +66,12 @@ func (f *fakeHA) Write(_ context.Context, req haapi.WriteRequest) (haapi.WriteRe
 	return haapi.WriteResult{Index: 99, Outcome: haapi.WriteApplied}, nil
 }
 
+func (f *fakeHA) takeWritesPeek() []haapi.WriteRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.writes)
+}
+
 func (f *fakeHA) takeWrites() []haapi.WriteRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -83,6 +90,7 @@ type fakeAgent struct {
 	dial     func(ctx context.Context) (*websocket.Conn, error)
 	status   models.TaskStatus
 	err      error
+	clearErr error
 	lastReq  models.ReplicateRequest
 }
 
@@ -132,6 +140,9 @@ func (f *fakeAgent) CheckReplication(ctx context.Context, req models.Replication
 }
 func (f *fakeAgent) ClearReplication(ctx context.Context, req models.ReplicationGuest) (models.Task, error) {
 	f.rec(ctx, "ClearReplication")
+	if f.clearErr != nil {
+		return models.Task{}, f.clearErr
+	}
 	return models.Task{ID: "clear-1"}, nil
 }
 func (f *fakeAgent) Task(ctx context.Context, id string) (models.TaskDetail, error) {
@@ -165,6 +176,8 @@ type fakeNodes struct {
 	forward func(req forward.NodeRequest) forward.Result
 	open    func(ctx context.Context, req forward.NodeRequest) (*websocket.Conn, forward.Result)
 	sent    []forward.NodeRequest
+	// asked are the node IDs of sent, in order.
+	asked []string
 }
 
 func (f *fakeNodes) PeersNow() (peerapi.PeersAnswer, bool) {
@@ -177,9 +190,10 @@ func (f *fakeNodes) PeerHasKey(string, string) bool {
 	defer f.mu.Unlock()
 	return !f.noKey
 }
-func (f *fakeNodes) ForwardNode(_ context.Context, _ peerapi.Peer, req forward.NodeRequest) forward.Result {
+func (f *fakeNodes) ForwardNode(_ context.Context, p peerapi.Peer, req forward.NodeRequest) forward.Result {
 	f.mu.Lock()
 	f.sent = append(f.sent, req)
+	f.asked = append(f.asked, p.NodeID)
 	f.mu.Unlock()
 	return f.forward(req)
 }
@@ -235,6 +249,7 @@ func newRig(t *testing.T, self, owner, target string) *rig {
 	r.svc = New(Options{Agent: r.agent, HA: r.ha, Nodes: r.nodes, Audit: r.audit.write, Every: 30 * time.Millisecond,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Quorum: func() bool { r.quorum.Lock(); defer r.quorum.Unlock(); return r.quorum.ok }})
+	r.svc.baseEvery, r.svc.baseFor = 5*time.Millisecond, 200*time.Millisecond
 	t.Cleanup(r.svc.Stop)
 	return r
 }

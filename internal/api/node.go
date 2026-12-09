@@ -9,6 +9,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/auth"
 	"github.com/greenbeanorg/skep/internal/forward"
 	"github.com/greenbeanorg/skep/internal/httpkit"
+	"github.com/greenbeanorg/skep/pkg/models"
 )
 
 // Receiver is the node listener's checks of a forwarded request (D24–D26):
@@ -155,11 +156,12 @@ type nodeRoute struct {
 	handler      func(w http.ResponseWriter, r *http.Request, acc *forward.NodeAccepted, guestID string)
 }
 
-// nodeRoutes is the node routes' own table: only these two.
+// nodeRoutes is the node routes' own table: only these three.
 func (h *handler) nodeRoutes() []nodeRoute {
 	return []nodeRoute{
 		{http.MethodGet, forward.NodePrefix + "replicas/{guest_id}", h.nodeReplica},
 		{http.MethodGet, forward.NodePrefix + "replicas/{guest_id}/receive", h.nodeReceive},
+		{http.MethodPost, forward.NodePrefix + "replicas/{guest_id}/discard", h.nodeDiscard},
 	}
 }
 
@@ -223,4 +225,39 @@ func (h *handler) nodeReplica(w http.ResponseWriter, r *http.Request, acc *forwa
 // nodeReceive is GET /node/v1/replicas/{guest_id}/receive (D6, D9).
 func (h *handler) nodeReceive(w http.ResponseWriter, r *http.Request, acc *forward.NodeAccepted, guestID string) {
 	h.repl.ServeReceive(w, r, acc.Origin, acc.Pin, acc.Envelope.Raw, guestID)
+}
+
+// ActionReplicaDiscard is the access-audit action of a discard asked by
+// the guest's owner on POST /node/v1/replicas/{guest_id}/discard (review
+// fix G1).
+const ActionReplicaDiscard = "replication.replica_discard"
+
+// actorReplication is Skep's own replication actor (haapi.ActorReplication).
+const actorReplication = "skep:replication"
+
+// nodeDiscard is POST /node/v1/replicas/{guest_id}/discard (review fix
+// G1): the owner of the guest asks this node, its target, to discard its
+// replica. 202 with the discard task, or 200 with state none when the
+// agent holds no replica. The access audit names the origin and the guest.
+func (h *handler) nodeDiscard(w http.ResponseWriter, r *http.Request, acc *forward.NodeAccepted, guestID string) {
+	t, none, err := h.repl.Discard(r.Context(), acc.Origin, acc.Envelope.Raw, guestID)
+	e := audit.AccessEntry{ActorName: actorReplication, Action: ActionReplicaDiscard, ResourceType: "replica", ResourceID: guestID,
+		Outcome: audit.Success, Details: map[string]any{"origin": acc.Origin}}
+	switch {
+	case err != nil:
+		e.Outcome, e.Details["error"] = audit.Failure, err.Error()
+	case none:
+		e.Details["state"] = "none"
+	default:
+		e.Details["task_id"] = t.ID
+	}
+	h.writeAudit(r, e)
+	switch {
+	case err != nil:
+		h.fail(w, r, err)
+	case none:
+		httpkit.WriteJSON(w, r, http.StatusOK, models.ReplicaDiscard{GuestID: guestID, State: "none"})
+	default:
+		httpkit.WriteJSON(w, r, http.StatusAccepted, t)
+	}
 }

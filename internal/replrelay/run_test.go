@@ -1,9 +1,11 @@
 package replrelay
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -183,7 +185,10 @@ func TestRunCancelsWhenTheTargetRefusesTheStream(t *testing.T) {
 	}
 }
 
-// V6, V7 (step 9a-2b, D13, D14): every row of Upkeep's table.
+// V6, V7 (step 9a-2b, D13, D14) and V1 of the review run (review fix G1):
+// every row of Upkeep's table. The upkeep never discards: a replica held
+// for a guest that is not replicated here (another target, off, or the
+// guest gone from the inventory) is a left-over replica, logged once.
 func TestUpkeepTable(t *testing.T) {
 	ctx := context.Background()
 	ready := func(base string, bridges ...string) models.Replica {
@@ -193,44 +198,46 @@ func TestUpkeepTable(t *testing.T) {
 		return []clusterstate.ReplicaReady{{Target: star, Ready: ok, Base: base, MissingBridges: bridges}}
 	}
 	for _, c := range []struct {
-		name    string
-		said    []clusterstate.ReplicaReady
-		target  string
-		owner   string
-		held    []models.Replica
-		write   string // "", "true <base>", "false"
-		discard bool
+		name   string
+		said   []clusterstate.ReplicaReady
+		target string
+		owner  string
+		gone   bool // the guest is not in the answer at all
+		held   []models.Replica
+		write  string // "", "true <base>", "false"
+		left   bool   // logged as a left-over replica
 	}{
-		{"absent, none held", nil, star, lang, nil, "", false},
-		{"absent, receiving", nil, star, lang, []models.Replica{{GuestID: guestA, State: models.ReplicaReceiving}}, "", false},
-		{"absent, ready held", nil, star, lang, []models.Replica{ready("skep-repl-1")}, "true skep-repl-1", false},
-		{"false, none held", said(false, ""), star, lang, nil, "", false},
-		{"false, ready held", said(false, ""), star, lang, []models.Replica{ready("skep-repl-2")}, "true skep-repl-2", false},
-		{"true, same", said(true, "skep-repl-2", "br1"), star, lang, []models.Replica{ready("skep-repl-2", "br1")}, "", false},
-		{"true, newer base (an increment)", said(true, "skep-repl-2"), star, lang, []models.Replica{ready("skep-repl-3")}, "", false},
-		{"true, newer base and other bridges", said(true, "skep-repl-2"), star, lang, []models.Replica{ready("skep-repl-3", "br9")}, "true skep-repl-3", false},
-		{"true, other bridges", said(true, "skep-repl-2"), star, lang, []models.Replica{ready("skep-repl-2", "br9")}, "true skep-repl-2", false},
-		{"true, none held", said(true, "skep-repl-2"), star, lang, nil, "false", false},
-		{"target elsewhere, held", nil, smith, lang, []models.Replica{ready("skep-repl-2")}, "", true},
-		{"off, held", nil, "", lang, []models.Replica{ready("skep-repl-2")}, "", true},
-		{"target elsewhere, nothing", nil, smith, lang, nil, "", false},
-		{"owned here, held", nil, "", star, []models.Replica{ready("skep-repl-2")}, "", false},
+		{"absent, none held", nil, star, lang, false, nil, "", false},
+		{"absent, receiving", nil, star, lang, false, []models.Replica{{GuestID: guestA, State: models.ReplicaReceiving}}, "", false},
+		{"absent, ready held", nil, star, lang, false, []models.Replica{ready("skep-repl-1")}, "true skep-repl-1", false},
+		{"false, none held", said(false, ""), star, lang, false, nil, "", false},
+		{"false, ready held", said(false, ""), star, lang, false, []models.Replica{ready("skep-repl-2")}, "true skep-repl-2", false},
+		{"true, same", said(true, "skep-repl-2", "br1"), star, lang, false, []models.Replica{ready("skep-repl-2", "br1")}, "", false},
+		{"true, newer base (an increment)", said(true, "skep-repl-2"), star, lang, false, []models.Replica{ready("skep-repl-3")}, "", false},
+		{"true, newer base and other bridges", said(true, "skep-repl-2"), star, lang, false, []models.Replica{ready("skep-repl-3", "br9")}, "true skep-repl-3", false},
+		{"true, other bridges", said(true, "skep-repl-2"), star, lang, false, []models.Replica{ready("skep-repl-2", "br9")}, "true skep-repl-2", false},
+		{"true, none held", said(true, "skep-repl-2"), star, lang, false, nil, "false", false},
+		{"target elsewhere, held", nil, smith, lang, false, []models.Replica{ready("skep-repl-2")}, "", true},
+		{"off, held", nil, "", lang, false, []models.Replica{ready("skep-repl-2")}, "", true},
+		{"gone from the inventory, held", nil, "", lang, true, []models.Replica{ready("skep-repl-2")}, "", true},
+		{"gone from the inventory, receiving", nil, "", lang, true, []models.Replica{{GuestID: guestA, State: models.ReplicaReceiving}}, "", true},
+		{"target elsewhere, nothing", nil, smith, lang, false, nil, "", false},
+		{"gone, nothing", nil, "", lang, true, nil, "", false},
+		{"owned here, held", nil, "", star, false, []models.Replica{ready("skep-repl-2")}, "", true},
 	} {
 		r := newRig(t, star, c.owner, c.target)
+		var logged bytes.Buffer
+		r.svc.log = slog.New(slog.NewTextHandler(&logged, nil))
 		r.ha.ans.Guests[0].ReplicaReady = c.said
-		if c.owner != lang && c.owner != star {
-			t.Fatal("bad case")
-		}
-		if c.target != star && c.owner != star {
-			// Neither owned here nor replicated here: ha-read does not
-			// list it.
+		if c.gone {
 			r.ha.ans.Guests = nil
 		}
 		r.agent.replicas = c.held
 		r.svc.Upkeep(ctx, r.ha.ans)
+		r.svc.Upkeep(ctx, r.ha.ans) // a second pass: nothing more is logged
 		w := r.ha.takeWrites()
 		var got string
-		if len(w) == 1 {
+		if len(w) >= 1 {
 			var d haapi.ReadyData
 			_ = json.Unmarshal(w[0].Data, &d)
 			got = "false"
@@ -241,18 +248,24 @@ func TestUpkeepTable(t *testing.T) {
 				t.Fatalf("%s: write %+v", c.name, w[0])
 			}
 		}
-		if len(w) > 1 || got != c.write {
+		// The fake's answer does not change between the passes, so a
+		// write is made by each.
+		if (got == "" && len(w) != 0) || (got != "" && len(w) != 2) || got != c.write {
 			t.Fatalf("%s: writes %q (%d)", c.name, got, len(w))
 		}
-		discarded := slices.Contains(r.agent.take(), "DiscardReplica "+guestA)
-		if discarded != c.discard {
-			t.Fatalf("%s: discarded %v", c.name, discarded)
+		for _, call := range r.agent.take() {
+			if strings.HasPrefix(call, "DiscardReplica") {
+				t.Fatalf("%s: the upkeep discarded: %s", c.name, call)
+			}
+		}
+		if n := strings.Count(logged.String(), "left-over replica"); n != map[bool]int{true: 1}[c.left] || (c.left && !strings.Contains(logged.String(), guestA)) {
+			t.Fatalf("%s: logged %d times: %s", c.name, n, logged.String())
 		}
 		r.audit.mu.Lock()
 		n := len(r.audit.entries)
 		r.audit.mu.Unlock()
-		if discarded && (n != 1 || r.audit.entries[0].Action != ActionReplicaDiscarded || r.audit.entries[0].ActorName != haapi.ActorReplication) {
-			t.Fatalf("%s: audit %+v", c.name, r.audit.entries)
+		if n != 0 {
+			t.Fatalf("%s: audited %+v", c.name, r.audit.entries)
 		}
 	}
 	// Nothing at all on an answer that is not current, or without quorum.

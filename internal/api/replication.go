@@ -22,6 +22,48 @@ type Replication interface {
 	Authorize(ctx context.Context, origin, guestID string) (reason, text string)
 	Replica(ctx context.Context, origin, envelope, guestID string) (models.TargetReplica, error)
 	ServeReceive(w http.ResponseWriter, r *http.Request, origin, pin, envelope, guestID string)
+	// Discard is the target's side of a discard its guest's owner asks
+	// (review fix G1): the task, or none when no replica is held.
+	Discard(ctx context.Context, origin, envelope, guestID string) (task models.Task, none bool, err error)
+	// ReplicationTarget and AskDiscard are the owner's side at a delete:
+	// the guest's target read before the delete is submitted, and the ask
+	// once it is accepted; nil when the target took it.
+	ReplicationTarget(ctx context.Context, guestID string) (string, error)
+	AskDiscard(ctx context.Context, target, guestID string) *models.ReplicaLeft
+}
+
+// deleteReplica is a delete route's part of review fix G1: before the
+// delete is submitted, the guest's replication target; after the agent
+// accepted it, the ask to that target to discard its replica. The result
+// goes into the delete's access-audit details.
+type deleteReplica struct {
+	target string
+	err    error
+}
+
+// replicaBeforeDelete reads the guest's replication target, if any.
+func (h *handler) replicaBeforeDelete(r *http.Request, id string) deleteReplica {
+	if h.repl == nil {
+		return deleteReplica{}
+	}
+	t, err := h.repl.ReplicationTarget(r.Context(), id)
+	return deleteReplica{target: t, err: err}
+}
+
+// afterDelete asks the target to discard its replica and returns the
+// details to audit: replica_left when it could not be asked or refused,
+// or replication_unread when the setting could not be read.
+func (h *handler) afterDelete(r *http.Request, id string, d deleteReplica, details map[string]any) {
+	switch {
+	case d.err != nil:
+		h.log.WarnContext(r.Context(), "delete: the guest's replication setting could not be read; no target was asked to discard a replica",
+			"guest_id", id, "error", d.err)
+		details["replication_unread"] = d.err.Error()
+	case d.target != "":
+		if left := h.repl.AskDiscard(r.Context(), d.target, id); left != nil {
+			details["replica_left"] = left
+		}
+	}
 }
 
 // Access-audit actions of the replication routes.

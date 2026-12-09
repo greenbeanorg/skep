@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/greenbeanorg/skep/internal/agentproto"
-	"github.com/greenbeanorg/skep/internal/audit"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
 	"github.com/greenbeanorg/skep/internal/cluster/haapi"
 	"github.com/greenbeanorg/skep/pkg/models"
@@ -15,10 +14,6 @@ import (
 // UpkeepInterval is how often the target's upkeep loop makes a pass
 // besides after each change ha-read reports (D14).
 const UpkeepInterval = 30 * time.Second
-
-// ActionReplicaDiscarded is the access-audit action of a replica the
-// upkeep discards.
-const ActionReplicaDiscarded = "replication.replica_discarded"
 
 // RunUpkeep is the target's upkeep loop (D13, D14) until ctx ends: one
 // pass every UpkeepInterval and after each change of ha-read's index. A
@@ -57,12 +52,15 @@ func (s *Service) RunUpkeep(ctx context.Context) {
 //	target here, ready true               a ready replica, other   write ready true with the agent's
 //	                                        bridges                  base and bridges
 //	target here, ready true               no ready replica         write ready false
-//	target elsewhere, off, or no guest    any replica              discard it (guest.replica.discard
-//	                                                                 as skep:replication), audited
+//	target elsewhere, off, or the guest   any replica              nothing: a left-over replica, logged
+//	  not in the inventory                                           once per guest per start (review fix G1)
 //	target elsewhere, off, or no guest    nothing                  nothing
 //
-// A guest this node owns is never touched. Nothing is done unless the
-// answer is current and this node has quorum.
+// The upkeep never discards a replica (review fix G1): a guest absent
+// from the answer may be one whose owner was removed with
+// --forget-guests, and its replica the only copy left. A replica is
+// discarded only when its owner asks (POST /node/v1/replicas/{id}/discard).
+// Nothing is done unless the answer is current and this node has quorum.
 func (s *Service) Upkeep(ctx context.Context, a haapi.Answer) {
 	if !a.Current || !s.quorum() {
 		return
@@ -94,20 +92,16 @@ func (s *Service) Upkeep(ctx context.Context, a haapi.Answer) {
 		}
 	}
 	for id := range held {
-		g, ok := a.Find(id)
-		if ok && (g.Owner == a.NodeID || (g.Replication != nil && g.Replication.Target == a.NodeID)) {
+		if g, ok := a.Find(id); ok && g.Replication != nil && g.Replication.Target == a.NodeID {
 			continue
 		}
-		t, err := s.o.Agent.DiscardReplica(actx, id)
-		e := audit.AccessEntry{ActorName: haapi.ActorReplication, Action: ActionReplicaDiscarded, ResourceType: "replica", ResourceID: id,
-			Outcome: audit.Success, Details: map[string]any{"why": "this node is not the guest's replication target"}}
-		if err != nil {
-			e.Outcome, e.Details["error"] = audit.Failure, err.Error()
-		} else {
-			e.Details["task_id"] = t.ID
-		}
-		if s.o.Audit != nil {
-			s.o.Audit(ctx, e)
+		s.mu.Lock()
+		seen := s.leftOver[id]
+		s.leftOver[id] = true
+		s.mu.Unlock()
+		if !seen {
+			s.log.Info("replication upkeep: a left-over replica is kept: the cluster state does not make this node the guest's target; it stays until its owner asks to discard it, or it is discarded on this node",
+				"guest_id", id)
 		}
 	}
 }

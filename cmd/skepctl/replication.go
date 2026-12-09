@@ -172,5 +172,11 @@ func printReplicationSet(w io.Writer, g guest, res models.ReplicationSetResult) 
 	if res.FirstRunRefused != nil {
 		fmt.Fprintf(w, "the copy did not start: %s: %s\n", res.FirstRunRefused.Code, clean(res.FirstRunRefused.Message))
 	}
+	if res.ClearRefused != nil {
+		fmt.Fprintf(w, "its replication snapshots were not cleared: %s: %s\n", res.ClearRefused.Code, clean(res.ClearRefused.Message))
+	}
+	if l := res.ReplicaLeft; l != nil {
+		fmt.Fprintf(w, "replica left on %s (%s): %s\n", clean(l.TargetName), clean(l.Reason), clean(l.Message))
+	}
 	return nil
 }

@@ -70,10 +70,19 @@ type Service struct {
 	// runs are the runs going here, by guest ID, with their task IDs ("" until
 	// submitted).
 	runs map[string]string
+	// stopped is set by Stop under mu; no run is added to wg after it
+	// (review fix G3).
+	stopped bool
+	// leftOver are the left-over replicas already logged since this start
+	// (review fix G1).
+	leftOver map[string]bool
 	// ctx ends every run when skep-api stops; wg waits for them.
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+	// baseEvery and baseFor bound the owner's asking again for the
+	// target's base (review fix G2).
+	baseEvery, baseFor time.Duration
 }
 
 // New returns a service; Stop ends its runs.
@@ -88,11 +97,17 @@ func New(o Options) *Service {
 		o.UpkeepEvery = UpkeepInterval
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Service{o: o, log: o.Logger, runs: map[string]string{}, ctx: ctx, cancel: cancel}
+	return &Service{o: o, log: o.Logger, runs: map[string]string{}, leftOver: map[string]bool{}, ctx: ctx, cancel: cancel,
+		baseEvery: BaseRetryEvery, baseFor: BaseRetryFor}
 }
 
-// Stop ends the runs going here and waits for them.
+// Stop ends the runs going here and waits for them. It marks the service
+// stopped under the lock reserve takes to add a run to the wait group, so
+// no run is added once Wait may have begun (review fix G3).
 func (s *Service) Stop() {
+	s.mu.Lock()
+	s.stopped = true
+	s.mu.Unlock()
 	s.cancel()
 	s.wg.Wait()
 }

@@ -280,12 +280,16 @@ func (h *handler) deleteVM(w http.ResponseWriter, r *http.Request) {
 	if r, ok = withIdempotencyKey(w, r); !ok {
 		return
 	}
+	pre := h.replicaBeforeDelete(r, id)
 	task, err := h.vms.DeleteVM(r.Context(), id)
-	h.auditVM(r, models.TaskVMDelete, id, &task, err)
 	if err != nil {
+		h.auditVM(r, models.TaskVMDelete, id, &task, err)
 		h.fail(w, r, err)
 		return
 	}
+	details := map[string]any{"task_id": task.ID}
+	h.afterDelete(r, id, pre, details)
+	h.auditVMDetails(r, models.TaskVMDelete, id, details, nil)
 	h.watchGuestTask(task)
 	httpkit.WriteJSON(w, r, http.StatusAccepted, task)
 }

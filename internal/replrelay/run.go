@@ -71,17 +71,20 @@ func (s *Service) check(ctx context.Context, kind, guestID string) (prepared, er
 	return prepared{guest: g, target: p}, nil
 }
 
-// reserve takes the guest's one run slot.
+// reserve takes the guest's one run slot and adds the run to the wait
+// group, under the lock Stop takes to mark the service stopped (review
+// fix G3); release gives both back.
 func (s *Service) reserve(guestID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, busy := s.runs[guestID]; busy {
 		return refused(models.ReasonBusy, "a replication of this guest is going on here")
 	}
-	if s.ctx.Err() != nil {
+	if s.stopped {
 		return refused(models.ReasonBusy, "skep-api is stopping")
 	}
 	s.runs[guestID] = ""
+	s.wg.Add(1)
 	return nil
 }
 
@@ -89,6 +92,7 @@ func (s *Service) release(guestID string) {
 	s.mu.Lock()
 	delete(s.runs, guestID)
 	s.mu.Unlock()
+	s.wg.Done()
 }
 
 // Running returns the task ID of the guest's run going here, or "".
@@ -113,6 +117,44 @@ func (s *Service) targetReplica(ctx context.Context, p peerapi.Peer, guestID str
 		return models.TargetReplica{}, fmt.Errorf("replication: the target's answer cannot be read")
 	}
 	return r, nil
+}
+
+// BaseRetryEvery and BaseRetryFor bound how the owner asks again for the
+// target's base while the target answers not_target or not_current: its
+// copy of the cluster state may not have applied the setting yet when the
+// owner leads (review fix G2).
+const (
+	BaseRetryEvery = 500 * time.Millisecond
+	BaseRetryFor   = 10 * time.Second
+)
+
+// targetBase is targetReplica, asked again every baseEvery for at most
+// baseFor while the target refuses not_target or not_current; then the
+// target's refusal. No other answer is asked again; a refusal changes
+// nothing on the target.
+func (s *Service) targetBase(ctx context.Context, p peerapi.Peer, guestID string) (models.TargetReplica, error) {
+	deadline := time.Now().Add(s.baseFor)
+	for {
+		r, err := s.targetReplica(ctx, p, guestID)
+		if why := refusalReason(err); (why != ReasonNotTarget && why != ReasonNotCurrent) || !time.Now().Add(s.baseEvery).Before(deadline) {
+			return r, err
+		}
+		select {
+		case <-ctx.Done():
+			return r, err
+		case <-time.After(s.baseEvery):
+		}
+	}
+}
+
+// refusalReason is a replication refusal's details.reason, or "".
+func refusalReason(err error) string {
+	var me *models.Error
+	if errors.As(err, &me) && me.Code == models.CodeReplicationRefused {
+		r, _ := me.Details["reason"].(string)
+		return r
+	}
+	return ""
 }
 
 // receiverRefusal passes a receiver's refusal on with its reason (D8).
@@ -151,7 +193,7 @@ func (s *Service) Run(ctx context.Context, kind, guestID string) (models.Task, e
 }
 
 func (s *Service) start(ctx context.Context, pre prepared, kind, guestID string) (models.Task, error) {
-	r, err := s.targetReplica(ctx, pre.target, guestID)
+	r, err := s.targetBase(ctx, pre.target, guestID)
 	if err != nil {
 		return models.Task{}, err
 	}
@@ -168,9 +210,7 @@ func (s *Service) start(ctx context.Context, pre prepared, kind, guestID string)
 	s.mu.Unlock()
 	caller, _ := agentproto.CallerFrom(ctx)
 	rctx := httpkit.WithRequestIDValue(agentproto.WithCaller(s.ctx, caller), httpkit.RequestID(ctx))
-	s.wg.Add(1)
 	go func() {
-		defer s.wg.Done()
 		defer s.release(guestID)
 		s.relaySend(rctx, pre, t.ID, guestID)
 	}()

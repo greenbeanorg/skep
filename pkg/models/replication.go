@@ -231,11 +231,35 @@ const (
 // or unchanged. TaskID is the first copy's task for a new or changed
 // target, or the clear's when replication was turned off;
 // FirstRunRefused says why the first copy did not start (the setting
-// stays).
+// stays); ClearRefused why the clear of replication snapshots was not
+// submitted when replication was turned off (review fix G4); ReplicaLeft
+// names the old target's replica when that node could not be asked to
+// discard it, or refused (review fix G1).
 type ReplicationSetResult struct {
 	GuestID         string              `json:"guest_id"`
 	Setting         *ReplicationSetting `json:"setting"`
 	Outcome         string              `json:"outcome"`
 	TaskID          string              `json:"task_id,omitempty"`
 	FirstRunRefused *ErrorBody          `json:"first_run_refused,omitempty"`
+	ClearRefused    *ErrorBody          `json:"clear_refused,omitempty"`
+	ReplicaLeft     *ReplicaLeft        `json:"replica_left,omitempty"`
+}
+
+// ReplicaDiscard is the target's answer to its guest's owner when it holds
+// no replica to discard: state none (review fix G1).
+type ReplicaDiscard struct {
+	GuestID string `json:"guest_id"`
+	State   string `json:"state"`
+}
+
+// ReplicaLeft is a replica another node still holds because it could not
+// be asked to discard it, or refused, when replication was turned off,
+// its target changed or its guest deleted (review fix G1): the node, the
+// reason (an error code or a refusal's reason) and a text saying the copy
+// stays until it is discarded on that node.
+type ReplicaLeft struct {
+	Target     string `json:"target"`
+	TargetName string `json:"target_name"`
+	Reason     string `json:"reason"`
+	Message    string `json:"message"`
 }
