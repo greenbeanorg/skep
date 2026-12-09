@@ -88,10 +88,19 @@ func (s *Service) reserve(guestID string) error {
 	return nil
 }
 
+// release gives the slot back, marks the guest for a status read before
+// the next pass decides anything about it, and wakes the scheduler,
+// whoever started the run: a user's run that starts and ends between two
+// passes then moves the schedule too (step 9a-3a, D1).
 func (s *Service) release(guestID string) {
 	s.mu.Lock()
 	delete(s.runs, guestID)
+	s.reread[guestID] = true
 	s.mu.Unlock()
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
 	s.wg.Done()
 }
 

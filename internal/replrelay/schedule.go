@@ -143,8 +143,25 @@ func schedCaller(ctx context.Context) context.Context {
 // after each answer, so at each change and at least every 5 s.
 func (s *Service) RunSchedule(ctx context.Context) {
 	var after uint64
+	var last *haapi.Answer
 	for ctx.Err() == nil {
-		a, err := s.o.HA.Read(ctx, after, haapi.MaxWait)
+		// A slot given back ends the long poll early: the pass that
+		// follows reads that guest's status first (step 9a-3a, D1).
+		rctx, cancel := context.WithCancel(ctx)
+		go func() {
+			select {
+			case <-s.wake:
+				cancel()
+			case <-rctx.Done():
+			}
+		}()
+		a, err := s.o.HA.Read(rctx, after, haapi.MaxWait)
+		woken := ctx.Err() == nil && rctx.Err() != nil
+		cancel()
+		if err != nil && woken && last != nil {
+			s.Pass(ctx, *last)
+			continue
+		}
 		if err != nil {
 			s.setSkip(WaitNotCurrent)
 			select {
@@ -154,7 +171,7 @@ func (s *Service) RunSchedule(ctx context.Context) {
 			continue
 		}
 		s.Pass(ctx, a)
-		after = a.Index
+		after, last = a.Index, &a
 	}
 }
 
@@ -250,7 +267,7 @@ func (s *Service) observe(ctx context.Context, id string, now time.Time) {
 		return
 	}
 	_, inRun := s.runs[id]
-	refresh := !p.read
+	refresh := !p.read || s.reread[id]
 	switch {
 	case inRun:
 		p.inRun = true
@@ -300,6 +317,7 @@ func (s *Service) refresh(ctx context.Context, id string, now time.Time) {
 		return
 	}
 	p.st, p.readAt, p.read = st, now, true
+	delete(s.reread, id)
 	p.found = ""
 	if _, mine := s.runs[id]; !mine && st.RunningTaskID != "" {
 		p.found = st.RunningTaskID
