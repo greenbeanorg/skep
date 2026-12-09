@@ -117,6 +117,10 @@ Cluster:
   cluster remove NAME [--cluster-id ID]      remove a member (asks for the cluster ID)
                                              see "skepctl cluster"
 
+Replicas:
+  replica list [--node NODE]                 the replicas a node holds, with their role
+  replica discard GUEST_ID [--node NODE]     discard a left-over replica (asks for the guest ID)
+
 Every command takes --server; without it, the server of the last login is used.
 NODE is another node of the cluster, by node ID or name, which the server asks
 for you. The vm and jail commands take --node too: see "skepctl vm".
@@ -147,6 +151,8 @@ func run(ctx context.Context, args []string, e env) error {
 		return cmdJail(ctx, args[1:], e)
 	case "cluster":
 		return cmdCluster(ctx, args[1:], e)
+	case "replica":
+		return cmdReplica(ctx, args[1:], e)
 	case "version", "-version", "--version":
 		fmt.Fprintln(e.stdout, "skepctl", version.Get())
 		return nil
