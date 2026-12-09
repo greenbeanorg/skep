@@ -45,6 +45,13 @@
   G<n>"; G1: a replica is destroyed only on an explicit request, never
   because something is absent). The passages it changes are marked
   "Amended (amendment 3)".
+- **Amendment 4 (2026-12-09)** is **Proposed**: step 9a-2c as built,
+  replication on a schedule (the agent's status read, the scheduler in
+  the owner's `skep-api`, `schedule` in `GET …/replication`, the
+  `replication` health check, the refused clear tried again, `GET
+  /replicas` and `DELETE /replicas/{guest_id}`, `skepctl replica`), from
+  the step's fixed decisions D1 to D23. The passages it changes are
+  marked "Amended (amendment 4)".
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
   (code, documents, library; cited "probe facts X.n"),
@@ -602,6 +609,10 @@ its replication snapshots in name, dataset list and every GUID; otherwise
 a full copy. A full copy over a ready replica needs room for two copies on
 the target (Andy's decision 5).
 
+**Amended (amendment 4):** what B7.5 called "stale" is shown as the
+schedule's `next_mode`: `full` while the replica is ready means the next
+copy replaces it (amendment 4, section 1, D1 and D14).
+
 #### B7.6 The definition travels with each copy
 
 With every copy (full or increment) the owner's agent sends the guest's
@@ -642,6 +653,12 @@ next is due is not doubled; status shows it late. Without quorum the
 scheduler does not run (the target check needs the current state). The
 stream goes as B8 describes. The target's `skep-api` writes
 `guest.replica_ready` after the first complete copy.
+
+**Amended (amendment 4):** the scheduler lives in `internal/replrelay`,
+beside the relay, not in `internal/replication` (the agent's package):
+it is a loop of the owner's `skep-api` that submits each run through the
+same check and submission as `POST …/replication/run`. See amendment 4,
+section 1.
 
 ### B8. The stream's path
 
@@ -1700,7 +1717,7 @@ and restore transforms (B13). Snapshot format 10 (B9).
 | `GET /ha` | read of guests | no | Cluster HA status: pause, leases per node (as seen by the leader), stranded guests, set-aside copies |
 | `POST /ha/resume` | `ha:manage` | yes | B13 |
 | `GET /ha/set-aside`, `POST /ha/set-aside/{id}/discard` | read / `ha:manage` | no / yes | A13 |
-| `GET /replicas?node=` | read | no | The replicas a node holds |
+| `GET /replicas?node=` | read (**Amended (amendment 4):** `system:read`) | no | The replicas a node holds, with their role; **Amended (amendment 4):** with `DELETE /replicas/{guest_id}?node=`, `ha:manage`, quorum, to discard a left-over replica |
 | `GET /backups?node=` | read | no | The backup files in a node's directory (headers only) |
 | `POST /vms/{id}/backups`, `POST /containers/{id}/backups` | `backup:manage` | no | A backup by hand; a task ID |
 | `PUT /vms/{id}/backup-job`, `PUT /containers/{id}/backup-job` | `backup:manage` | yes | Daily job and keep N |
@@ -1797,7 +1814,7 @@ The lease's numbers (B3) are constants, not settings (A11).
 | `ha_watchdog` | agent | ok; degraded with the A10 exception; critical when HA guests are owned and the watchdog cannot be armed |
 | `ha_lease` | agent | ok; warning while no lease is held and HA guests are owned; critical while ending, and from the first missed answer while HA guests run, with B4's text that they will be fenced and failed over (review fix F3) |
 | `set_aside` | agent | warning, naming each set-aside or before-restore copy |
-| `replication` | agent of the owner | warning for a guest whose replica is older than three intervals |
+| `replication` | agent of the owner (**Amended (amendment 4):** `skep-api` of the owner) | warning for a guest whose replica is older than three intervals; **Amended (amendment 4):** also for three failed runs in a row and for missing bridges, with a cause |
 | `backup` | agent | critical when `backup.directory` fails its check; warning when a daily job failed |
 | `ha_paused` | `skep-cluster` | warning, naming the dropped hosts |
 | `ha_stranded` | `skep-cluster` (leader) | critical, naming each stranded guest |
@@ -2807,4 +2824,129 @@ and Andy approved four fixes.
 - **G3. Shutdown.** A run is added to the wait group under the lock that
   `Stop` takes to mark the service stopped.
 - **G4. `clear_refused`** is its own field of `PUT`'s answer.
+
+## Amendment 4 (2026-12-09, Proposed)
+
+**Status: Proposed.** Written with the build of step 9a-2c, replication
+on a schedule, from the step's fixed decisions D1 to D23; the facts it
+rests on are in
+[9a2c-facts-20261209.md](0014-evidence/9a2c-facts-20261209.md).
+
+### 1. What step 9a-2c builds
+
+- **D1. The agent's status read** of a guest, `POST
+  /internal/v1/replications/status` (open as the check is; it changes
+  nothing): the guest's replication snapshots, `next_mode` (computed by
+  the same function `guest.replicate` uses), the run going
+  (`running_task_id`), the newest run (`last`), the newest accepted run
+  (`last_accepted`) and `failures_in_a_row` (cancelled is not a failure;
+  at most 10 are counted). It reads the agent's own tasks through the
+  `tasks_resource` index, newest first; no migration. `not_found` for a
+  guest the agent does not hold.
+- **D2 to D9. The scheduler**, a loop in the owner's `skep-api`
+  (`internal/replrelay`), started and stopped with the upkeep loop and
+  stopped before the relay. It makes a pass at each change of `ha-read`
+  and at least every 5 s; a pass does nothing at all unless the answer is
+  current, the level is 2 and this node has quorum. Nothing is
+  persisted: the agent's tasks are the record, read when a guest is first
+  seen, after each run ends, and before a run when the last read is older
+  than the interval. A run is due `interval_s` after the start of the
+  last run, whoever started it; at once when there was none; a run still
+  going is not doubled. After a failure (the task failed, or the target
+  or the agent refused) the next run is 60 s after its end, doubling with
+  each failure in a row, never later than the interval; a success ends
+  the doubling. Each run goes through `Run`'s own reservation, check and
+  submission, actor `skep:replication`, with no access-audit entry per
+  run. Never two runs of one guest; at most two scheduled runs at once in
+  one `skep-api`, the one due longest first; a user's run is not held
+  back. Waiting is not failing: a refusal by the check (maintenance, no
+  quorum, not current, the target not usable, the level) submits nothing
+  and is looked at again every 15 s; the agent's `node_draining` and the
+  target's `busy` are tried again after 60 s; one log line per guest per
+  change of reason. After a restart the schedule is rebuilt from D1: no
+  copy before it is due, and a task this process did not start is shown
+  as the run going, waited for, never cancelled or doubled. A guest gone
+  from `ha-read`, or a run refused `not_owner` or `not_found`, is dropped.
+- **D10. A refused clear is tried again**, every 60 s, in memory only,
+  until it is accepted, the guest has a setting again, or this node no
+  longer holds it. `PUT …/replication` off for a guest with no setting
+  asks D1: with replication snapshots held it submits a clear (the answer
+  stays `unchanged`, with the task ID); with none, nothing.
+- **D11.** No limit of the scheduler's own on repeated unknown outcomes:
+  the agent's own rules hold the snapshots of an unknown outcome.
+- **D12. `GET …/replication` gains `schedule`** (null without a
+  setting): `last_run`, `last_accepted_at`, `age_s`, `late` (older than
+  the interval and 60 s, or no accepted copy and none going 60 s after
+  the setting was first seen), `next_run_at` (null while one runs or
+  while it waits), `waiting`, `failures_in_a_row`, `next_mode`.
+  `run_task_id` also names a run found after a restart.
+- **D13. The health check `replication`** of `skep-api`, not critical,
+  reading the scheduler's memory only (no agent, socket or node call):
+  degraded for a guest whose replica is older than three intervals (or
+  that has no accepted copy three intervals after its setting was first
+  seen), with the cause when one is known (maintenance, no quorum, the
+  target cannot be used, the last failure's reason); for three failed
+  runs in a row; for missing bridges. At most five guests by name, then
+  "and N more".
+- **D14.** `skepctl vm|jail replication show` prints the age, late, the
+  next copy or why it waits, the last failed run, a run in progress, and
+  the full-copy note when the replica is ready and `next_mode` is `full`.
+- **D15. `GET /replicas`**, `system:read`, node scope, forwardable,
+  `?node=`, served without quorum: each replica the node holds with its
+  role `target`, `left_over` or `unknown` (from one fresh `ha-read` with
+  no wait), never its definition.
+- **D16. `DELETE /replicas/{guest_id}`**, `ha:manage`, node scope,
+  forwardable, `?node=`, quorum: from one fresh `ha-read` with no wait,
+  not current is 409 `not_current`; a replica of a guest this node is the
+  target of is 409 `in_use`; no replica is 404; otherwise the agent's
+  `guest.replica.discard` is submitted with the user as actor (202).
+  Access audit `replication.replica_discard`, naming the guest, kind,
+  origin, base and bytes. This route and the node route are the only two
+  places `skep-api` asks its agent to discard.
+- **D17.** `skepctl replica list [--node N]` and `skepctl replica discard
+  GUEST_ID [--node N]`; discard prints what the replica is, that it may be
+  the only copy, and asks for the guest's ID typed back, or `--guest-id`
+  without a terminal.
+
+### 2. Differences from Part B
+
+- **B7.7:** the scheduler lives in `internal/replrelay`, not in
+  `internal/replication`.
+- **B17.10:** the `replication` check is `skep-api`'s, not the agent's:
+  the agent does not know the interval. It has three causes, not one
+  (late, three failures, missing bridges).
+- **B17.4:** `GET /replicas` takes `system:read`, and gains `DELETE
+  /replicas/{guest_id}`.
+- **B7.5:** "stale" is `next_mode`.
+
+### 3. What does not change (D18)
+
+`internal/cluster`, `internal/forward`, the node routes, the envelopes,
+the `replica_ready` rule, the agent's send, receive, sweep, clear and
+discard, `internal/setup`, `cmd/skep-cluster`, `go.mod`. Under `web` only
+the regenerated `schema.d.ts`. Root-run code changed: D1 only (the status
+read, a read of the agent's own tasks and snapshots).
+
+### 4. What a compromised `skep-api` gains
+
+Against amendment 3, section 4: nothing over another node. The
+scheduler uses only what a `skep-api` already had: `Run`'s path, as
+`skep:replication` instead of a user. The status read is open as the
+check is and changes nothing. `DELETE /replicas/{guest_id}` lets a
+`skep-api` ask its own agent to discard a replica it holds, which
+amendment 3 section 4 already said it could ("on the target it can ask
+its agent to discard any replica it holds"); the route adds the
+administrator's request, the `in_use` and `not_current` refusals and the
+audit, which a compromised `skep-api` can skip on its own node, as
+before. No other node discards anything because of what a `skep-api`
+writes or hides.
+
+### 5. Not built
+
+Activation (a replica cannot become a guest yet, nor its check of
+`replica_ready`); the web pages for replication and replicas; moves, HA
+and backups. A
+`skep-api` restart while a copy runs ends that copy (the agent's task
+fails `stream_ended`); the next scheduled copy is a new one, at its
+time.
 

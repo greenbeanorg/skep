@@ -75,6 +75,9 @@ skepctl cluster guests [--json]
 skepctl cluster admit REQUEST [--json]
 skepctl cluster withdraw NAME [--json]
 skepctl cluster remove NAME [--cluster-id ID] [--json]
+
+skepctl replica list [--node NODE] [--json]
+skepctl replica discard GUEST_ID [--node NODE] [--guest-id GUEST_ID] [--json]
 ```
 
 - The port defaults to `8443`. Only `https` is accepted.
@@ -141,7 +144,11 @@ skepctl cluster remove NAME [--cluster-id ID] [--json]
 `vm replication` and `jail replication` copy a guest to another node of
 the cluster ([replication.md](replication.md)). `show` prints the target,
 the interval, the replica on the target (its base and how long ago it was
-received) and a copy in progress. `set --target NODE` names the target by
+received), a copy in progress, and the schedule: the age of the last
+accepted copy and whether it is late, when the next copy is due or why it
+waits, the last failed copy, and, when the next copy will be a full one
+over a ready replica, a note saying why and that it needs room for two
+copies on the target. `set --target NODE` names the target by
 ID or name, `--interval` how often to copy (default `15m`, at least `1m`,
 whole seconds), and starts the first copy at once; setting the same
 target and interval again changes nothing. `off` stops replicating the
@@ -154,7 +161,17 @@ prints `its replication snapshots were not cleared: CODE: …`. `run` copies it
 now; with `--wait` it waits for the copy and exits as the task ended.
 `set`, `off` and `run` need the `ha:manage` permission and quorum; `show`
 needs the guest's read permission. A refusal prints its reason (for
-example `busy`, `maintenance`, `target_unusable`) and exits 1.
+example `busy`, `maintenance`, `target_unusable`) and exits 1. Copies
+also run by themselves at the interval.
+
+`replica list` prints the replicas a node holds (`--node`, default the
+node you talk to), each with its role: `target`, `left_over` or
+`unknown`; it needs `system:read`. `replica discard GUEST_ID` discards a
+left-over replica: it prints what the replica is and that it may be the
+only copy of the guest, and asks for the guest's ID typed back on the
+terminal (or takes `--guest-id`); a mismatch sends nothing. It needs
+`ha:manage` and quorum, and is refused `in_use` while the node is the
+guest's replication target.
 
 ## First login: trusting the server's key
 
