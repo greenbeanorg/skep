@@ -1695,6 +1695,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/vms/{id}/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["VMID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Back the VM up now
+         * @description Submits `guest.backup` on the VM's node, the user the actor: one
+         *     recursive snapshot of the VM's datasets (crash-consistent for a
+         *     running guest), streamed in full into one file in the node's
+         *     backup directory, then the snapshot is destroyed. Served without
+         *     quorum: a backup changes no shared state. Refusals, before
+         *     anything changes, are 409 `backup_refused` with `details.reason`:
+         *     `not_configured`, `directory_unsafe`, `directory_pool`,
+         *     `encrypted`, `no_zfs_disk`, `several_pools` or `busy`; the task
+         *     fails with `no_space` (with `details.needed_bytes` and
+         *     `details.free_bytes`) when the directory lacks the room. Audited
+         *     as `backup.create` with the guest's ID and name.
+         */
+        post: operations["backupVM"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/replicas": {
         parameters: {
             query?: never;
@@ -1747,6 +1779,67 @@ export interface paths {
          *     `replication.replica_discard`. Takes `node`.
          */
         delete: operations["discardReplica"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The backup files a node holds
+         * @description The backup files in the node's backup directory, at its top level
+         *     and in each per-guest subdirectory: only each file's header is
+         *     read. A file whose header does not parse is listed with its path
+         *     and the reader's error, and no ID; two files with the same backup
+         *     ID are both marked `duplicate`; `.partial` files are listed apart
+         *     as unfinished. With the directory check's last outcome. Served
+         *     without quorum. Takes `node`.
+         */
+        get: operations["listBackups"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backups/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore a backup as a new guest
+         * @description Needs quorum, `backup:manage`, and `vm:write` or `container:write`
+         *     by the backup's kind. `mode` `new` restores the backup the node's
+         *     directory holds as a new guest with a new ID and new MAC
+         *     addresses, named `name` (default: the backup's) in `pool`
+         *     (default: the backup's pool when the node has it); install media
+         *     are dropped and the template and clone fields are empty. The name
+         *     is reserved in the cluster as a create's is. The whole file is
+         *     read and every checksum checked before anything is received.
+         *     `mode` `over` is 409 `restore_refused` with `details.reason`
+         *     `not_built` in this build. Other refusals are 409
+         *     `restore_refused` with `details.reason`: `not_configured`,
+         *     `directory_unsafe`, `duplicate`, `kind`, `no_pool`,
+         *     `directory_pool`, `missing_bridges`, `no_space`, `busy`; the task
+         *     fails with `checksum`, `truncated`, `invalid` or `format` (naming
+         *     the part) for a damaged file. No file with the ID is 404. Audited
+         *     as `backup.restore`. Takes `node`.
+         */
+        post: operations["restoreBackup"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1820,6 +1913,38 @@ export interface paths {
          *     `no_quorum`.
          */
         post: operations["runContainerReplication"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/containers/{id}/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Back the jail up now
+         * @description Submits `guest.backup` on the jail's node, the user the actor: one
+         *     recursive snapshot of the jail's datasets (crash-consistent for a
+         *     running guest), streamed in full into one file in the node's
+         *     backup directory, then the snapshot is destroyed. Served without
+         *     quorum: a backup changes no shared state. Refusals, before
+         *     anything changes, are 409 `backup_refused` with `details.reason`:
+         *     `not_configured`, `directory_unsafe`, `directory_pool`,
+         *     `encrypted`, `no_zfs_disk`, `several_pools` or `busy`; the task
+         *     fails with `no_space` (with `details.needed_bytes` and
+         *     `details.free_bytes`) when the directory lacks the room. Audited
+         *     as `backup.create` with the guest's ID and name.
+         */
+        post: operations["backupContainer"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2843,6 +2968,101 @@ export interface components {
             /** @enum {string} */
             role: "target" | "left_over" | "unknown";
         };
+        BackupDataset: {
+            /** @description `root` or `disk<slot>`. */
+            role: string;
+            /** @enum {string} */
+            type: "filesystem" | "volume";
+            pool: string;
+            /** Format: int64 */
+            bytes?: number;
+        };
+        /** @description The result of a `guest.backup` task. */
+        BackupResult: {
+            backup_id: string;
+            guest_id: string;
+            /** @description The file's path relative to the backup directory. */
+            file: string;
+            /** Format: int64 */
+            size_bytes: number;
+            datasets: components["schemas"]["BackupDataset"][];
+            seconds: number;
+        };
+        DirectoryCheck: {
+            directory: string;
+            ok: boolean;
+            problem?: string;
+            /** Format: date-time */
+            at?: string;
+        };
+        BackupFile: {
+            path: string;
+            /** Format: int64 */
+            size_bytes: number;
+            /** Format: date-time */
+            modified: string;
+            /** @description Set when the header does not parse; the fields below are then absent. */
+            error?: string;
+            duplicate?: boolean;
+            backup_id?: string;
+            guest_id?: string;
+            /** @enum {string} */
+            kind?: "vm" | "container";
+            name?: string;
+            /** Format: date-time */
+            created?: string;
+            node_id?: string;
+            node_name?: string;
+            version?: string;
+            snapshot?: string;
+            datasets?: components["schemas"]["BackupDataset"][];
+        };
+        UnfinishedBackup: {
+            path: string;
+            /** Format: int64 */
+            size_bytes: number;
+            /** Format: date-time */
+            modified: string;
+        };
+        BackupList: {
+            node_id?: string;
+            node_name?: string;
+            configured: boolean;
+            directory?: components["schemas"]["DirectoryCheck"];
+            items: components["schemas"]["BackupFile"][];
+            unfinished: components["schemas"]["UnfinishedBackup"][];
+        };
+        RestoreRequest: {
+            backup_id: string;
+            /** @enum {string} */
+            mode: "new" | "over";
+            name?: string;
+            pool?: string;
+        };
+        RestoreStarted: {
+            task: components["schemas"]["Task"];
+            guest_id: string;
+            /** @enum {string} */
+            kind: "vm" | "container";
+            name: string;
+            pool: string;
+        };
+        /** @description The result of a `guest.restore` task. */
+        RestoreResult: {
+            guest_id: string;
+            name: string;
+            /** @enum {string} */
+            kind: "vm" | "container";
+            pool: string;
+            datasets: components["schemas"]["BackupDataset"][];
+            backup_id: string;
+            original_guest_id: string;
+            original_name: string;
+            media_dropped: string[];
+            template_id?: string;
+            cloned_from_snapshot_id?: string;
+            seconds: number;
+        };
         NodeReplicaList: {
             node_id: string;
             items: components["schemas"]["NodeReplica"][];
@@ -3316,6 +3536,30 @@ export interface components {
         };
     };
     responses: {
+        /**
+         * @description The backup was refused before anything changed
+         *     (`backup_refused`); `details.reason` says why.
+         */
+        BackupRefused: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /**
+         * @description The restore was refused before anything was received
+         *     (`restore_refused`); `details.reason` says why.
+         */
+        RestoreRefused: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
         /**
          * @description The replication was refused before anything changed
          *     (`replication_refused`); `details.reason` says why.
@@ -6140,6 +6384,33 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
+    backupVM: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["VMID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The backup's task; its result is a BackupResult. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["BackupRefused"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     listReplicas: {
         parameters: {
             query?: {
@@ -6233,6 +6504,101 @@ export interface operations {
             503: components["responses"]["ClusterNoQuorum"];
         };
     };
+    listBackups: {
+        parameters: {
+            query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The backup files. */
+            200: {
+                headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupList"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    restoreBackup: {
+        parameters: {
+            query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreRequest"];
+            };
+        };
+        responses: {
+            /** @description The restore's task and the guest it makes. */
+            202: {
+                headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreStarted"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["RestoreRefused"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     getContainerReplication: {
         parameters: {
             query?: never;
@@ -6316,6 +6682,33 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["ReplicationRefused"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    backupContainer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The backup's task; its result is a BackupResult. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["BackupRefused"];
             503: components["responses"]["Unavailable"];
         };
     };

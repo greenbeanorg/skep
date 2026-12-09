@@ -152,6 +152,8 @@ var (
 		// Replication between nodes (step 9a-2b, D17).
 		"GET /vms/{id}/replication", "PUT /vms/{id}/replication", "POST /vms/{id}/replication/run",
 		"GET /containers/{id}/replication", "PUT /containers/{id}/replication", "POST /containers/{id}/replication/run",
+		// A guest's backup (step 9a-3a, D20).
+		"POST /vms/{id}/backups", "POST /containers/{id}/backups",
 	}
 	d1Node = []string{
 		"GET /tasks/{id}", "POST /tasks/{id}/cancel", "GET /system", "GET /tasks", "GET /vms", "POST /vms", "GET /containers",
@@ -160,6 +162,8 @@ var (
 		"DELETE /storage/templates/{id}",
 		// The replicas a node holds (step 9a-2c, D15, D16).
 		"GET /replicas", "DELETE /replicas/{guest_id}",
+		// A node's backup files and a restore (step 9a-3a, D13, D14).
+		"GET /backups", "POST /backups/restore",
 	}
 	d1Path = []string{"GET /nodes/{id}/hardware"}
 )
@@ -175,7 +179,7 @@ func TestRouteScopes(t *testing.T) {
 			want[k] = sc
 		}
 	}
-	if len(want) != 48 { // 8 + 9 + 15 new, the six of step 8e-1, the hardware route, the console, six replication routes, two replica routes
+	if len(want) != 52 { // 8 + 9 + 15 new, the six of step 8e-1, the hardware route, the console, six replication routes, two replica routes, four backup routes
 		t.Fatalf("%d routes listed", len(want))
 	}
 	nodeHandler, recv, _, _ := nodeRig(t, shared(t), true)
@@ -550,7 +554,7 @@ func TestNodeHandlerWithoutQuorum(t *testing.T) {
 			}
 		}
 	}
-	if needs != 22 { // with the four replication writes (step 9a-2b) and the replica discard (step 9a-2c)
+	if needs != 23 { // with the four replication writes (step 9a-2b), the replica discard (step 9a-2c) and the restore (step 9a-3a)
 		t.Errorf("%d forwardable routes need quorum", needs)
 	}
 	for _, c := range []struct {
@@ -620,7 +624,7 @@ func TestOriginGateOnForwardableRoutes(t *testing.T) {
 			gated = append(gated, rt)
 		}
 	}
-	if len(gated) != 22 { // with the four replication writes (step 9a-2b) and the replica discard (step 9a-2c)
+	if len(gated) != 23 { // with the four replication writes (step 9a-2b), the replica discard (step 9a-2c) and the restore (step 9a-3a)
 		t.Fatalf("%d routes", len(gated))
 	}
 	// With quorum and a normal session each is forwarded.

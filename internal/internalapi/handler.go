@@ -64,6 +64,8 @@ type Options struct {
 	Engine EngineBackend
 	// Replication is replication's agent half; nil leaves its routes out.
 	Replication ReplicationBackend
+	// Backups is guest backups; nil leaves their routes out.
+	Backups BackupBackend
 	// APIUIDs are the UIDs of the API account, the caller of the
 	// operations whose API column says yes. Nil: every peer the listener
 	// admitted that is not root (the agent passes its allow-list without
@@ -87,6 +89,7 @@ type handler struct {
 	metrics    MetricsBackend
 	engine     EngineBackend
 	repl       ReplicationBackend
+	backups    BackupBackend
 	apiUIDs    []uint32
 	log        *slog.Logger
 }
@@ -100,7 +103,7 @@ func NewHandler(backend Backend, opts Options) http.Handler {
 		log = slog.Default()
 	}
 	h := &handler{backend: backend, vms: opts.VMs, console: opts.Console, storage: opts.Storage, templates: opts.Templates,
-		containers: opts.Containers, metrics: opts.Metrics, engine: opts.Engine, repl: opts.Replication, apiUIDs: opts.APIUIDs, log: log}
+		containers: opts.Containers, metrics: opts.Metrics, engine: opts.Engine, repl: opts.Replication, backups: opts.Backups, apiUIDs: opts.APIUIDs, log: log}
 
 	// The handlers by path; mount registers only what the operation
 	// table names, each method behind its caller check (D2).
@@ -132,6 +135,9 @@ func NewHandler(backend Backend, opts Options) http.Handler {
 	}
 	if h.metrics != nil {
 		add("/metrics", h.nodeMetrics)
+	}
+	if h.backups != nil {
+		h.registerBackups(add)
 	}
 	if h.repl != nil {
 		h.registerReplication(add)

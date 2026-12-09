@@ -20,6 +20,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/agentproto"
 	"github.com/greenbeanorg/skep/internal/audit"
 	"github.com/greenbeanorg/skep/internal/auditarchive"
+	"github.com/greenbeanorg/skep/internal/backup"
 	"github.com/greenbeanorg/skep/internal/config"
 	"github.com/greenbeanorg/skep/internal/console"
 	"github.com/greenbeanorg/skep/internal/containers"
@@ -254,6 +256,33 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 	}
+	// Guest backups (ADR 0014 amendment 5): guest.backup and
+	// guest.restore. A delete, rollback or disk change ends a running
+	// backup first, as it ends a replication. The health check backup is
+	// registered below with the other checks, not critical.
+	if cfg.Backup.Directory == "" {
+		log.Info("no backup directory: this node refuses every backup and restore", "setting", "backup.directory")
+	}
+	var newContainerID func(context.Context) (string, error)
+	backups := backup.New(backup.Options{
+		Engine:         engine,
+		Ops:            host,
+		Guests:         guestRows{vms: database.NewVMStore(db), containers: database.NewContainerStore(db)},
+		VMs:            database.NewVMStore(db),
+		Containers:     database.NewContainerStore(db),
+		NewContainerID: func(ctx context.Context) (string, error) { return newContainerID(ctx) },
+		NodeID:         nodeID,
+		NodeName:       hostname,
+		Directory:      cfg.Backup.Directory,
+		Bridges:        cfg.Network.Bridges,
+		Logger:         log,
+	})
+	for _, def := range backups.Definitions() {
+		if err := engine.Register(def); err != nil {
+			return err
+		}
+	}
+	guards := guestGuards{repl: replicas, backups: backups}
 	vms, err := vm.New(vm.Options{
 		Console:      consoles,
 		NodeID:       nodeID,
@@ -263,7 +292,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Engine:       engine,
 		Hypervisor:   engineBhyve,
 		Host:         host,
-		Replication:  replicas,
+		Replication:  guards,
 		Logger:       log,
 	})
 	if err != nil {
@@ -317,12 +346,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		MaxLockedMemory: cfg.Containers.MaxLockedMemoryBytes,
 		PhysicalMemory:  physMem,
 		Audit:           database.NewAuditLog(db),
-		Replication:     replicas,
+		Replication:     guards,
 		Logger:          log,
 	})
 	if err != nil {
 		return err
 	}
+	newContainerID = containerSvc.NewContainerID
 	for _, def := range containerSvc.Definitions() {
 		if err := engine.Register(def); err != nil {
 			return err
@@ -407,6 +437,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return fmt.Sprintf("in maintenance mode since %s (by %s): only stops, cancellation, reads and the agent's own housekeeping run",
 			m.Since.UTC().Format(time.RFC3339), m.ChangedBy)
 	}
+	// The backup directory's last check (amendment 5, D19, review fix
+	// J1): not critical; it never touches the file system.
+	checks[models.CheckBackup] = backups.Probe
 	svc, err := agent.NewService(agent.Options{
 		Bhyve:      vms.Capabilities,
 		Containers: containerSvc.Capabilities,
@@ -513,6 +546,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err := replicas.Sweep(ctx); err != nil {
 		log.Error("could not sweep the replicas", "error", err)
 	}
+	// A backup directory inside a mounted dataset of Skep's is refused
+	// (D2); then the scratch of backups and restores a crash left, and the
+	// directory's first check (D3, D10).
+	if err := checkBackupDirectory(ctx, cfg.Backup.Directory, host); err != nil {
+		return err
+	}
+	backups.Sweep(ctx)
+	backups.Check()
+	go backups.CheckLoop(ctx)
 	go portChecker.Run(ctx, portcheck.Interval)
 	go vms.Watch(ctx, cfg.Hypervisor.Bhyve.WatchInterval.Std())
 	go sampler.Run(ctx, monitoring.DefaultInterval)
@@ -538,6 +580,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Metrics:        sampler,
 		Engine:         engine,
 		Replication:    replicas,
+		Backups:        backups,
 		APIUIDs:        apiUIDs,
 		RequestTimeout: cfg.Socket.RequestTimeout.Std(),
 		Logger:         log,
@@ -699,6 +742,45 @@ func serve(ctx context.Context, cfg config.Config, socket *internalapi.Listener,
 }
 
 // guestRows reads the guest rows replication sends with a copy.
+// guestGuards ends a running replication and a running backup of a guest
+// before a delete, a rollback or a disk change (D11).
+type guestGuards struct {
+	repl    *replication.Service
+	backups *backup.Service
+}
+
+func (g guestGuards) EndReplication(ctx context.Context, guestID string, actor models.TaskActor) (func(), error) {
+	r1, err := g.repl.EndReplication(ctx, guestID, actor)
+	if err != nil {
+		return nil, err
+	}
+	r2, err := g.backups.EndBackup(ctx, guestID, actor)
+	if err != nil {
+		r1()
+		return nil, err
+	}
+	return func() { r2(); r1() }, nil
+}
+
+// checkBackupDirectory refuses a backup directory inside a mounted dataset
+// under storage.dataset_root (D2). Mounts that cannot be read are logged.
+func checkBackupDirectory(ctx context.Context, dir string, host hostops.Ops) error {
+	if dir == "" || host.Backup == nil {
+		return nil
+	}
+	mounts, err := host.Backup.RootMounts(ctx)
+	if err != nil {
+		slog.Warn("could not read the mount points of Skep's datasets to check backup.directory", "error", err)
+		return nil
+	}
+	for _, m := range mounts {
+		if dir == m || strings.HasPrefix(dir, strings.TrimSuffix(m, "/")+"/") {
+			return fmt.Errorf("backup.directory %s is inside the dataset mounted at %s, under storage.dataset_root: choose a directory outside Skep's datasets", dir, m)
+		}
+	}
+	return nil
+}
+
 type guestRows struct {
 	vms        *database.VMStore
 	containers *database.ContainerStore

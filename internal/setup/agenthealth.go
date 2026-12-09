@@ -24,19 +24,28 @@ type HealthProblem struct {
 	Critical bool
 }
 
-// OnlyMaintenance reports whether the health is degraded by the agent's
-// maintenance mode and nothing else: the status is degraded, and every
-// check that reports a problem is the maintenance check, not critical.
-func (h AgentHealth) OnlyMaintenance() bool {
+// DegradedOnlyByAcceptedChecks reports whether the health is degraded
+// by checks an upgrade accepts and nothing else: the status is degraded,
+// and every check that reports a problem is the maintenance check or the
+// backup check (review fix J2), not critical.
+func (h AgentHealth) DegradedOnlyByAcceptedChecks() bool {
 	if h.Status != models.HealthDegraded || len(h.Problems) == 0 {
 		return false
 	}
 	for _, p := range h.Problems {
-		if p.Name != models.CheckMaintenance || p.Critical {
+		if !acceptedCheck(p.Name) || p.Critical {
 			return false
 		}
 	}
 	return true
+}
+
+// acceptedCheck reports whether a failing agent check, not critical,
+// leaves an upgrade complete: maintenance mode stays across it (D19 of
+// step 8f-2), and a backup directory that fails its check refuses only
+// the node's backups and restores (ADR 0014 amendment 5).
+func acceptedCheck(name string) bool {
+	return name == models.CheckMaintenance || name == models.CheckBackup
 }
 
 // Health implements Agent.

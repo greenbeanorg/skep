@@ -274,6 +274,13 @@ agent reads it; the API can never change it):
   Skep never writes this key. A build before replication does not know
   it and refuses to start with it in the file: remove it before going
   back to such a build.
+- `backup.directory`: the directory that holds this host's guest backup
+  files. Unset (the default) means backups and restores are refused. An
+  absolute path outside Skep's datasets, the agent's data directory and
+  every directory pool, owned by root with every parent up to `/` and
+  writable by root alone: see [Backups](../administration/backups.md).
+  A build before backups refuses to start with it in the file: remove it
+  before going back to such a build.
 - Every other key has a default; the full list with defaults is
   `packaging/etc/agent.json.sample`.
 

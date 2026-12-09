@@ -43,6 +43,8 @@ import (
 var ErrorDetailKeys = map[string][]string{
 	models.CodeReplicationRefused:             {"reason", "guest_id", "pool", "pools", "dataset"},
 	models.CodeReplicationFailed:              {"reason", "guest_id"},
+	models.CodeBackupRefused:                  {"reason", "guest_id", "pool", "pools", "dataset", "needed_bytes", "free_bytes", "step"},
+	models.CodeRestoreRefused:                 {"reason", "backup_id", "part", "pool", "pools", "bridges", "needed_bytes", "free_bytes", "files", "step"},
 	models.CodeBridgeNotAllowed:               {"bridge", "member"},
 	models.CodeCloneAddressingRequired:        {"slots"},
 	models.CodeConsoleBusy:                    {"max_attachments"},

@@ -121,6 +121,25 @@ backups first (keep them: `-keep 50`).
   `@skep-repl-<n>`, held with the tag `skep-repl`. Remove them with
   `zfs release` and `zfs destroy` if they are not wanted.
 
+## To a 0.3 development build with backups: `backup.directory`
+
+Nothing changes until you set `backup.directory` in `agent.json`; see
+[Backups](../administration/backups.md). There is no `agent.db` migration.
+
+- **Going back** to a build without backups: remove `backup.directory`
+  from `agent.json` first. An older agent refuses to start with a key it
+  does not know.
+- Backup files stay in the directory after going back; an older build
+  neither reads nor deletes them.
+- **An unsafe backup directory does not stop an upgrade.** The agent's
+  health check `backup` is `degraded` (not critical) while the directory
+  fails its check. `skep-setup upgrade` accepts an agent health degraded
+  by `maintenance` and/or `backup` and nothing else, prints one line for
+  each (for `backup`: "agent health: degraded by the backup directory
+  check: accepted; the node's backups and restores are refused until it
+  is fixed (skepctl backup list --node <this node> says why)"), and exits
+  0. Fix the directory afterwards ([Backups](../administration/backups.md#health)).
+
 ## To step 8f-1 or later: the drain and the cluster-store backup
 
 Nothing to do by hand; one node at a time, as always. In the **first**
@@ -234,7 +253,12 @@ import state is `done`. A failure from the init on is exit 4: `skep_api`
 is started again, the message says what to check, and running `skep-setup
 upgrade` again is safe. Meanwhile, without `skep_cluster`, an enabled
 administrator can still log in with a degraded session of at most an
-hour; everyone else gets `503 no_quorum`. Two outcomes do not stop the
+hour; everyone else gets `503 no_quorum`. After the agent's restart its
+health must be `ok`, or `degraded` only by the checks `maintenance` (a node
+in maintenance mode stays in it) and/or `backup` (the backup directory
+fails its check), none critical: upgrade prints one line for each such
+check and goes on. Any other failing check, or a critical one, is exit 4.
+Two outcomes do not stop the
 upgrade but end it with exit 4 after every step has run: a status that
 had a leader but had not settled when the 60 s ended, and a settled
 status whose health stays `unavailable` for 5 s (the failing checks are

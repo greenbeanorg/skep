@@ -54,6 +54,16 @@
   replica`), from the step's fixed decisions D1 to D23, with the review's
   fixes H1 to H3 worked in (marked "review fix H<n>"). The passages it
   changes are marked "Amended (amendment 4)".
+- **Amendment 5 (2026-12-09)** is **Accepted** (Andy, 2026-12-09, by
+  sending the prompt of the step 9a-3a review fix and merge run): step
+  9a-3a as built, backups by hand (the file, the directory,
+  `guest.backup`, the list, restore as a new guest, `skepctl`, the
+  replication scheduler's re-read after a run), from the step's fixed
+  decisions D1 to D27, with the review's fixes J1 and J2 worked in
+  (marked "review fix J<n>"; the health check `backup` is registered at
+  the degraded level, and an upgrade completes on a health degraded by
+  it); step 9a-3 is split into 9a-3a and 9a-3b. The passages it changes
+  are marked "Amended (amendment 5)".
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
   (code, documents, library; cited "probe facts X.n"),
@@ -745,6 +755,10 @@ One file per guest backup (A6), named
 3. A trailer: the SHA-256 of every part and of the header, and the
    SHA-256 of everything before the trailer.
 
+**Amended (amendment 5):** the bytes of this framing are amendment 5,
+section 3; the name is `<guest-name>-<UTC time>-<backup-id>.skepbak` in
+`<directory>/<guest-id>/`.
+
 The file is written as `<name>.partial` and renamed when complete; a
 `.partial` is never read by a restore and is removed by the next backup
 run of that guest. The backup snapshot is destroyed when the file is
@@ -761,7 +775,10 @@ API, as every allow-list is, ADR 0004 rule 4). The root agent:
   parent up to `/` is owned by root and not writable by group or others,
   is a directory, and is not a symbolic link (each component opened with
   `O_DIRECTORY|O_NOFOLLOW` from the one before, by descriptor); refuses
-  with health `backup` critical and a plain text otherwise;
+  with health `backup` critical and a plain text otherwise
+  (**Amended (amendment 5):** the check also runs every 10 minutes and
+  the probe reads its last outcome only; the probe is not registered in
+  9a-3a, amendment 5 section 6);
 - creates a per-guest subdirectory (`<guest-id>`, mode 0700) and files
   with `O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600, relative to the directory's
   descriptor; renames only within that descriptor (`renameat`);
@@ -814,7 +831,8 @@ directory it is in.
   (`canmount`, `volmode=dev`), writes the rows with B7.6's
   node-particular rules (new MACs, so that the copy can run beside the
   original), and the inventory entry follows as for any create.
-- **Over the stopped original:** on the original's owner only, refused
+- **Over the stopped original** (**Amended (amendment 5):** in step
+  9a-3b; restore as new also takes a `pool`): on the original's owner only, refused
   unless the guest is stopped and not moving and HA does not hold it
   meant-to-run; the parts are received into temporary datasets, then the
   original's datasets are renamed to `<…>.before-restore-<UTC>` (kept,
@@ -1720,7 +1738,7 @@ and restore transforms (B13). Snapshot format 10 (B9).
 | `POST /ha/resume` | `ha:manage` | yes | B13 |
 | `GET /ha/set-aside`, `POST /ha/set-aside/{id}/discard` | read / `ha:manage` | no / yes | A13 |
 | `GET /replicas?node=` | read (**Amended (amendment 4):** `system:read`) | no | The replicas a node holds, with their role; **Amended (amendment 4):** with `DELETE /replicas/{guest_id}?node=`, `ha:manage`, quorum, to discard a left-over replica |
-| `GET /backups?node=` | read | no | The backup files in a node's directory (headers only) |
+| `GET /backups?node=` | read (**Amended (amendment 5):** `system:read`) | no | The backup files in a node's directory (headers only) |
 | `POST /vms/{id}/backups`, `POST /containers/{id}/backups` | `backup:manage` | no | A backup by hand; a task ID |
 | `PUT /vms/{id}/backup-job`, `PUT /containers/{id}/backup-job` | `backup:manage` | yes | Daily job and keep N |
 | `POST /backups/restore` | `backup:manage` (+ `vm:write`/`container:write` for a new guest) | yes | B12.4: file, node, new or over the original; a task ID |
@@ -1817,7 +1835,7 @@ The lease's numbers (B3) are constants, not settings (A11).
 | `ha_lease` | agent | ok; warning while no lease is held and HA guests are owned; critical while ending, and from the first missed answer while HA guests run, with B4's text that they will be fenced and failed over (review fix F3) |
 | `set_aside` | agent | warning, naming each set-aside or before-restore copy |
 | `replication` | agent of the owner (**Amended (amendment 4):** `skep-api` of the owner) | warning for a guest whose replica is older than three intervals; **Amended (amendment 4):** also for three failed runs in a row and for missing bridges, with a cause |
-| `backup` | agent | critical when `backup.directory` fails its check; warning when a daily job failed |
+| `backup` | agent | **Amended (amendment 5):** degraded, not critical, when `backup.directory` fails its check (and, from step 9a-3b, when the last daily backup failed); reads the last check only (review fix J1, amendment 5 section 6). Was: critical when `backup.directory` fails its check; warning when a daily job failed |
 | `ha_paused` | `skep-cluster` | warning, naming the dropped hosts |
 | `ha_stranded` | `skep-cluster` (leader) | critical, naming each stranded guest |
 | `stalled` (extended) | `skep-cluster` | also raised by a snapshot refused for its level (backlog line 39) |
@@ -3024,3 +3042,255 @@ approved the fixes by sending the prompt of the review fix and merge run.
   refusal made before anything is sent reads as an unreachable node
   (H2 makes its text visible).
 
+
+## Amendment 5 (2026-12-09, Accepted)
+
+**Status: Accepted** (Andy, 2026-12-09, by sending the prompt of the step
+9a-3a review fix and merge run). Written with the build of step 9a-3a,
+backups by hand, from the step's fixed decisions D1 to D27 (the review
+chat's choices, which Andy approved by sending the step's prompt), then
+reviewed: the review's fixes J1 and J2 are worked in (section 9) and
+marked "review fix J<n>" where they change a passage; J3 answers section
+8. The facts it rests on are in
+[9a3a-facts-20261209.md](0014-evidence/9a3a-facts-20261209.md) (section
+13: the review's facts R1 to R4); where a fact contradicted a decision,
+section 6 says so and what was built instead.
+
+### 1. Step 9a-3 in two steps
+
+- **9a-3a** (this amendment): the file (format 1), the directory and its
+  checks, a backup by hand (`guest.backup`), the list of a node's backup
+  files, restore **as a new guest** (`guest.restore`), the health check
+  `backup` (section 6: degraded, not critical; review fix J1), `skepctl`, and the fix of
+  the replication scheduler's open finding (a user's short copy no pass
+  sees).
+- **9a-3b**: restore over the original with its set-aside copy, the
+  set-aside list and discard, the daily job `guest.backup_job` with keep
+  N, Skep's own state copied, `PUT …/backup-job`, the daily part of
+  health `backup`.
+
+### 2. What step 9a-3a builds
+
+- **D1. The replication fix.** When a run's slot is given back
+  (`release`, whoever started the run), the guest is marked for a re-read
+  and the scheduler is woken; the next pass reads the guest's status
+  before it decides anything about it, so a user's copy that starts and
+  ends between two passes moves the schedule (the next copy one interval
+  after that copy's start). Nothing else in `internal/replrelay` changes.
+- **D2. `backup.directory`** in agent.json (default empty: backups and
+  restores refused `not_configured`): absolute, clean, not `/`, not under
+  the agent's data directory, the dataset root's path or a directory
+  pool's path, validated at load. At start the agent also refuses a
+  directory inside a mounted dataset under `storage.dataset_root` (read
+  from the host). A build before this one refuses an agent.json with the
+  key (the upgrade documentation says so).
+- **D3. The directory check** exactly as B12.2 (every component from `/`
+  opened `O_DIRECTORY|O_NOFOLLOW` from the one before, root-owned, not
+  writable by group or others), at start, before every backup, restore
+  and list, and every 10 minutes; the last outcome is kept.
+- **D4. Files and subdirectories** as B12.2: `<guest-id>/` mode 0700
+  relative to the directory's descriptor; files `O_CREAT|O_EXCL|
+  O_NOFOLLOW` mode 0600; `renameat` within the descriptor. The only files
+  the agent deletes are its own `.partial` files.
+- **D5 to D7. The file** (section 3) with a strict reader shared by the
+  list and the restore; a `definition` parsed by replication's code.
+- **D8 to D11. `guest.backup`** (API account and root, the caller the
+  actor): refusals `not_configured`, `directory_unsafe`,
+  `directory_pool`, `encrypted`, `no_zfs_disk`, `several_pools`, `busy`
+  and `no_space`; `@skep-backup-<backup-id>` taken recursively (one
+  atomic snapshot: crash-consistent), full sends written part by part
+  into `<name>.partial`, fsynced, renamed, the snapshot destroyed; on any
+  failure the `.partial` and the snapshot removed. The agent's start
+  destroys `@skep-backup-` snapshots and `.restoring-` datasets whose task
+  is not running (temporaries, never a guest's only copy). At most two
+  backups and one restore unfinished per agent. A delete, rollback or
+  disk change of the guest ends a running backup first, as it ends a
+  running replication (R10). User snapshot listings never show
+  `skep-backup-` snapshots (they come from the snapshot rows); the
+  storage inventory names them the guest's.
+- **D12, D13. The list**: `GET /backups` (`system:read`, node scope,
+  forwardable, `?node=`, without quorum) with the agent's list: each
+  `*.skepbak` at the top level or one subdirectory down, header only;
+  unparseable files with the reader's error; `.partial` files apart as
+  unfinished; two files with one backup ID both marked `duplicate`; the
+  directory check's last outcome.
+- **D14 to D18. Restore as a new guest**: `POST /backups/restore`
+  (`backup:manage` plus `vm:write` or `container:write` by the file's
+  kind, node scope, forwardable, needs quorum), `mode` `new`, optional
+  `name` and `pool`; the name reserved as a create's is and settled by the
+  task's outcome. `guest.restore` reads the whole file and checks every
+  checksum before anything is received, then receives each part into
+  `<dataset>.restoring-<task-id>` with B7.3's property rules as the
+  replication receiver applies them and the guest's own, renames them
+  into place, and writes the rows from the definition with B7.6's rules
+  (new ID, new name, the chosen pool, new MACs, media dropped, template
+  and clone source empty, UEFI variables written as a create writes
+  them), stopped. The rows are made by `vm.FromDefinition` and
+  `containers.FromDefinition`, documented as the step that 9b-1's
+  activation will use.
+- **D19. The health check `backup`**: section 6.
+- **D20. `POST /vms/{id}/backups`, `POST /containers/{id}/backups`**
+  (`backup:manage`, guest scope, forwarded by owner, without quorum),
+  audited `backup.create` with the guest's ID and name.
+- **D21. `skepctl vm|jail backup create`, `skepctl backup list`,
+  `skepctl backup restore`**, through the public API; `--over` is parsed
+  and refused by the API (`not_built`).
+
+### 3. Differences from Part B, and why
+
+- **The framing** (D5; B12.1 gives the order, D5 the bytes):
+  `skep-backup 1\n`; the header's length (8 bytes big-endian) and JSON (at
+  most 4 MiB); per part a 4-byte length and JSON part header (`role`,
+  `type`; at most 64 KiB), chunks of a 4-byte length and at most 1 MiB,
+  a zero length and the part's SHA-256; the trailer `skep-backup-end\n`,
+  the header's SHA-256, each part's, and the SHA-256 of every byte before
+  the trailer. **Amended (amendment 5)** at B12.1.
+- **`several_pools`**: a VM with disks in more than one ZFS pool is
+  refused, as replication refuses it (B7.1), not backed up.
+- **Restore as new takes a pool** (`pool`, default the backup's when the
+  node has it, else refused `no_pool` naming the node's pools): B12.4
+  did not say where the new guest's datasets go on a node with other
+  pools.
+- **`GET /backups` takes `system:read`** (B17.4 said "read"), as
+  `GET /replicas` does. **Amended (amendment 5)** at B17.4.
+- **B12.4's "over the stopped original" moved to 9a-3b.** **Amended
+  (amendment 5)** at B12.4.
+- **The health probe reads the last outcome only** and never touches the
+  file system, so a stalled NFS mount cannot hang `/health` (B12.2 said
+  the check runs "before each use" and reports health; it still does,
+  and the probe reports the last result). **Amended (amendment 5)** at
+  B12.2 and B17.10.
+
+### 4. What a compromised `skep-api` gains (D23)
+
+Amendment 3, section 4, as the facts file quotes it (section 11), still
+holds. Beyond it:
+
+- On its own node it can ask its agent, as the API account, to back up
+  any guest its node owns into the backup directory, as often as two at
+  a time allow, **filling the directory** (and the file system it is on;
+  `no_space` is checked against the streams' size before writing, but
+  repeated backups can still fill it).
+- It can ask its agent to **restore any file the directory holds as a new
+  guest**, on that node, in a pool the node has, with a name the cluster
+  reservation accepts: a new guest with copies of that backup's disk
+  contents, stopped.
+- It **cannot** name a path outside the directory (the agent takes a
+  backup ID and finds the file itself; the list and the restore open only
+  regular files under the directory, without following links), change
+  the directory (agent.json is root's, not editable through the API), or
+  make the agent delete a file (the only files the agent deletes are its
+  own `.partial` files, and a backup or restore names no file).
+- The backup files carry the guests' disk contents in full, unencrypted.
+  They are as safe as the directory: B12.2's NFS paragraph holds (with
+  root squashing the check fails; without it, the NFS server's
+  administrators control what the agent reads at a restore, bounded by
+  the checksums and the strict reader, not made trustworthy).
+- It gains nothing over root on any host, nothing on another node's
+  agent through these routes (they go to the agent of the node asked, by
+  the forwarding the other node routes use), and no user credentials.
+
+### 5. Root-run code changed (V11)
+
+The agent runs as root. New root-run code: `internal/backup` (the
+directory, the format, the backup, the list, the restore),
+`internal/hostops/backup.go` (snapshots, sends, receives, renames and
+destroys, every dataset name through the confinement, `@skep-backup-`
+snapshots destroyed only after `zfs get skep:backup` names the guest),
+`vm.FromDefinition`, `containers.FromDefinition`, the internal API's
+three operations. Changed: `internal/hostops/replication.go` (the receive
+arguments and the send size parsing moved into shared functions, with
+replication's tests unchanged), `internal/storage` (backup snapshots
+named the guest's), `internal/database/containerstore.go` (a jail without
+a template stores `template_id` NULL).
+
+### 6. Facts that changed what was built
+
+- **D19, health `backup`.** As built, a failing agent check made
+  `skep-setup upgrade` end with exit 4 whatever its level, and a critical
+  one makes `/api/v1/health` answer 503 (facts section 7), so the probe
+  was written and tested (it reads the last outcome only) and not
+  registered. **Review fix J1 (Andy's decision of 2026-12-09):** it is
+  registered among the agent's checks as `backup`, **not critical**: a
+  directory that fails its check makes the node's health **degraded**,
+  never unavailable. Why: Skep's health has three levels, `ok`,
+  `degraded` and `unavailable` (facts section 7); `unavailable` means the
+  service cannot serve requests, which a broken backup directory does
+  not cause; a degraded node keeps its 200 on `/api/v1/health`, so a load
+  balancer or a supervisor does not take a working node away; and a
+  broken backup directory is not an incomplete upgrade (review fix J2,
+  section 9). The same level applies to step 9a-3b's "the last daily
+  backup failed". The directory check's outcome is also in `GET
+  /backups`, `skepctl backup list` and the agent's log.
+- **D14 with D16's order.** The restore's rows are inserted unprovisioned
+  in the task's submitting transaction, as a create inserts them (facts
+  section 9), and are deleted when the task fails before the rename; the
+  receive fills them in. After the rename a failure leaves the guest
+  unprovisioned, as a failed create does.
+- **`no_space`** is measured with `zfs send -nP` on the backup snapshot,
+  so it is checked after the snapshot is taken (the snapshot is then
+  destroyed and the task fails `no_space` with both figures), not before
+  the task is submitted.
+- **A restore's space** is checked against the file's size (the streams'
+  bytes), not a per-dataset figure.
+
+### 7. Not built
+
+Restore over the original, set-aside copies, the daily job and keep N,
+Skep's own state copied, `PUT …/backup-job`, the daily part of health
+`backup` (all 9a-3b); the web pages (9a-4); incremental or encrypted
+backups and a backup server (A6). Changing a restored jail's SSH key
+fails, because the jail has no template.
+
+### 8. Decisions for review
+
+- The backup ID is the `guest.backup` task's ID: one ID names the task,
+  the snapshot and the file.
+- The `guest.restore` task's stored payload carries the new guest's ID
+  and each new disk's ID by role, made by the agent at submission when
+  it inserts the rows, so that the receive and the start sweep name the
+  same datasets the rows do.
+
+**Answered (review decision J3, Andy, 2026-12-09):** the decisions for
+review are accepted as built: the backup ID is the `guest.backup` task's
+ID; the restore task's payload carries the new disk IDs; the name is
+reserved before the agent checks the pool (a refused pool releases it;
+nothing is received); a list of an unsafe directory answers 200 with
+`directory.ok: false` and the check's text. The build run's deviations
+are accepted: the restore's rows inserted unprovisioned at submission
+(the create's form, facts section 9); `no_space` measured after the
+backup snapshot (sizing needs it; the snapshot is dropped); the
+restore's space checked against the file's size; the reading of D11 as
+replication does it (a delete, rollback or disk change cancels the
+backup and goes on); 3,738 non-test Go lines against 2,300 (the review
+chat's estimate was low); the lab's resumed passes D2, E2 and H2.
+
+### 9. The review's fixes (2026-12-09)
+
+The review chat read the facts file, the lab results and the non-test
+diff of `dc3434e`; its facts R1 to R4 were checked on the branch (facts
+section 13; all confirmed) and Andy approved the fixes by sending the
+prompt of the review fix and merge run.
+
+- **J1. The health check `backup` is registered**, not critical (as
+  every agent check but `database`), named by the constant
+  `models.CheckBackup`. Its probe is unchanged: ok when
+  `backup.directory` is empty or its last check passed; the check's text
+  when it is set and its last check failed; it never touches the file
+  system. A failing check makes the node's health `degraded`, and
+  `/api/v1/health` still answers 200 (section 6).
+- **J2. `skep-setup upgrade` accepts a degraded agent health whose
+  failing checks are all among `maintenance` and `backup`**, none
+  critical, and prints one line for each: for maintenance the line it
+  printed before; for backup "agent health: degraded by the backup
+  directory check: accepted; the node's backups and restores are refused
+  until it is fixed (skepctl backup list --node <this node> says why)",
+  with the node's host name. It ends with exit 0. Any other failing
+  check, or a critical one, is still exit 4. Setup still reads no
+  check's text, only names and the critical flag.
+- **J3** answers section 8.
+- Left for later (backlog): a restore whose agent stopped mid-way leaves
+  its rows unprovisioned, a guest to delete, as a create's crash does
+  (R4); a backup-name clash answers before a missing pool, so `restore`
+  without `--name` onto a node without the backup's pool shows only the
+  name.

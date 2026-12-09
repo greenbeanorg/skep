@@ -176,7 +176,9 @@ func ClassifySnapshot(root string, d hostops.Dataset, datasets map[string]hostop
 		}
 		return unowned("a snapshot Skep did not take")
 	}
-	if hostops.IsReplicationSnapshot(d, owner.ID) {
+	// A backup snapshot is the guest's while its backup runs (step 9a-3a,
+	// D11).
+	if hostops.IsReplicationSnapshot(d, owner.ID) || hostops.IsBackupSnapshot(d) {
 		return owner
 	}
 	if d.SnapshotID == "" || short != hostops.SnapshotPrefix+d.SnapshotID {

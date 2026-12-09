@@ -117,6 +117,14 @@ func TestOutputKeepsPlainText(t *testing.T) {
 				Replica: &models.TargetReplica{State: "ready"}, Schedule: &models.ReplicationSchedule{AgeS: &age, Waiting: "maintenance", NextMode: "full",
 					LastRun: &models.ReplicationRun{TaskID: "t-5", Status: models.TaskFailed, ErrorCode: "x"}}}, at)
 		},
+		"backup list": func(w io.Writer) error {
+			return printBackups(w, models.BackupList{Configured: true, Directory: &models.DirectoryCheck{Directory: "/var/bk", OK: false, Problem: "/var is writable"},
+				Items: []models.BackupFile{{Path: "x.skepbak", BackupID: id, Name: "web1", Kind: "vm", Created: &at, SizeBytes: 9, NodeName: "smith", Duplicate: true},
+					{Path: "junk.skepbak", Error: "this is not a Skep backup file"}},
+				Unfinished: []models.UnfinishedBackup{{Path: "y.skepbak.partial", SizeBytes: 3}}})
+		},
+		"backup list, none":       func(w io.Writer) error { return printBackups(w, models.BackupList{}) },
+		"backup list, empty":      func(w io.Writer) error { return printBackups(w, models.BackupList{Configured: true}) },
 		"a last line without end": func(w io.Writer) error { _, err := io.WriteString(w, "a\n  b  "); return err },
 		"nothing":                 func(io.Writer) error { return nil },
 		"byte by byte": func(w io.Writer) error {
@@ -158,7 +166,7 @@ func TestOutputKeepsPlainText(t *testing.T) {
 			calls += len(regexp.MustCompile(`output\(e, `).FindAll(b, -1))
 		}
 	}
-	if calls != 32 { // three replication printers (step 9a-2b), two replica printers (step 9a-2c)
+	if calls != 35 { // three replication printers (step 9a-2b), two replica printers (step 9a-2c), three backup printers (step 9a-3a)
 		t.Errorf("output is called %d times: add the new printer to these tests", calls)
 	}
 }

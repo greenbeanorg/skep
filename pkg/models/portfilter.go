@@ -36,6 +36,10 @@ const (
 	// CheckMaintenance is the agent's maintenance mode (step 8f-2, D18):
 	// degraded while it is on. Not critical.
 	CheckMaintenance = "maintenance"
+	// CheckBackup is the backup directory's last check (ADR 0014
+	// amendment 5, D19, review fix J1): degraded while backup.directory
+	// is set and its last check failed. Not critical.
+	CheckBackup = "backup"
 )
 
 // Events, logged with event=<name> and written to the audit log as

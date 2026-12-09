@@ -68,8 +68,9 @@ func TestEveryRouteDeclaresWhatItRequires(t *testing.T) {
 	}
 	// Declared ahead of their routes (step 9a-1, D9: nothing checks them
 	// yet); once a route requires one, it leaves this list.
-	// ha:manage is required since step 9a-2b (the replication routes).
-	ahead := map[string]bool{auth.PermBackupManage: true}
+	// ha:manage is required since step 9a-2b (the replication routes),
+	// backup:manage since step 9a-3a (the backup routes).
+	ahead := map[string]bool{}
 	for _, p := range auth.Permissions {
 		if !used[p] && !ahead[p] {
 			t.Errorf("permission %s is declared but no route requires it", p)

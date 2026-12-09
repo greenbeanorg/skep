@@ -72,6 +72,26 @@ func (a *recAgent) take() []agentCall {
 	return out
 }
 
+// fwBackup is the one backup file recAgent's directory holds.
+const fwBackup = "bbbbbbbb-0000-4000-8000-00000000000b"
+
+func (a *recAgent) Backups(ctx context.Context) (models.BackupList, error) {
+	a.rec(ctx, "Backups", "")
+	return models.BackupList{Configured: true, Directory: &models.DirectoryCheck{Directory: "/var/skep-backup", OK: true},
+		Items: []models.BackupFile{{Path: "x.skepbak", BackupID: fwBackup, GuestID: fwGuest, Kind: "vm", Name: "rb-vm"}}}, nil
+}
+
+func (a *recAgent) Backup(ctx context.Context, req models.BackupRequest) (models.Task, error) {
+	a.rec(ctx, "Backup", req.GuestID)
+	return a.task(models.TaskGuestBackup, req.GuestID), nil
+}
+
+func (a *recAgent) Restore(ctx context.Context, req models.AgentRestoreRequest) (models.RestoreStarted, error) {
+	a.rec(ctx, "Restore", req.BackupID)
+	id, _ := ids.NewUUID()
+	return models.RestoreStarted{Task: a.task(models.TaskGuestRestore, id), GuestID: id, Kind: req.Kind, Name: req.Name, Pool: "tank"}, nil
+}
+
 func (a *recAgent) task(typ, id string) models.Task {
 	t, _ := ids.NewUUID()
 	return models.Task{ID: t, NodeID: a.node, Type: typ, ResourceID: id, Status: models.TaskPending}
@@ -318,6 +338,9 @@ func TestNodeParameterOnEveryNodeRoute(t *testing.T) {
 			rq := request{method: rt.method, path: concretePath(rt) + "?node=" + c.node, role: auth.RoleAdmin}
 			if rt.method != http.MethodGet {
 				rq.body = `{}`
+			}
+			if rt.path == "/backups/restore" {
+				rq.body = `{"backup_id":"` + fwBackup + `","mode":"new"}`
 			}
 			rec := e.serve(r.h, rq)
 			// The replica routes are served by the replication service.
@@ -593,12 +616,17 @@ func TestEveryRouteAcrossThreeNodes(t *testing.T) {
 		"GET /containers/{id}/replication": "Container", "PUT /containers/{id}/replication": "Container",
 		"POST /containers/{id}/replication/run": "Container",
 		"GET /replicas":                         "NodeReplicas", "DELETE /replicas/{guest_id}": "DiscardLeftOver",
+		// Backups (step 9a-3a): a guest's backup reads the guest first;
+		// a restore reads the node's list first.
+		"POST /vms/{id}/backups": "VM", "POST /containers/{id}/backups": "Container",
+		"GET /backups": "Backups", "POST /backups/restore": "Backups",
 	}
 	bodies := map[string]string{
 		"POST /vms/{id}/actions": `{"action":"stop"}`, "POST /containers/{id}/actions": `{"action":"stop"}`,
 		"POST /vms/{id}/clone": `{"name":"cl-vm"}`, "POST /containers/{id}/clone": `{"name":"cl-ct"}`,
 		"POST /vms": `{"name":"new-vm"}`, "POST /containers": `{"name":"new-ct","template_id":"x"}`,
 		"PUT /vms/{id}/replication": `{"target":"langrishe"}`, "PUT /containers/{id}/replication": `{"target":"langrishe"}`,
+		"POST /backups/restore": `{"backup_id":"` + fwBackup + `","mode":"new"}`,
 	}
 	for _, rt := range newHandler(Options{}).routes() {
 		if !rt.fwd || rt.path == consolePath { // a stream: console_forward_test.go
@@ -667,7 +695,8 @@ func TestEveryRouteAcrossThreeNodes(t *testing.T) {
 			t.Errorf("%s is owned by %s", g.Name, g.Owner)
 		}
 	}
-	if n := len(r.cl.Machine().Guests().Guests); n != 4 {
+	// With the restored guest (step 9a-3a).
+	if n := len(r.cl.Machine().Guests().Guests); n != 5 {
 		t.Errorf("%d guests in the inventory", n)
 	}
 	// A list without the parameter, and with this node's name: here.

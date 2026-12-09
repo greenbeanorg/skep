@@ -27,6 +27,7 @@ const vmUsage = `usage:
   skepctl vm clone VM NAME [--snapshot SNAPSHOT] [--wait] [--json]
   skepctl vm snapshot list|create|rollback|delete ...   see "skepctl vm snapshot"
   skepctl vm replication show|set|off|run ...          see "skepctl vm replication"
+  skepctl vm backup create VM [--wait] [--json]        see "skepctl vm backup"
 
 VM is a VM's ID or its name. NODE is another node of the cluster, by ID or
 name: "vm list" lists its VMs, "vm create" creates the VM on it, and every
@@ -58,6 +59,8 @@ func cmdVM(ctx context.Context, args []string, e env) error {
 		return cmdSnapshot(ctx, rest, e)
 	case "replication":
 		return cmdReplication(ctx, rest, e, vmReplication)
+	case "backup":
+		return cmdGuestBackup(ctx, rest, e, vmReplication)
 	case "clone":
 		return cmdClone(ctx, rest, e)
 	case "list":

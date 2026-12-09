@@ -239,13 +239,18 @@ func (s *Service) replicable(ctx context.Context, kind, id string) (guest, hosto
 	if err != nil {
 		return g, tree, err
 	}
+	return g, tree, CheckUnencrypted(tree, ReplicationRefusals)
+}
+
+// CheckUnencrypted refuses a tree with an encrypted dataset (A5).
+func CheckUnencrypted(tree hostops.Tree, r Refusals) error {
 	for _, d := range tree.Datasets {
 		if d.Encryption != "" && d.Encryption != "off" {
-			return g, tree, models.ReplicationRefused(models.ReasonEncrypted,
-				"the dataset "+d.Name+" is encrypted; encrypted guests cannot be replicated in this version", map[string]any{"dataset": d.Name})
+			return r.Err(models.ReasonEncrypted,
+				"the dataset "+d.Name+" is encrypted; encrypted guests cannot be "+r.Verb+" in this version", map[string]any{"dataset": d.Name})
 		}
 	}
-	return g, tree, nil
+	return nil
 }
 
 // zfsDisks is the sorted names, relative to the guest's top, of the

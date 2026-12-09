@@ -25,6 +25,7 @@ const jailUsage = `usage:
   skepctl jail console-log JAIL [--json]            the end of the console log of its last start
   skepctl jail snapshot list|create|rollback|delete ...   see "skepctl jail snapshot"
   skepctl jail replication show|set|off|run ...          see "skepctl jail replication"
+  skepctl jail backup create JAIL [--wait] [--json]        see "skepctl jail backup"
 
 JAIL is a jail's ID or its name. NODE is another node of the cluster, by ID
 or name: "jail list" lists its jails, "jail create" creates the jail on it,
@@ -74,6 +75,8 @@ func cmdJail(ctx context.Context, args []string, e env) error {
 		return cmdGuestSnapshot(ctx, rest, e, jailSnapshots)
 	case "replication":
 		return cmdReplication(ctx, rest, e, jailReplication)
+	case "backup":
+		return cmdGuestBackup(ctx, rest, e, jailReplication)
 	case "clone":
 		return cmdJailClone(ctx, rest, e)
 	case "list":

@@ -96,6 +96,10 @@ type Service struct {
 	now      func() time.Time
 	launchFn func(ctx context.Context, kind, guestID string) (models.Task, error)
 	starting sync.WaitGroup
+	// reread are the guests whose run slot was given back since their last
+	// status read, and wake wakes the scheduler then (step 9a-3a, D1).
+	reread map[string]bool
+	wake   chan struct{}
 }
 
 // New returns a service; Stop ends its runs.
@@ -114,7 +118,8 @@ func New(o Options) *Service {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Service{o: o, log: o.Logger, runs: map[string]string{}, leftOver: map[string]bool{}, ctx: ctx, cancel: cancel,
-		baseEvery: BaseRetryEvery, baseFor: BaseRetryFor, plan: map[string]*planned{}, clears: map[string]*clearing{}, now: o.Now}
+		baseEvery: BaseRetryEvery, baseFor: BaseRetryFor, plan: map[string]*planned{}, clears: map[string]*clearing{}, now: o.Now,
+		reread: map[string]bool{}, wake: make(chan struct{}, 1)}
 	s.launchFn = s.launch
 	return s
 }
