@@ -166,7 +166,7 @@ const agentSocket = "/var/run/skep/agent.sock"
 
 // printReplicas prints the agent's replica records, one JSON line each.
 func printReplicas() error {
-	ctx := context.Background()
+	ctx := agentproto.WithCaller(context.Background(), agentproto.Caller{ActorID: "lab-9a2b", ActorName: "lab-9a2b", RequestID: "replnode"})
 	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", agentSocket)
 	}}
