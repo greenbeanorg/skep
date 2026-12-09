@@ -291,3 +291,44 @@ func mustSnapshot(t *testing.T, m *Machine) []byte {
 	}
 	return b
 }
+
+// D1 (step 9a-2b): the settings index changes with every change of a
+// guest's settings, not with an unchanged one, and after a restore it
+// differs from every index read before, so a long poll sees the change.
+func TestSettingsIndex(t *testing.T) {
+	m, _ := levelTwoCluster(t)
+	before := m.HA(nodeA).Index
+	if r := m.Apply(20, replication(t, "s-1", nodeA, guest1, nodeB, 900)); r.Err != nil {
+		t.Fatal(r.Err)
+	}
+	after := m.HA(nodeA)
+	if after.Index == before || after.Index != 20 || len(after.Guests) != 1 || after.Guests[0].Settings.Replication == nil {
+		t.Fatalf("after the setting: %+v (before %d)", after, before)
+	}
+	// B owns guest2 and is guest1's target; C is neither.
+	if v := m.HA(nodeB); len(v.Guests) != 2 {
+		t.Fatalf("the target's view: %+v", v)
+	}
+	if v := m.HA(nodeC); len(v.Guests) != 0 {
+		t.Fatalf("a third node's view: %+v", v)
+	}
+	if r := m.Apply(21, replication(t, "s-2", nodeA, guest1, nodeB, 900)); r.Err != nil || !r.Unchanged {
+		t.Fatalf("the same setting: %+v", r)
+	}
+	if m.HA(nodeA).Index != 20 {
+		t.Fatal("an unchanged setting moved the index")
+	}
+	snap, err := m.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := New()
+	called := false
+	r.SetOnSettings(func() { called = true })
+	if err := r.Restore(bytes.NewReader(snap)); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.HA(nodeA); !called || got.Index == 0 || got.Index == 20 || got.Index < 21 || len(got.Guests) != 1 {
+		t.Fatalf("after a restore: called %v, %+v", called, got)
+	}
+}

@@ -46,9 +46,14 @@ func (a *answerReader) RoundTrip(r *http.Request) (*http.Response, error) {
 // the receiver's handler's answer, passed through.
 func (c *Client) OpenStream(ctx context.Context, p peerapi.Peer, req Request) (*websocket.Conn, Result) {
 	req.Method, req.Body, req.ContentType, req.IdempotencyKey = http.MethodGet, nil, "", ""
+	return c.openStream(ctx, p, func() (string, http.Header, *http.Transport, error) { return c.prepare(p, req) })
+}
+
+// openStream dials a WebSocket with what prepare makes for each attempt.
+func (c *Client) openStream(ctx context.Context, p peerapi.Peer, prepare func() (string, http.Header, *http.Transport, error)) (*websocket.Conn, Result) {
 	var conn *websocket.Conn
-	res := c.run(ctx, p, req.Method, func(ctx context.Context) (int, http.Header, []byte, error) {
-		u, h, tr, err := c.prepare(p, req)
+	res := c.run(ctx, p, http.MethodGet, func(ctx context.Context) (int, http.Header, []byte, error) {
+		u, h, tr, err := prepare()
 		if err != nil {
 			return 0, nil, nil, err
 		}
@@ -82,6 +87,8 @@ type Streams struct {
 	origin map[string]int
 	in     int
 	closed bool
+	// perOrigin and all are the limits of Accept.
+	perOrigin, all int
 }
 
 // Stream is one open stream.
@@ -94,16 +101,27 @@ type Stream struct {
 }
 
 // NewStreams returns an empty set.
-func NewStreams() *Streams {
-	return &Streams{open: map[*Stream]struct{}{}, origin: map[string]int{}}
+func NewStreams() *Streams { return NewStreamsLimited(MaxStreamsPerOrigin, MaxStreams) }
+
+// NewStreamsLimited returns an empty set whose Accept takes at most
+// perOrigin streams of one origin and all in all.
+func NewStreamsLimited(perOrigin, all int) *Streams {
+	return &Streams{open: map[*Stream]struct{}{}, origin: map[string]int{}, perOrigin: perOrigin, all: all}
 }
+
+// Replication stream limits (step 9a-2b, D9): separate from the
+// console's.
+const (
+	MaxReplicationPerOrigin = 2
+	MaxReplication          = 4
+)
 
 // Accept counts a stream of an origin node against D10's limits; false
 // over either, or when skep-api is stopping. The caller calls Done.
 func (s *Streams) Accept(origin string) (*Stream, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.in >= MaxStreams || s.origin[origin] >= MaxStreamsPerOrigin {
+	if s.closed || s.in >= s.all || s.origin[origin] >= s.perOrigin {
 		return nil, false
 	}
 	s.in++

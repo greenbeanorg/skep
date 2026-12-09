@@ -85,6 +85,14 @@ func TestJoinFallsBackToJoinAtLevelOne(t *testing.T) {
 		!strings.Contains(attempts, "; join-levels was refused as forbidden (a build before feature level 2 does not know it, or this key may not call it): the join call is tried") {
 		t.Fatalf("fallback: %+v", out)
 	}
+	// Step 9a-2b, D20: the fallback is also its own line on an accepted
+	// join.
+	if len(out.Fallback) != 1 || !strings.HasSuffix(out.Fallback[0], "): "+fallbackText) {
+		t.Fatalf("fallback lines: %q", out.Fallback)
+	}
+	if !strings.Contains(star.logs.String(), fallbackText) {
+		t.Fatalf("the fallback is not logged:\n%s", star.logs.String())
+	}
 	h.joined(star, 60*time.Second)
 	if l := h.leader(); !joinLine(l, "join accepted", raftnet.OpJoin, "star", 0) {
 		t.Fatalf("no join line on %s:\n%s", l.name, l.logs.String())

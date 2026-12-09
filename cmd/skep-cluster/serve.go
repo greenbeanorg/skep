@@ -145,6 +145,7 @@ func runServe(ctx context.Context, args []string, e env) error {
 		Audit: alog, Rotation: rotation})
 	machine.SetOnApplied(svc.OnApplied)
 	machine.SetOnUsers(svc.OnUsersChanged)
+	machine.SetOnSettings(svc.OnSettingsChanged)
 	var trans *raftnet.Transport
 	if addr := cfg.PeerAddress(); addr != "" {
 		// A node with a listen address runs Raft over TLS on 8444.

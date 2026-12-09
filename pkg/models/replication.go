@@ -11,7 +11,31 @@ import (
 const (
 	TaskGuestReplicate      = "guest.replicate"
 	TaskGuestReplicaDiscard = "guest.replica.discard"
+	// TaskGuestReplicationClear ends a running replication of a guest the
+	// agent holds and destroys its replication snapshots (step 9a-2b, D15).
+	TaskGuestReplicationClear = "guest.replication.clear"
 )
+
+// ReplicationGuest names a guest the agent holds: the body of the check and
+// of the clear (step 9a-2b, D15, D16).
+type ReplicationGuest struct {
+	Kind    string `json:"kind"`
+	GuestID string `json:"guest_id"`
+}
+
+// ReplicationCheck is the check's answer: whether guest.replicate would
+// accept the guest, and if not, its refusal's reason and text.
+type ReplicationCheck struct {
+	Replicable bool   `json:"replicable"`
+	Reason     string `json:"reason,omitempty"`
+	Message    string `json:"message,omitempty"`
+}
+
+// ReplicationClearResult is guest.replication.clear's result.
+type ReplicationClearResult struct {
+	GuestID   string   `json:"guest_id"`
+	Destroyed []string `json:"replication_snapshots_destroyed"`
+}
 
 // Error codes of replication. Each carries details.reason.
 const (
@@ -42,6 +66,9 @@ const (
 	ReasonGuestChanged = "guest_changed"
 	ReasonSeveralPools = "several_pools"
 	ReasonNoZFSDisk    = "no_zfs_disk"
+	// ReasonNotFound is the check's answer for a guest the agent does not
+	// hold (step 9a-2b, D16).
+	ReasonNotFound = "not_found"
 )
 
 // ReplicationRefused is a replication_refused error.
@@ -133,4 +160,106 @@ type ReplicateResult struct {
 func (r ReplicateResult) AuditDetails() map[string]any {
 	return map[string]any{"guest_id": r.GuestID, "mode": r.Mode, "bytes_sent": r.Bytes,
 		"base": r.Base.Snapshot, "replication_snapshots_destroyed": r.Destroyed}
+}
+
+// Replication between nodes, the public API (step 9a-2b, D17).
+
+// Refusal reasons of a replication setting or run, besides the agent's.
+const (
+	ReasonNotConfigured   = "not_configured"
+	ReasonLevel           = "level"
+	ReasonNotOwner        = "not_owner"
+	ReasonMaintenance     = "maintenance"
+	ReasonTargetUnusable  = "target_unusable"
+	ReasonTargetNotMember = "target_not_member"
+	ReasonTargetIsOwner   = "target_is_owner"
+)
+
+// ReplicationSetting is a guest's replication setting: its target node and
+// how often it is copied.
+type ReplicationSetting struct {
+	Target     string `json:"target"`
+	TargetName string `json:"target_name"`
+	IntervalS  int64  `json:"interval_s"`
+}
+
+// ReplicaReadiness is what the target last said of its replica.
+type ReplicaReadiness struct {
+	Ready          bool     `json:"ready"`
+	Base           string   `json:"base,omitempty"`
+	MissingBridges []string `json:"missing_bridges"`
+}
+
+// TargetReplica is the replica the target holds: state "none" when it
+// holds none.
+type TargetReplica struct {
+	GuestID        string       `json:"guest_id"`
+	State          string       `json:"state"`
+	Base           *ReplicaBase `json:"base,omitempty"`
+	ReceivedAt     *time.Time   `json:"received_at,omitempty"`
+	Bytes          int64        `json:"bytes"`
+	MissingBridges []string     `json:"missing_bridges"`
+}
+
+// ReplicationView is GET /vms/{id}/replication and
+// /containers/{id}/replication. Setting is null without a setting; Replica
+// is null, with ReplicaError, when the target could not be asked.
+type ReplicationView struct {
+	GuestID      string              `json:"guest_id"`
+	Setting      *ReplicationSetting `json:"setting"`
+	ReplicaReady *ReplicaReadiness   `json:"replica_ready"`
+	RunTaskID    string              `json:"run_task_id,omitempty"`
+	Replica      *TargetReplica      `json:"replica"`
+	ReplicaError *ErrorBody          `json:"replica_error,omitempty"`
+}
+
+// ReplicationSetRequest is the body of PUT …/replication: a target (a node
+// ID or name) and an interval, or a null target to turn replication off.
+type ReplicationSetRequest struct {
+	Target    *string `json:"target"`
+	IntervalS *int64  `json:"interval_s,omitempty"`
+}
+
+// Interval bounds of a replication setting.
+const (
+	DefaultReplicationInterval = 900
+	MinReplicationInterval     = 60
+	MaxReplicationInterval     = 7 * 24 * 3600
+)
+
+// ReplicationSetResult is PUT …/replication's answer. Outcome is applied
+// or unchanged. TaskID is the first copy's task for a new or changed
+// target, or the clear's when replication was turned off;
+// FirstRunRefused says why the first copy did not start (the setting
+// stays); ClearRefused why the clear of replication snapshots was not
+// submitted when replication was turned off (review fix G4); ReplicaLeft
+// names the old target's replica when that node could not be asked to
+// discard it, or refused (review fix G1).
+type ReplicationSetResult struct {
+	GuestID         string              `json:"guest_id"`
+	Setting         *ReplicationSetting `json:"setting"`
+	Outcome         string              `json:"outcome"`
+	TaskID          string              `json:"task_id,omitempty"`
+	FirstRunRefused *ErrorBody          `json:"first_run_refused,omitempty"`
+	ClearRefused    *ErrorBody          `json:"clear_refused,omitempty"`
+	ReplicaLeft     *ReplicaLeft        `json:"replica_left,omitempty"`
+}
+
+// ReplicaDiscard is the target's answer to its guest's owner when it holds
+// no replica to discard: state none (review fix G1).
+type ReplicaDiscard struct {
+	GuestID string `json:"guest_id"`
+	State   string `json:"state"`
+}
+
+// ReplicaLeft is a replica another node still holds because it could not
+// be asked to discard it, or refused, when replication was turned off,
+// its target changed or its guest deleted (review fix G1): the node, the
+// reason (an error code or a refusal's reason) and a text saying the copy
+// stays until it is discarded on that node.
+type ReplicaLeft struct {
+	Target     string `json:"target"`
+	TargetName string `json:"target_name"`
+	Reason     string `json:"reason"`
+	Message    string `json:"message"`
 }

@@ -46,6 +46,10 @@ skepctl vm snapshot list VM [--json]
 skepctl vm snapshot create VM NAME [--description TEXT] [--wait] [--json]
 skepctl vm snapshot rollback VM SNAPSHOT [--destroy-newer] [--wait] [--json]
 skepctl vm snapshot delete VM SNAPSHOT [--wait] [--json]
+skepctl vm replication show VM [--json]
+skepctl vm replication set VM --target NODE [--interval DURATION] [--json]
+skepctl vm replication off VM [--json]
+skepctl vm replication run VM [--wait] [--json]
 
 skepctl jail list [--node NODE] [--json]
 skepctl jail show JAIL [--json]
@@ -61,6 +65,10 @@ skepctl jail snapshot list JAIL [--json]
 skepctl jail snapshot create JAIL NAME [--description TEXT] [--wait] [--json]
 skepctl jail snapshot rollback JAIL SNAPSHOT [--destroy-newer] [--wait] [--json]
 skepctl jail snapshot delete JAIL SNAPSHOT [--wait] [--json]
+skepctl jail replication show JAIL [--json]
+skepctl jail replication set JAIL --target NODE [--interval DURATION] [--json]
+skepctl jail replication off JAIL [--json]
+skepctl jail replication run JAIL [--wait] [--json]
 
 skepctl cluster show [--json]
 skepctl cluster guests [--json]
@@ -127,6 +135,26 @@ skepctl cluster remove NAME [--cluster-id ID] [--json]
   puts a member into maintenance or takes it out
   ([Maintenance mode](cluster.md#maintenance-mode-step-8f-2)). See [Joining hosts into a
   cluster](cluster.md#through-the-api-and-skepctl-step-8c-2).
+
+### Replication
+
+`vm replication` and `jail replication` copy a guest to another node of
+the cluster ([replication.md](replication.md)). `show` prints the target,
+the interval, the replica on the target (its base and how long ago it was
+received) and a copy in progress. `set --target NODE` names the target by
+ID or name, `--interval` how often to copy (default `15m`, at least `1m`,
+whole seconds), and starts the first copy at once; setting the same
+target and interval again changes nothing. `off` stops replicating the
+guest and removes its replication snapshots on its node. `off`, and `set`
+with another target, first ask the old target to discard its replica;
+when it could not be asked or refused, they print `replica left on NODE
+(REASON): …`, and the copy stays on that node until it is discarded
+there. When the clear of the snapshots could not be submitted, `off`
+prints `its replication snapshots were not cleared: CODE: …`. `run` copies it
+now; with `--wait` it waits for the copy and exits as the task ended.
+`set`, `off` and `run` need the `ha:manage` permission and quorum; `show`
+needs the guest's read permission. A refusal prints its reason (for
+example `busy`, `maintenance`, `target_unusable`) and exits 1.
 
 ## First login: trusting the server's key
 

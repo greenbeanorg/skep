@@ -285,7 +285,10 @@ On star, as root, before it can join a cluster again:
   --wipe` there (or `join --abandon` for a host that was joining), that
   host's own inventory lists them again within a minute. `--forget-guests`
   is root's on a member only: the API and `skepctl` answer `409
-  cluster_refused` naming the command.
+  cluster_refused` naming the command. **Replicas on other members are not
+  touched:** a replica another member holds of one of these guests stays
+  there as a left-over replica (it may be the only copy left of a dead
+  host's guest); see [Replication between nodes](replication.md).
 - **Refusals:** a name that is not a member (`not_found`); a member that is
   already being removed; any member while **another** member is joining
   (remove the joining member, or wait for its join); and a removal after
@@ -790,7 +793,11 @@ owned a jail in the backup); `skep-cluster remove --forget-guests
 cluster ID and replaces its users with the backup's: every session ends
 (the lab's earlier session was refused 0.6 s after the start), and users
 log in with the passwords they had in the backup (a user created after
-the backup is gone). `skep-api`'s health check `node_forwarding` was `ok`
+the backup is gone). Replication settings are the backup's too: replicas
+on the members are not touched by a restore, and a replication set after
+the backup must be set again (its replica stays on its target as a
+left-over replica until then; see [Replication between
+nodes](replication.md)). `skep-api`'s health check `node_forwarding` was `ok`
 at its first read, 1.7 s after the start (the backup holds this node's
 API pin).
 

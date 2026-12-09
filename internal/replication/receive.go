@@ -50,8 +50,17 @@ func (s *Service) Receive(ctx context.Context, conn Conn, who Caller, guestID st
 		if hdr.Type != msgHeader || hdr.GuestID != guestID {
 			return refuse(models.ReasonInvalid, "the first message must be the header of this guest's stream")
 		}
+		// Step 9a-2b, D9: the origin the caller names (skep-api, from the
+		// node envelope it checked) is recorded, not the header's; the
+		// header's is kept only when the caller names none (root).
+		if who.OriginNode != "" {
+			hdr.OriginNode = who.OriginNode
+		}
 		entry.Phase, entry.Outcome = audit.Requested, audit.Success
 		entry.Details = map[string]any{"origin_node": hdr.OriginNode, "mode": hdr.Mode, "kind": hdr.Kind}
+		if who.Envelope != "" {
+			entry.Details["envelope"] = who.Envelope
+		}
 		if err := s.opts.Audit.Write(ctx, entry); err != nil {
 			return err
 		}

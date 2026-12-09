@@ -28,6 +28,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/audit"
 	"github.com/greenbeanorg/skep/internal/auth"
 	"github.com/greenbeanorg/skep/internal/cluster/guestapi"
+	"github.com/greenbeanorg/skep/internal/cluster/haapi"
 	"github.com/greenbeanorg/skep/internal/cluster/memberapi"
 	"github.com/greenbeanorg/skep/internal/cluster/peerapi"
 	"github.com/greenbeanorg/skep/internal/cluster/userapi"
@@ -38,6 +39,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/logging"
 	"github.com/greenbeanorg/skep/internal/maintenance"
 	"github.com/greenbeanorg/skep/internal/privdrop"
+	"github.com/greenbeanorg/skep/internal/replrelay"
 	"github.com/greenbeanorg/skep/internal/termpass"
 	"github.com/greenbeanorg/skep/internal/usercopy"
 	"github.com/greenbeanorg/skep/internal/webui"
@@ -313,6 +315,20 @@ func runServer(ctx context.Context, args []string, e env) error {
 		<-applyDone
 	}()
 
+	// Replication between nodes (step 9a-2b): runs on the owner, the node
+	// routes on the target, and the target's upkeep loop, stopped and
+	// waited for like the loops above.
+	repl := replrelay.New(replrelay.Options{Agent: agent, HA: haapi.NewClient(cfg.ClusterSocket), Nodes: node, Quorum: ucopy.Quorum,
+		Audit: func(ctx context.Context, e audit.AccessEntry) { writeAudit(ctx, access, log, e) }, Logger: log})
+	upkeepCtx, stopUpkeep := context.WithCancel(ctx)
+	upkeepDone := make(chan struct{})
+	go func() { defer close(upkeepDone); repl.RunUpkeep(upkeepCtx) }()
+	defer func() {
+		stopUpkeep()
+		<-upkeepDone
+		repl.Stop()
+	}()
+
 	checks := map[string]models.HealthProbe{usercopy.CheckName: ucopy.Health, forward.CheckName: node.Health,
 		maintenance.CheckName: applier.Health}
 	if archive != nil {
@@ -336,6 +352,7 @@ func runServer(ctx context.Context, args []string, e env) error {
 		TrustedProxies: proxies,
 		UI:             webui.Handler(),
 		Forward:        node,
+		Replication:    repl,
 	}
 	handler := api.NewHandler(apiOpts)
 	// The node listener's handler shares the backends and the audit, and

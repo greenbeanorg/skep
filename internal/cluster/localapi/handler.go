@@ -12,6 +12,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/cluster/clusterbackup"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
 	"github.com/greenbeanorg/skep/internal/cluster/guestapi"
+	"github.com/greenbeanorg/skep/internal/cluster/haapi"
 	"github.com/greenbeanorg/skep/internal/cluster/memberapi"
 	"github.com/greenbeanorg/skep/internal/cluster/peerapi"
 	"github.com/greenbeanorg/skep/internal/cluster/store"
@@ -46,6 +47,8 @@ const (
 	PathMaintenance       = memberapi.PathMaintenance
 	PathFeatureLevel      = memberapi.PathFeatureLevel
 	PathFeatures          = memberapi.PathFeatures
+	PathHARead            = haapi.PathHARead
+	PathHAWrite           = haapi.PathHAWrite
 )
 
 // CodeForbidden is the error code for a caller an operation does not
@@ -127,6 +130,12 @@ var Operations = []Operation{
 	// command or by an administrator through skep-api, and read by both.
 	{Name: "feature-level", Method: http.MethodPost, Path: PathFeatureLevel, Root: true, API: true},
 	{Name: "features", Method: http.MethodGet, Path: PathFeatures, Root: true, API: true},
+	// Feature level 2's settings (ADR 0014 B17.3; step 9a-2b, D1, D2):
+	// skep-api's long poll of the guests this node owns or is the target
+	// of, and its writes of guest.replication and guest.replica_ready.
+	// The API account only; the origin is this node, set by the service.
+	{Name: "ha-read", Method: http.MethodGet, Path: PathHARead, Root: false, API: true},
+	{Name: "ha-write", Method: http.MethodPost, Path: PathHAWrite, Root: false, API: true},
 }
 
 // RotateResult is the answer of key-rotate and key-abort.
@@ -286,6 +295,11 @@ type Backend interface {
 	RaiseFeatureLevel(ctx context.Context, level int, actor, requestID string) (memberapi.FeatureLevelResult, error)
 	// Features answers the feature levels, every member's asked live.
 	Features(ctx context.Context) (memberapi.FeaturesAnswer, error)
+	// HARead waits up to wait for the settings index to differ from
+	// after, then answers this node's guests' level-2 settings.
+	HARead(ctx context.Context, after uint64, wait time.Duration) (haapi.Answer, error)
+	// HAWrite returns an *OpError for a refusal.
+	HAWrite(ctx context.Context, req haapi.WriteRequest) (haapi.WriteResult, error)
 }
 
 // HandlerOptions configures the handler.
@@ -468,6 +482,23 @@ func NewHandler(b Backend, o HandlerOptions) http.Handler {
 			res, err := b.Features(r.Context())
 			writeResult(w, r, res, err)
 		},
+		PathHARead: func(w http.ResponseWriter, r *http.Request) {
+			after, wait, ok := usersReadQuery(r)
+			if !ok {
+				httpkit.WriteError(w, r, http.StatusBadRequest, "invalid_request", "after must be an index and wait a number of seconds from 0 to 5")
+				return
+			}
+			res, err := b.HARead(r.Context(), after, wait)
+			writeResult(w, r, res, err)
+		},
+		PathHAWrite: func(w http.ResponseWriter, r *http.Request) {
+			var req haapi.WriteRequest
+			if !decodeBody(w, r, &req) {
+				return
+			}
+			res, err := b.HAWrite(r.Context(), req)
+			writeResult(w, r, res, err)
+		},
 		PathWithdraw: func(w http.ResponseWriter, r *http.Request) {
 			var req WithdrawRequest
 			if !decodeBody(w, r, &req) {
@@ -545,7 +576,7 @@ func withTimeout(next http.Handler) http.Handler {
 			limit = RemoveTimeout
 		case PathBackup:
 			limit = BackupTimeout
-		case PathUsersRead, PathPeers:
+		case PathUsersRead, PathPeers, PathHARead:
 			limit = UsersReadTimeout
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), limit)

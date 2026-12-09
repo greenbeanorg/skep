@@ -141,6 +141,11 @@ func (s *Service) HandlePeer(ctx context.Context, op string, from raftnet.Peer, 
 			return nil, &raftnet.PeerError{Code: raftnet.CodeUnavailable, Message: "this node was removed from the cluster"}
 		}
 		return s.handleMaintenance(ctx, from, body)
+	case raftnet.OpHAWrite:
+		if s.isRemoved() {
+			return nil, &raftnet.PeerError{Code: raftnet.CodeUnavailable, Message: "this node was removed from the cluster"}
+		}
+		return s.handleHAWrite(from, body)
 	case raftnet.OpRemoved:
 		n, err := decodeNotice(body)
 		if err != nil {
@@ -360,6 +365,9 @@ type JoinOutcome struct {
 	// Message is the leader's refusal, or a summary of the attempts.
 	Message  string
 	Attempts []string
+	// Fallback are the lines of the join calls made after join-levels was
+	// refused as forbidden (step 9a-2b, D20).
+	Fallback []string
 }
 
 // JoinCall makes the join call with the joining node's key: to the members
@@ -388,6 +396,7 @@ func JoinCall(ctx context.Context, caller raftnet.Caller, peers []joincode.Node,
 				err := callPeer(ctx, caller, target, raftnet.OpJoinLevels, JoinLevelsRequest{OpID: opID, Guests: guests, MaxFeatureLevel: maxLevel}, &ans)
 				if fallBackToJoin(err) {
 					out.Attempts = append(out.Attempts, target.Name+" ("+target.Address+"): join-levels: "+err.Error()+"; "+fallbackText)
+					out.Fallback = append(out.Fallback, target.Name+" ("+target.Address+"): "+fallbackText)
 					if log != nil {
 						log.Info(fallbackText, "member", target.Name, "address", target.Address)
 					}

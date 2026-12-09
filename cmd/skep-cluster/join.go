@@ -41,8 +41,11 @@ type stageResult struct {
 	// Standalone is the directory the one-node state was moved to.
 	Standalone string   `json:"standalone,omitempty"`
 	Attempts   []string `json:"attempts,omitempty"`
-	ClusterID  string   `json:"cluster_id,omitempty"`
-	Members    []string `json:"members,omitempty"`
+	// Fallback are the join calls made after join-levels was refused
+	// (step 9a-2b, D20).
+	Fallback  []string `json:"fallback,omitempty"`
+	ClusterID string   `json:"cluster_id,omitempty"`
+	Members   []string `json:"members,omitempty"`
 	// Resume: a wipe or an abandon that was begun earlier is finished.
 	Resume bool `json:"resume,omitempty"`
 	// Name is this node's name (abandon).
@@ -538,6 +541,11 @@ func runJoin(ctx context.Context, args []string, e env) error {
 	}
 	if res.Outcome == "accepted" {
 		fmt.Fprintf(e.stdout, "\nThe cluster accepted this node (cluster %s).\n", termSafe(res.ClusterID))
+		// The fallback to the join call, one line each, on an accepted
+		// join too (step 9a-2b, D20).
+		for _, f := range res.Fallback {
+			fmt.Fprintf(e.stdout, "%s\n", termSafe(f))
+		}
 	} else {
 		fmt.Fprintf(e.stdout, "\nThe join request was sent and no answer came: its outcome is unknown.\n")
 		for _, a := range res.Attempts {
@@ -564,7 +572,10 @@ func waitJoined(ctx context.Context, e env, socket, nodeID string, wait time.Dur
 	deadline := time.Now().Add(wait)
 	for {
 		st, err := client.Status(ctx)
-		if err == nil {
+		// Step 9a-2b, D19: the member entry is read only from a state
+		// machine that has caught up; before that a stale entry may say
+		// another state.
+		if err == nil && st.StateMachine.UpToDate {
 			for _, m := range st.Members {
 				if m.ID == nodeID {
 					fmt.Fprintf(e.stdout, "This node has applied its member entry: state %s.\n", m.State)

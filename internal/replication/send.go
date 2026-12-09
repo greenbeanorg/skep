@@ -128,21 +128,11 @@ func (s *Service) runReplicate(ctx context.Context, task tasks.Task, report task
 	if s.opts.Ops.Repl == nil {
 		return nil, refused(models.ReasonInvalid, "replication is not available on this host")
 	}
-	g, err := s.loadGuest(ctx, p.Kind, p.GuestID)
+	g, tree, err := s.replicable(ctx, p.Kind, p.GuestID)
 	if err != nil {
 		return nil, failure(err)
 	}
 	repl := s.opts.Ops.Repl
-	tree, err := repl.ReplicationTree(ctx, g.pool, g.owner)
-	if err != nil {
-		return nil, failure(err)
-	}
-	for _, d := range tree.Datasets {
-		if d.Encryption != "" && d.Encryption != "off" {
-			return nil, failure(models.ReplicationRefused(models.ReasonEncrypted,
-				"the dataset "+d.Name+" is encrypted; encrypted guests cannot be replicated in this version", map[string]any{"dataset": d.Name}))
-		}
-	}
 
 	// n = max(the owner's numbers, the named base's) + 1 (D4); an
 	// increment only from a base equal to the owner's snapshot (D6).
@@ -229,6 +219,27 @@ func (s *Service) runReplicate(ctx context.Context, task tasks.Task, report task
 	}
 	return nil, &tasks.Failure{Code: models.CodeReplicationRefused, Message: "the receiver refused the copy: " + out.text,
 		Details: map[string]any{"reason": out.reason, "guest_id": p.GuestID}}
+}
+
+// replicable loads a guest and its tree and refuses it as guest.replicate
+// does: a directory pool, no ZFS disk, several pools, an encrypted
+// dataset. The check (step 9a-2b, D16) uses it too.
+func (s *Service) replicable(ctx context.Context, kind, id string) (guest, hostops.Tree, error) {
+	g, err := s.loadGuest(ctx, kind, id)
+	if err != nil {
+		return g, hostops.Tree{}, err
+	}
+	tree, err := s.opts.Ops.Repl.ReplicationTree(ctx, g.pool, g.owner)
+	if err != nil {
+		return g, tree, err
+	}
+	for _, d := range tree.Datasets {
+		if d.Encryption != "" && d.Encryption != "off" {
+			return g, tree, models.ReplicationRefused(models.ReasonEncrypted,
+				"the dataset "+d.Name+" is encrypted; encrypted guests cannot be replicated in this version", map[string]any{"dataset": d.Name})
+		}
+	}
+	return g, tree, nil
 }
 
 // zfsDisks is the sorted names, relative to the guest's top, of the
@@ -349,15 +360,20 @@ func (s *Service) send(ctx context.Context, conn Conn, hdr Message, g guest, fro
 		if err == nil {
 			err = w.flush()
 		}
-		cancel()
-		total += w.n
 		if err != nil {
-			if w.wrErr != nil {
-				err = w.wrErr
+			// After a failed Send no timed chunk follows.
+			w.stop()
+		}
+		cancel()
+		sent, wrErr := w.counts()
+		total += sent
+		if err != nil {
+			if wrErr != nil {
+				err = wrErr
 			}
 			return total, ended(err)
 		}
-		if err := writeMsg(ctx, conn, Message{Type: msgEnd, Rel: d.Rel, Bytes: w.n, SHA256: w.digest()}); err != nil {
+		if err := writeMsg(ctx, conn, Message{Type: msgEnd, Rel: d.Rel, Bytes: sent, SHA256: w.digest()}); err != nil {
 			return total, ended(err)
 		}
 	}

@@ -149,6 +149,9 @@ var (
 		"GET /containers/{id}/console-log", "GET /containers/{id}/snapshots", "POST /containers/{id}/snapshots",
 		"GET /containers/{id}/snapshots/{sid}", "DELETE /containers/{id}/snapshots/{sid}",
 		"POST /containers/{id}/snapshots/{sid}/rollback", "POST /containers/{id}/clone",
+		// Replication between nodes (step 9a-2b, D17).
+		"GET /vms/{id}/replication", "PUT /vms/{id}/replication", "POST /vms/{id}/replication/run",
+		"GET /containers/{id}/replication", "PUT /containers/{id}/replication", "POST /containers/{id}/replication/run",
 	}
 	d1Node = []string{
 		"GET /tasks/{id}", "POST /tasks/{id}/cancel", "GET /system", "GET /tasks", "GET /vms", "POST /vms", "GET /containers",
@@ -170,7 +173,7 @@ func TestRouteScopes(t *testing.T) {
 			want[k] = sc
 		}
 	}
-	if len(want) != 40 { // 8 + 9 + 15 new, the six of step 8e-1, the hardware route, the console
+	if len(want) != 46 { // 8 + 9 + 15 new, the six of step 8e-1, the hardware route, the console, six replication routes
 		t.Fatalf("%d routes listed", len(want))
 	}
 	nodeHandler, recv, _, _ := nodeRig(t, shared(t), true)
@@ -411,6 +414,18 @@ type fakeReceiver struct {
 	acc *forward.Accepted
 	ref *forward.Refusal
 	n   int
+	// nacc and nref are CheckNode's answer (step 9a-2b).
+	nacc *forward.NodeAccepted
+	nref *forward.Refusal
+	nn   int
+}
+
+func (f *fakeReceiver) CheckNode(r *http.Request) (*forward.NodeAccepted, *forward.Refusal) {
+	f.nn++
+	if f.nacc == nil && f.nref == nil {
+		return nil, &forward.Refusal{Code: forward.CodeBadEnvelope, Message: "no node envelope in this test"}
+	}
+	return f.nacc, f.nref
 }
 
 func (f *fakeReceiver) Check(r *http.Request) (*forward.Accepted, *forward.Refusal) {
@@ -533,7 +548,7 @@ func TestNodeHandlerWithoutQuorum(t *testing.T) {
 			}
 		}
 	}
-	if needs != 17 {
+	if needs != 21 { // with the four replication writes (step 9a-2b)
 		t.Errorf("%d forwardable routes need quorum", needs)
 	}
 	for _, c := range []struct {
@@ -603,7 +618,7 @@ func TestOriginGateOnForwardableRoutes(t *testing.T) {
 			gated = append(gated, rt)
 		}
 	}
-	if len(gated) != 17 {
+	if len(gated) != 21 { // with the four replication writes (step 9a-2b)
 		t.Fatalf("%d routes", len(gated))
 	}
 	// With quorum and a normal session each is forwarded.

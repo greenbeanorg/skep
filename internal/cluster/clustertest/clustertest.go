@@ -144,6 +144,7 @@ func (n *Node) start(first bool) error {
 	svc := service.New(service.Options{Config: n.cfg, Key: n.key, DataDir: n.Dir, Machine: machine, Writer: writer, Logger: log, Audit: alog})
 	machine.SetOnApplied(svc.OnApplied)
 	machine.SetOnUsers(svc.OnUsersChanged)
+	machine.SetOnSettings(svc.OnSettingsChanged)
 	st, err := store.Open(store.Options{Dir: stateDir, NodeID: n.cfg.NodeID, Logger: log, Machine: machine, Quiet: true, FastTimers: true})
 	if err != nil {
 		alog.Close()

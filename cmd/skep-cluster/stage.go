@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/greenbeanorg/skep/internal/cluster/clusterconf"
@@ -136,8 +137,8 @@ func stageJoin(ctx context.Context, e env, configPath, dataDir, line string, gue
 	if err != nil {
 		return fail(err.Error())
 	}
-	out := service.StageJoin(ctx, dataDir, cfg, key, adm, guests, time.Now(), 2*time.Second)
-	res := stageResult{Outcome: out.Outcome, Message: out.Message, Pin: key.Pin(), Standalone: out.Standalone, Attempts: out.Attempts}
+	out := service.StageJoinLogged(ctx, dataDir, cfg, key, adm, guests, time.Now(), 2*time.Second, slog.New(slog.NewTextHandler(e.stderr, nil)))
+	res := stageResult{Outcome: out.Outcome, Message: out.Message, Pin: key.Pin(), Standalone: out.Standalone, Attempts: out.Attempts, Fallback: out.Fallback}
 	if out.Answer != nil {
 		res.ClusterID = out.Answer.ClusterID
 		for _, m := range out.Answer.Members {

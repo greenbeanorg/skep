@@ -22,6 +22,21 @@ func (c *Client) Replicate(ctx context.Context, req models.ReplicateRequest) (mo
 	return t, err
 }
 
+// CheckReplication asks whether the agent would replicate a guest (step
+// 9a-2b, D16).
+func (c *Client) CheckReplication(ctx context.Context, req models.ReplicationGuest) (models.ReplicationCheck, error) {
+	var r models.ReplicationCheck
+	err := c.do(ctx, http.MethodPost, "/replications/check", nil, req, &r)
+	return r, err
+}
+
+// ClearReplication submits guest.replication.clear (step 9a-2b, D15).
+func (c *Client) ClearReplication(ctx context.Context, req models.ReplicationGuest) (models.Task, error) {
+	var t models.Task
+	err := c.do(ctx, http.MethodPost, "/replications/clear", nil, req, &t)
+	return t, err
+}
+
 // Replicas lists the replicas the agent holds.
 func (c *Client) Replicas(ctx context.Context) (models.ReplicaList, error) {
 	var l models.ReplicaList

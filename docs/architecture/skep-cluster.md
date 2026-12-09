@@ -354,6 +354,8 @@ forbidden`.
 | `maintenance` | `POST /cluster/v1/maintenance` | no | yes |
 | `feature-level` | `POST /cluster/v1/feature-level` | yes | yes |
 | `features` | `GET /cluster/v1/features` | yes | yes |
+| `ha-read` | `GET /cluster/v1/ha` | no | yes |
+| `ha-write` | `POST /cluster/v1/ha/write` | no | yes |
 
 `backup` (step 8f-1) is root-only: its answer holds every password hash.
 Its errors are `409 removed`, `joining` and `stalled` and `500 too_large`;
@@ -461,6 +463,7 @@ phase.
 | `maintenance` (passed to the leader, step 8f-2) | no | no | yes | no | the leader answers only after its barrier, if the cluster's feature level allows the entry (step 8g-1); the node it names, the actor and the request ID are the body's |
 | `features` (this build's highest feature level, step 8g-1) | no | yes | yes | yes | |
 | `feature-level` (a raise passed to the leader, step 8g-1) | no | no | yes | no | the leader answers only after its barrier; the level, the actor and the request ID are the body's, the origin is the calling key's node |
+| `ha-write` (a `guest.replication` or `guest.replica_ready` entry passed to the leader, step 9a-2b) | no | no | yes | no | the leader answers only after its barrier, if the cluster is at feature level 2 (`409 level` otherwise); the entry's origin is the node of the calling key, never the body; the operation ID is prefixed with that node |
 
 The table is `raftnet.Operations`; the tests are driven from it. On a
 joining node that its own membership does not list yet, the admission's
@@ -1449,6 +1452,58 @@ Raft snapshot because `accepted_by` read "membership file".
 will do by itself; a new user of the three names is refused as `system` is
 (the agent's audit and the access log are read by `actor_name`); an existing
 one keeps working.
+
+## Replication between nodes (ADR 0014 amendment 3)
+
+`skep-cluster` holds each guest's replication setting and what its target
+said of its replica (`guest.replication`, `guest.replica_ready`, feature
+level 2); `skep-api` reads and writes them through two socket operations,
+and moves the stream itself (`internal/replrelay`).
+
+- **`ha-read`** (`GET /cluster/v1/ha`, API account): the cluster ID, this
+  node's ID, the feature level, an index and `current` (the rule of
+  `peers-read`: the state machine's own answer and `up_to_date`). Only
+  while current, the guests this node owns or is the replication target
+  of, each with its kind, name, owner, `replication` (target, interval)
+  and `replica_ready`. With `after` set to the last index it waits up to
+  `wait` (at most 5 s) for a change. The index is the **settings index**:
+  the index of the last applied entry that changed any guest's settings,
+  kept by the state machine outside the replicated state (no snapshot
+  format change); after a restore it is `max(previous + 1, the snapshot's
+  applied index)`, so a reader never takes a restored state for the one it
+  had.
+- **`ha-write`** (`POST /cluster/v1/ha/write`, API account): a body of
+  `type`, `op_id`, `actor`, `request_id` and `data`, decoded strictly; no
+  origin and no time. Only `guest.replication` (actor `user:NAME`) and
+  `guest.replica_ready` (actor `skep:replication`; its target is the
+  writing node), version 1. The feature level is checked first: below 2 it
+  answers 409 `level` ("the cluster is at feature level 1; raise it to 2
+  first"). On the leader the origin is this node; on a member the write
+  goes to the leader through the peer operation **`ha-write`** (member
+  keys), where the origin is the calling key's node. The operation ID is
+  stored as `ha:<origin>:<op_id>`. The answer is the index, the cluster
+  ID and the outcome `applied`, `duplicate` or `unchanged`; an outcome the
+  leader cannot tell is `outcome_unknown`, as for `guests-write`. Apply's
+  own rules (the owner sets the replication; only the target writes
+  `replica_ready`) are unchanged.
+
+The node routes on 8445, the node envelope and the relay are `skep-api`'s
+(`internal/forward/nodeenvelope.go`, `internal/api/node.go`,
+`internal/replrelay`); they read `ha-read` once per request and per
+stream check, and write nothing but through `ha-write`. The node routes,
+each behind the node receiver's checks, D7 (one fresh `ha-read`: current,
+the asking node owns the guest, this node is its target) and the quorum
+gate:
+
+| Route | Asked by | Does |
+|---|---|---|
+| `GET /node/v1/replicas/{guest_id}` | the owner, before a copy | the replica's state, base, received-at, bytes and missing bridges, or `none` |
+| `GET /node/v1/replicas/{guest_id}/receive` | the owner, for a copy | the replica stream, relayed to this node's agent as `skep:replication` |
+| `POST /node/v1/replicas/{guest_id}/discard` | the owner, before turning replication off or changing the target, and after its agent accepted a delete (review fix G1) | submits `guest.replica.discard` as `skep:replication` with the origin: 202 and the task, or 200 state `none`; audited `replication.replica_discard` with the origin |
+
+No other path discards a replica through `skep-api`: the target's upkeep
+writes `replica_ready` only and keeps a left-over replica (one the cluster
+state does not make this node's target), logging it once per start.
 
 ## Step 8d-1: the guest inventory
 

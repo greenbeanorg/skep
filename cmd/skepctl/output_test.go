@@ -90,6 +90,19 @@ func TestOutputKeepsPlainText(t *testing.T) {
 			printFeatureLevelRaise(w, models.ClusterFeatureLevel{Before: 1, After: 1, ClusterID: id, Outcome: "unchanged"})
 			return nil
 		},
+		"replication show": func(w io.Writer) error {
+			return printReplication(w, guest{id, "web1"}, models.ReplicationView{Setting: &models.ReplicationSetting{Target: id, TargetName: "star", IntervalS: 900},
+				Replica: &models.TargetReplica{State: "ready", Base: &models.ReplicaBase{Snapshot: "skep-repl-2"}, ReceivedAt: &at, MissingBridges: []string{"br1"}}, RunTaskID: "t-1"}, at)
+		},
+		"replication show, none": func(w io.Writer) error { return printReplication(w, guest{id, "web1"}, models.ReplicationView{}, at) },
+		"replication set": func(w io.Writer) error {
+			return printReplicationSet(w, guest{id, "web1"}, models.ReplicationSetResult{Outcome: "applied", TaskID: "t-2",
+				Setting: &models.ReplicationSetting{Target: id, TargetName: "star", IntervalS: 60}, FirstRunRefused: &models.ErrorBody{Code: "x", Message: "y"}})
+		},
+		"replication run": func(w io.Writer) error {
+			_, err := io.WriteString(w, "copying web1: task t-3 is pending\n")
+			return err
+		},
 		"a last line without end": func(w io.Writer) error { _, err := io.WriteString(w, "a\n  b  "); return err },
 		"nothing":                 func(io.Writer) error { return nil },
 		"byte by byte": func(w io.Writer) error {
@@ -131,7 +144,7 @@ func TestOutputKeepsPlainText(t *testing.T) {
 			calls += len(regexp.MustCompile(`output\(e, `).FindAll(b, -1))
 		}
 	}
-	if calls != 27 {
+	if calls != 30 { // three replication printers (step 9a-2b)
 		t.Errorf("output is called %d times: add the new printer to these tests", calls)
 	}
 }

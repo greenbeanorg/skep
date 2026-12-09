@@ -105,6 +105,9 @@ type Options struct {
 	// Streams is what the node listener's console needs (step 8e-2b); nil
 	// serves no console to another node.
 	Streams StreamHost
+	// Replication is replication between nodes (step 9a-2b): the public
+	// replication routes and the node routes. Nil answers 404.
+	Replication Replication
 	// UI serves every path outside /api: the web interface
 	// (internal/webui). It sets its own security headers. Nil, the
 	// default, answers those paths with the JSON 404. An unknown path
@@ -137,6 +140,8 @@ type handler struct {
 	fwd Forwarding
 	// streams is the receiver's side of forwarded consoles.
 	streams StreamHost
+	// repl is replication between nodes.
+	repl Replication
 	// self is this node's ID as its agent reports it (8e-1 fix F1).
 	self *selfNode
 }
@@ -247,7 +252,7 @@ func (h *handler) routes() []route {
 		{http.MethodDelete, "/users/{id}", auth.PermUserManage, nil, h.deleteUser, needsQuorum, scopeLocal, false},
 		{http.MethodGet, "/roles", auth.PermRoleRead, nil, h.listRoles, servedWithoutQuorum, scopeLocal, false},
 		{http.MethodGet, "/audit", auth.PermAuditRead, nil, h.listAudit, servedWithoutQuorum, scopeLocal, false},
-	}, append(append(append(h.vmRoutes(), h.templateRoutes()...), h.containerRoutes()...), h.clusterRoutes()...)...)
+	}, append(append(append(h.vmRoutes(), h.templateRoutes()...), h.containerRoutes()...), append(h.clusterRoutes(), h.replicationRoutes()...)...)...)
 }
 
 // NewHandler returns the API as an http.Handler, wrapped in the request ID,
@@ -313,7 +318,7 @@ func newHandler(opts Options) *handler {
 		backend: opts.Backend, auth: opts.Auth, users: opts.Users, audit: opts.Audit, history: opts.AuditLog,
 		checks: opts.Checks, log: log, tls: opts.TLS, proxies: opts.TrustedProxies, self: &selfNode{},
 	}
-	h.quorum, h.guests, h.streams = opts.Quorum, opts.Guests, opts.Streams
+	h.quorum, h.guests, h.streams, h.repl = opts.Quorum, opts.Guests, opts.Streams, opts.Replication
 	h.cluster = opts.Cluster
 	if h.cluster == nil {
 		h.cluster = noCluster{}

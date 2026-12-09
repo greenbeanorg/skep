@@ -289,6 +289,13 @@ type Machine struct {
 	// onUsers is called, without the lock, after an entry that changed
 	// the users and after a restore.
 	onUsers func()
+	// settingsIndex is the index of the last applied entry after which
+	// level 2's per-guest settings differ, and after a restore the
+	// snapshot's applied index (step 9a-2b, D1). It is kept here, not in
+	// the replicated state: no snapshot format and no apply rule changes.
+	// onSettings is called, without the lock, when it changes.
+	settingsIndex uint64
+	onSettings    func()
 	// levels is the feature level table of the build that created the
 	// machine (Levels; step 8g-1, D2).
 	levels []map[string]int
@@ -452,6 +459,10 @@ func (m *Machine) apply(index uint64, raw []byte) (Result, func()) {
 			return stall("cannot write the cluster audit: " + aerr.Error())
 		}
 	}
+	settings := !settingsEqual(m.st.settings, next.settings)
+	if settings {
+		m.settingsIndex = index
+	}
 	m.st = next
 	m.ops[e.OpID] = index
 	m.order = append(m.order, opAt{index: index, op: e.OpID})
@@ -462,6 +473,15 @@ func (m *Machine) apply(index uint64, raw []byte) (Result, func()) {
 	var notify func()
 	if ch.membership || ch.pending {
 		notify = m.onApplied
+	}
+	if settings && m.onSettings != nil {
+		f, n := notify, m.onSettings
+		notify = func() {
+			if f != nil {
+				f()
+			}
+			n()
+		}
 	}
 	if ch.users && m.onUsers != nil {
 		f, n := notify, m.onUsers
@@ -1192,13 +1212,18 @@ func (m *Machine) Restore(r io.Reader) error {
 	// earlier one, and stalls again by itself if it cannot.
 	m.st, m.ops, m.applied, m.memIndex, m.stalled = st, s.Ops, s.Applied, memIndex, nil
 	m.order, m.forgot = orderOf(s.Ops), s.Forgot
-	notify, users := m.onApplied, m.onUsers
+	// The settings may have changed at any entry up to the snapshot.
+	m.settingsIndex = max(m.settingsIndex+1, s.Applied)
+	notify, users, settings := m.onApplied, m.onUsers, m.onSettings
 	m.mu.Unlock()
 	if notify != nil {
 		notify()
 	}
 	if users != nil {
 		users()
+	}
+	if settings != nil {
+		settings()
 	}
 	return nil
 }

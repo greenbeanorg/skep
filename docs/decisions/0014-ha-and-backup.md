@@ -35,6 +35,16 @@
   step's fixed decisions, with the lab's answers to L10 to L14 and the
   review chat's fixes F1 to F5 worked in (marked "review fix F<n>"). The
   passages it changes are marked "Amended (amendment 2)".
+- **Amendment 3 (2026-12-08)** is **Accepted** (Andy, 2026-12-09, by
+  sending the prompt of the step 9a-2b review fix and merge run): step
+  9a-2b as built, replication between nodes, by hand (`ha-read` and
+  `ha-write`, the node envelope and its three node routes, the relay
+  through `skep-api`, one run on the owner, the target's upkeep, the
+  public routes and `skepctl`), from the step's fixed decisions D1 to
+  D26, with the review's fixes G1 to G4 worked in (marked "review fix
+  G<n>"; G1: a replica is destroyed only on an explicit request, never
+  because something is absent). The passages it changes are marked
+  "Amended (amendment 3)".
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
   (code, documents, library; cited "probe facts X.n"),
@@ -682,6 +692,17 @@ user (ADR 0013 B2 and amendments 8–10), so the relay adds tampering with
 replicas in transit to what it can already do, and nothing to what root
 on a host can do; and it keeps ADR 0004's rule that the agent listens on
 a Unix socket only.
+
+**Amended (amendment 3):** as built. The opening is a node request, not a
+user's: the owner's `skep-api` signs a **node envelope** (header
+`Skep-Node-Envelope`, its own signing prefix, twelve fields, no user) and
+opens `GET /node/v1/replicas/{guest_id}/receive`; the target's checks are
+D7's (one fresh `ha-read`: current, the guest's owner is the envelope's
+origin, this node its target) and then its quorum gate. The target's
+`skep-api` reads the header first and refuses it unless it names the
+path's guest, before its agent is asked. The 10 s checks are as above,
+plus D7 again on the target and "still the owner, same target" on the
+owner. What a compromised `skep-api` gains is in amendment 3, section 4.
 
 ### B12. Backup
 
@@ -1659,8 +1680,8 @@ and restore transforms (B13). Snapshot format 10 (B9).
 | Operation (proposed) | Where | Open to | Purpose |
 |---|---|---|---|
 | `lease` | `skep-cluster` socket | root | B1: the agent's question |
-| `ha-read` | `skep-cluster` socket | API account | The level-2 state of this node's guests (owned, with the index of the entry that made this node the owner, B4; targets, pending activations, moves, pause), long poll up to 5 s on a change, as `users-read` |
-| `ha-write` | `skep-cluster` socket | API account | Writes the level-2 entries a node's `skep-api` writes (B9); `callerActor`'s rules as other writes; the answer carries the applied entry's index (B4, review fix F2) |
+| `ha-read` | `skep-cluster` socket | API account | The level-2 state of this node's guests (owned, with the index of the entry that made this node the owner, B4; targets, pending activations, moves, pause), long poll up to 5 s on a change, as `users-read`. **Amended (amendment 3):** as built it answers the guests this node owns or is the replication target of, with their replication setting and `replica_ready`, only while `current`; its index is the settings index (amendment 3, section 1) |
+| `ha-write` | `skep-cluster` socket | API account | Writes the level-2 entries a node's `skep-api` writes (B9); `callerActor`'s rules as other writes; the answer carries the applied entry's index (B4, review fix F2). **Amended (amendment 3):** as built it writes only `guest.replication` (actor `user:NAME`) and `guest.replica_ready` (actor `skep:replication`), and a peer operation `ha-write` carries a member's write to the leader |
 | `lease-renew` | peer, 8444 | member keys | B2 step 1 |
 | `lease-confirm` | peer, 8444 | member keys | B2 step 3 |
 | `join-levels` | peer, 8444 | pending keys | B10 |
@@ -2523,3 +2544,267 @@ checked on the branch (facts part 3) and Andy approved five fixes:
   newer snapshot (the state the build before the fixes could leave after
   an agent restart) is not detected by this rule; no lab replica is in
   that state, and the backlog has a row for it.
+
+## Amendment 3 (2026-12-08, Accepted)
+
+**Status: Accepted** (Andy, 2026-12-09, by sending the prompt of the step
+9a-2b review fix and merge run). Written with the build of step 9a-2b,
+replication between nodes by hand, from the step's fixed decisions D1 to
+D26 (Andy, 2026-12-08, by sending its prompt), then reviewed: the review
+chat's fixes G1 to G4 (Andy, 2026-12-08: G1 "yes"; the others by sending
+the prompt) are worked in (section 7) and marked "review fix G<n>" where
+they change a passage. Section 6 is answered by review decision G5. The
+facts it rests on are in
+[0014-evidence/9a2b-facts-20261208.md](0014-evidence/9a2b-facts-20261208.md)
+(part 4: the review's facts R1 to R6).
+The passages it changes are marked "Amended (amendment 3)".
+
+### 1. What step 9a-2b builds
+
+- **`ha-read` and `ha-write` (D1 to D3).** Two socket operations open to
+  the API account only. `ha-read` answers the cluster ID, this node's ID,
+  the feature level, a settings index and `current` (peers-read's rule);
+  only while current, the guests this node owns or is the replication
+  target of, each with its ID, kind, name, owner, replication setting and
+  `replica_ready`. It is a long poll of up to 5 s on `after`. `ha-write`
+  writes `guest.replication` (actor `user:NAME`) and
+  `guest.replica_ready` (actor `skep:replication`), version 1, nothing
+  else; the body names no origin and no time and is decoded strictly; the
+  feature level is checked first (below 2: 409, reason `level`); the
+  origin is this node on the leader, or the calling key's node through
+  the new peer operation `ha-write`; the operation ID is prefixed
+  `ha:<calling node>:`. The answer carries the index and the outcome
+  (`applied`, `duplicate`, `unchanged`); an unknown outcome is said as
+  `guests-write` says it.
+- **The settings index.** The state machine keeps, outside the replicated
+  state, the index of the last entry that changed any guest's settings;
+  after a restore it is above every index read before. So the snapshot
+  format does not change, and a long poll never misses a change.
+- **The node envelope (D4, D5).** Header `Skep-Node-Envelope`, form
+  `v1.<payload>.<signature>`, signed with the origin's API node key over
+  `"skep-node-v1." + payload`; exactly twelve fields (`v`, `cluster_id`,
+  `origin`, `origin_key`, `target`, `request_id`, `method`, `path`,
+  `body_sha256`, `issued_at`, `expires_at`, `nonce`); a lifetime of 30 s;
+  a path under `/node/v1/`. The receiver checks (a) to (e) as for the
+  user envelope, then time and replay in the same per-origin cache under
+  the same start rule, with no user step. A request with both headers, or
+  with the wrong header for its route, is refused `bad_envelope` before
+  any handler. The user envelope and its checks are unchanged byte for
+  byte; the two signing prefixes differ, so neither signature verifies as
+  the other.
+- **The node routes (D6, D7).** Only three, on the node listener only, in
+  their own table: `GET /node/v1/replicas/{guest_id}` (the replica's
+  state, base, received-at, bytes and missing bridges, or `none`),
+  `GET /node/v1/replicas/{guest_id}/receive` (the stream) and, review fix
+  G1, `POST /node/v1/replicas/{guest_id}/discard` (the owner asks the
+  target to discard its replica: the target submits
+  `guest.replica.discard` as `skep:replication` with the envelope's
+  origin and answers 202 with the task, or 200 state `none` when its
+  agent holds no replica; an access-audit entry
+  `replication.replica_discard` names the origin and the guest). Who may use
+  them is decided from one fresh `ha-read` with no wait: current, the
+  guest in it, its owner the envelope's origin, its target this node;
+  otherwise 403 with reason `not_current`, `not_owner` or `not_target`
+  and an access-audit entry naming the origin; then the quorum gate.
+- **The relay (D9, D10).** The owner's `skep-api` attaches to its agent's
+  send route and opens the target's receive route; the target's
+  `skep-api` opens its agent's receive route as `skep:replication`, with
+  the envelope's origin and the raw envelope as the caller's. Every
+  message is copied unchanged, one written before the next is read (at
+  most one message held each way); binary messages up to 1 MiB, text up
+  to 2 MiB; every write bounded by 30 s. Limits: 2 streams per origin and
+  4 in all, separate from the console's. Every 10 s both sides check the
+  pin and quorum; the target checks D7 again; the owner checks that it
+  still owns the guest and the target is unchanged; then a ping. An ended
+  stream is ended on both connections. The agent records the caller's
+  origin, not the header's (the header's only when root calls).
+- **One run (D11, D12).** On the owner, refused before anything changes
+  unless: level 2, a setting, this node the owner, quorum, a current peer
+  list, neither node in maintenance, a usable target, no run of the guest
+  going here. Then the target's base (`GET /node/v1/replicas/{id}`), the
+  agent's `guest.replicate` with it, as the requesting user, and the relay
+  until the task ends. **Review fix G2:** while the target answers
+  `not_target` or `not_current` (its copy of the cluster state may not
+  have the setting yet when the owner leads), the owner asks again every
+  500 ms for at most 10 s, then refuses the run with the target's reason;
+  no other answer is asked again (a refusal changes nothing). **Review
+  fix G3:** a run is added to the service's wait group under the lock
+  that `Stop` takes to mark the service stopped; after that mark no run
+  starts. Refusals are 409 `replication_refused` with
+  `details.reason` (`not_configured`, `level`, `not_owner`,
+  `maintenance`, `target_unusable`, `busy`, and the agent's and the
+  target's); no quorum is 503 `no_quorum`.
+- **The target's upkeep (D13, D14).** A loop in `skep-api`, started and
+  stopped like the others: a pass every 30 s and after each `ha-read`
+  change, only on a current answer with quorum. It writes
+  `guest.replica_ready` only when the cluster state differs from what its
+  agent holds (never per increment). **Amended (review fix G1), in place
+  of D14 (b):** it discards nothing. A replica its agent holds for a
+  guest the state does not give this node as target is a *left-over
+  replica*: left alone, and logged once per guest per start of
+  `skep-api`. The table of every state pair is in the code
+  (`internal/replrelay/upkeep.go`).
+- **Asking the target to discard (review fix G1).** The owner's
+  `skep-api` asks the target with `POST /node/v1/replicas/{id}/discard`
+  **before** it writes the change: at `PUT …/replication` off (then the
+  off entry, then the clear of D15) and at a change of target, the old
+  target (then the new setting, then the first copy); and at a delete of
+  a VM or a jail that has a replication setting, **after** its agent has
+  accepted the delete task and before the route answers (the setting is
+  read from `ha-read` before the delete is submitted). When the target
+  cannot be asked or refuses, the change or the delete goes on: `PUT`'s
+  answer carries `replica_left` (the target's ID and name, the reason, a
+  text saying its copy stays until it is discarded on that node), the
+  delete's access-audit entry carries the same, and `skepctl … off` and
+  `set` print it.
+- **Turning off (D15) and the check (D16).** After an off entry is
+  applied, the owner submits the agent task `guest.replication.clear`:
+  it ends a running replication, releases the holds, destroys the guest's
+  replication snapshots and names them. The agent's read
+  `POST /internal/v1/replications/check` answers whether a guest can be
+  replicated (`directory_pool`, `encrypted`, `several_pools`,
+  `no_zfs_disk`, `not_found`) from `guest.replicate`'s own code; a `PUT`
+  with a target asks it first. **Review fix G4:** a clear that could not
+  be submitted is `PUT`'s `clear_refused`, its own field;
+  `first_run_refused` is only about a first copy.
+- **The public routes (D17) and `skepctl` (D18).** `GET`, `PUT
+  …/replication` and `POST …/replication/run` for VMs and containers,
+  guest scope, forwarded to the owner, no `node` parameter; `skepctl vm`
+  and `skepctl jail replication show|set|off|run` (the command for
+  containers is `jail`, as everywhere in `skepctl`).
+- **Fixes (D19 to D21).** The join waits for `up_to_date` before it reads
+  this node's member entry; the join's fallback is printed as its own
+  line and logged on an accepted join too; the sender sends a part-full
+  chunk 10 s after its last message.
+
+### 2. What does not change (D22)
+
+The user envelope and `Check`, every existing route's permissions,
+`guests-write`, the apply rules, the snapshot format, `internal/setup`,
+the web (only `schema.d.ts` is regenerated), `go.mod`. There is no
+scheduler, no health check and no `GET /replicas` in this step.
+
+### 3. Root-run code changed (V11)
+
+The agent: the receive records the caller's origin
+(`internal/replication/receive.go`); `guest.replication.clear` and the
+check (`internal/replication/clear.go`, and `send.go`'s refusal code,
+now shared); the timed flush of the sender
+(`internal/replication/proto.go`); the two routes
+(`internal/internalapi/replication.go`, `operations.go`).
+`skep-cluster join`'s root part: `waitJoined` and the printed fallback
+(`cmd/skep-cluster/join.go`).
+
+### 4. What a compromised `skep-api` gains (D23)
+
+Stated plainly, beyond what B8 already says:
+
+- With its API node key it can sign node envelopes, so it can call any
+  member's node routes as its node. D7 limits that to guests its node
+  owns and whose target is the node it asks: it can read the target's
+  replica state of those guests and send streams into their replicas,
+  which it could already do through its own relay. It cannot reach a
+  guest its node does not own, nor any user route, with a node envelope.
+- On its own node it can call `ha-write` as the API account: it can set,
+  change or turn off the replication of the guests its node owns, and
+  write `replica_ready` for the guests its node is the target of, saying
+  a replica is ready when it is not. It cannot name another origin, write
+  any other entry type, or write for guests of other nodes (apply checks
+  the origin). A false `replica_ready` matters only once activation reads
+  it (9a-2c and later), which must check the replica on its own node.
+- On the target it can ask its agent to discard any replica it holds, and
+  to receive into the replicas of guests that target it, as before.
+- **Corrected (review fix G1):** as an owner, it can ask the target of a
+  guest its node owns to discard that replica (`POST
+  /node/v1/replicas/{id}/discard`; D7 limits it to guests its node owns
+  and whose target is the node asked). No node's upkeep discards
+  anything, so a `skep-api` cannot make another node discard a replica
+  by changing or hiding the cluster state.
+- It gains nothing over root on any host, nothing over another node's
+  agent beyond the receive of a guest that targets that node, and no
+  user credentials.
+
+### 5. Not built
+
+The scheduler (no copy runs by itself; a copy runs at a `PUT` that sets a
+new target and at `…/run`); the `replication` health check;
+`GET /replicas`, and listing and discarding left-over replicas through the
+API (9a-2c); a clear that could not be submitted is not tried again;
+activation; the web pages; moves, HA and backups. A copy
+in progress is known only to the owner's `skep-api`, not persisted: after
+a restart of the owner's `skep-api` the agent's task ends at its next
+silence (60 s), and `run_task_id` is empty.
+
+### 6. Decisions for review
+
+1. The settings index lives in the state machine, outside the replicated
+   state (so no snapshot format change); after a restore it is
+   `max(previous + 1, the snapshot's applied index)`.
+2. `ha-write`'s operation IDs are prefixed `ha:<node>:`; the level
+   refusal is the code `level` with B7.1's text.
+3. D7's 403 uses the code `forbidden` with `details.reason`; the owner
+   passes a receiver's refusal on as 409 `replication_refused` with the
+   receiver's reason.
+4. The clear task has its own resource type (`replication.clear`), so
+   that it can start while `guest.replicate` holds `replication`, and end
+   it.
+5. The check and the clear are `POST /internal/v1/replications/check` and
+   `/clear`, with a body naming the kind and the guest.
+6. `GET …/replication` answers 503 `no_quorum` (outcome `not_written`)
+   while this node's copy of the cluster state is not current, since
+   `ha-read` lists no guest then.
+7. A first copy started by `PUT` waits up to four `ha-read` polls for the
+   new setting to reach this node's copy, then gives `first_run_refused`
+   if it has not.
+8. The access-audit actions `replication.set`, `replication.run`,
+   `node.refused` and `replication.replica_discarded`. **Amended (review
+   fix G1):** `replication.replica_discarded` is not written any more (the
+   upkeep discards nothing); a discard asked by the owner is
+   `replication.replica_discard`.
+
+**Answered (review decision G5, Andy, 2026-12-09):** the build run's
+decisions for review are accepted as built. Its deviations are accepted:
+`skepctl jail replication` (not `container`), the size (3,021 non-test Go
+lines against 2,600), lab case C run twice, the driver's `-replicas`
+mode. Its findings 2 and 3 are accepted as stated behaviour: a copy asked
+within about a second of `maintenance on` may still start (the peer list
+follows within seconds; written into
+`docs/administration/replication.md`), and a node request refused before
+its signature is verified is logged, not audited, as the user envelope's
+always was (backlog).
+
+### 7. The review's fixes (2026-12-09)
+
+The review chat read the non-test diff of `e874368`; its facts R1 to R6
+were checked on the branch (facts part 4; R2 is narrower than written)
+and Andy approved four fixes.
+
+- **G1. A replica is destroyed only on an explicit request, never because
+  something is absent.** The rule and why: as built, the target's upkeep
+  discarded every replica whose guest the cluster state did not give it
+  as target, and `ha-read` lists only the guests a node owns or is the
+  target of, so "the guest is not in the inventory at all" read the same
+  as "replication is off". A node dies; it is removed with `skep-cluster
+  remove --forget-guests`, as the guide says, which removes its guests
+  from the inventory; within 30 s each target destroyed its replica of
+  those guests, the only copy left. A `db restore` of an older backup did
+  the same to replicas whose setting was made after the backup. So: (a)
+  the upkeep discards nothing and only logs a left-over replica, once
+  per guest per start of `skep-api`; (b) a third node route, `POST
+  /node/v1/replicas/{guest_id}/discard`, with D7 and the quorum gate, is
+  the only way `skep-api` asks a discard; (c) the owner asks it before
+  turning replication off or changing the target, and after the agent
+  accepted a delete; (d) when the target cannot be asked or refuses, the
+  change or delete goes on and `replica_left` names it. **A left-over
+  replica is taken up again when replication is set to that node again:**
+  the next copy, a full one (the owner's base is gone), replaces it. In
+  this development build a left-over replica is discarded by root on its
+  node (the agent's own `guest.replica.discard`) until a later step lists
+  and discards them through the API.
+- **G2. The owner asks again for the target's base** on `not_target` or
+  `not_current`, every 500 ms for at most 10 s (lab case E of the build
+  run: the owner leads, the target had not applied the setting).
+- **G3. Shutdown.** A run is added to the wait group under the lock that
+  `Stop` takes to mark the service stopped.
+- **G4. `clear_refused`** is its own field of `PUT`'s answer.
+

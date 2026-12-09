@@ -68,6 +68,13 @@ func containerID(w http.ResponseWriter, r *http.Request) (string, bool) {
 }
 
 // auditContainer records a container write in the access log.
+// auditContainerDetails audits a success with its details.
+func (h *handler) auditContainerDetails(r *http.Request, action, id string, details map[string]any) {
+	who, _ := identityFrom(r.Context())
+	h.writeAudit(r, audit.AccessEntry{ActorID: who.User.ID, ActorName: who.User.Username, Action: action,
+		ResourceType: models.ContainerResource, ResourceID: id, Outcome: audit.Success, Details: details})
+}
+
 func (h *handler) auditContainer(r *http.Request, action, id string, task *models.Task, err error) {
 	who, _ := identityFrom(r.Context())
 	entry := audit.AccessEntry{
@@ -196,12 +203,16 @@ func (h *handler) deleteContainer(w http.ResponseWriter, r *http.Request) {
 	if r, ok = withIdempotencyKey(w, r); !ok {
 		return
 	}
+	pre := h.replicaBeforeDelete(r, id)
 	task, err := h.containers.DeleteContainer(r.Context(), id)
-	h.auditContainer(r, models.TaskContainerDelete, id, &task, err)
 	if err != nil {
+		h.auditContainer(r, models.TaskContainerDelete, id, &task, err)
 		h.fail(w, r, err)
 		return
 	}
+	details := map[string]any{"task_id": task.ID}
+	h.afterDelete(r, id, pre, details)
+	h.auditContainerDetails(r, models.TaskContainerDelete, id, details)
 	h.watchGuestTask(task)
 	httpkit.WriteJSON(w, r, http.StatusAccepted, task)
 }

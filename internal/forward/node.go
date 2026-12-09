@@ -69,6 +69,8 @@ type Node struct {
 	client *Client
 	// streams are the forwarded consoles open now.
 	streams *Streams
+	// replStreams are the replication streams (step 9a-2b, D9).
+	replStreams *Streams
 	// syncKeyDir syncs KeyDir; tests stop the switch there.
 	syncKeyDir func() error
 
@@ -102,7 +104,8 @@ func NewNode(o NodeOptions) *Node {
 	if o.Port == 0 {
 		o.Port = Port
 	}
-	n := &Node{o: o, log: o.Logger, now: o.Now, streams: NewStreams()}
+	n := &Node{o: o, log: o.Logger, now: o.Now, streams: NewStreams(),
+		replStreams: NewStreamsLimited(MaxReplicationPerOrigin, MaxReplication)}
 	n.syncKeyDir = func() error { return layout.SyncDir(o.KeyDir) }
 	n.peers = NewPeers(o.Cluster, o.Logger, o.Now)
 	n.recv = NewReceiver(n.peers, o.Users, o.Now)
@@ -140,6 +143,21 @@ func (n *Node) OpenStream(ctx context.Context, p peerapi.Peer, req Request) (*we
 
 // Streams holds the streams open now.
 func (n *Node) Streams() *Streams { return n.streams }
+
+// ReplicationStreams holds the replication streams open now, with their
+// own limits (step 9a-2b, D9).
+func (n *Node) ReplicationStreams() *Streams { return n.replStreams }
+
+// ForwardNode sends a node request to a usable peer (Client.ForwardNode).
+func (n *Node) ForwardNode(ctx context.Context, p peerapi.Peer, req NodeRequest) Result {
+	return n.client.ForwardNode(ctx, p, req)
+}
+
+// OpenNodeStream opens a stream on a node route of a usable peer
+// (Client.OpenNodeStream).
+func (n *Node) OpenNodeStream(ctx context.Context, p peerapi.Peer, req NodeRequest) (*websocket.Conn, Result) {
+	return n.client.OpenNodeStream(ctx, p, req)
+}
 
 // PeerHasKey reports whether the peers copy is fresh and the node is a
 // usable peer whose API pin is pin (D5, D9).
@@ -185,6 +203,7 @@ func (n *Node) Run(ctx context.Context) {
 		case <-ctx.Done():
 			n.closeListener()
 			n.streams.stop()
+			n.replStreams.stop()
 			<-done
 			return
 		case <-changed:
@@ -335,6 +354,7 @@ func (n *Node) ensureListener(listen string, key *nodekey.Key) {
 		}
 		_ = l.Close()
 		n.streams.endAll(true)
+		n.replStreams.endAll(true)
 		n.log.Info("node listener closed: the listen address changed", "address", l.Addr().String())
 	}
 	n.mu.Lock()
@@ -372,6 +392,7 @@ func (n *Node) closeListener() {
 		_ = l.Close()
 		// http.Server.Close leaves the streams it accepted open (D11).
 		n.streams.endAll(true)
+		n.replStreams.endAll(true)
 		n.log.Info("node listener closed", "address", l.Addr().String())
 	}
 }
