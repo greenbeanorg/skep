@@ -146,7 +146,7 @@ the cluster ([replication.md](replication.md)). `show` prints the target,
 the interval, the replica on the target (its base and how long ago it was
 received), a copy in progress, and the schedule: the age of the last
 accepted copy and whether it is late, when the next copy is due or why it
-waits, the last failed copy, and, when the next copy will be a full one
+waits (the reason, then why in words), the last failed copy, and, when the next copy will be a full one
 over a ready replica, a note saying why and that it needs room for two
 copies on the target. `set --target NODE` names the target by
 ID or name, `--interval` how often to copy (default `15m`, at least `1m`,

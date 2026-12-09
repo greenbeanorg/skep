@@ -50,8 +50,11 @@ quorum.
 
 The owner's `skep-api` copies each guest it owns with a setting every
 interval, as Skep's own actor `skep:replication`. A copy is due one
-interval after the start of the last copy, whoever started it, and at
-once when there has been none. A copy that is still running when the next
+interval after the start of the last copy, whoever started it. When
+there has been none and none is running, the first scheduled copy comes
+15 seconds after this `skep-api` first saw the setting, so that the
+request that set replication starts the first copy itself and answers
+with its task. A copy that is still running when the next
 is due is not doubled: the next starts when it is due after that one
 ends. At most two scheduled copies run at once on one node, the one due
 longest first. A copy can also be asked for at any time:
@@ -72,15 +75,24 @@ the agent's own record of past copies, so no copy starts before it is
 due, and a copy that was still running is waited for, never doubled or
 cancelled. Restarting the owner's `skep-api` ends a copy in progress
 (the agent's task fails `stream_ended`); the next copy comes at its time.
+For a guest that has no accepted copy yet, "late" and the health check's
+"no accepted copy" count again from the restart, since the time the
+setting was first seen is not stored either.
 
 **Waiting is not failing.** While the owner or the target is in
 maintenance, while the owner has no quorum or its copy of the cluster
 state is not current, while the cluster is below level 2, or while the
 target cannot be used, no copy is started: the guest waits, and the
-schedule looks again every 15 seconds. When the owner's agent is draining
+schedule looks again every 15 seconds. A target that cannot be reached,
+or that answers that it has no quorum or that its copy of the cluster
+state is not current, is a target that cannot be used now
+(`target_unusable`): the guest waits, it is not a failure. When the owner's agent is draining
 (`node_draining`) or the target takes no more streams (`busy`), it tries
 again after a minute. None of these counts as a failure. `skep-api` logs
-one line per guest each time the reason changes.
+one line per guest each time the reason changes, with the reason and why
+in words (for a target, the target's own text). A target that refuses
+for any other reason (for one, it is not the guest's target) is a
+failure.
 
 **After a failure** (the copy's task failed, or the target or the agent
 refused it), the next copy comes one minute after the failed one ended,
@@ -119,12 +131,15 @@ next copy: in 11m20s
   running a minute after the setting was first seen.
 - `next copy` is when the next copy is due, or `waiting (<reason>)` with
   one of the reasons above (`maintenance`, `no_quorum`, `not_current`,
-  `level`, `target_unusable`, `node_draining`, `busy`).
+  `level`, `target_unusable`, `node_draining`, `busy`), followed by why in
+  words, for example
+  `next copy: waiting (target_unusable): node star cannot be reached now: …`.
 - `last run failed` names the newest copy's task and reason when it
   failed, and `failures in a row` how many have failed since the last
   success.
 
-`GET …/replication` answers the same, with these in `schedule`, and is
+`GET …/replication` answers the same, with these in `schedule` (the
+words in `waiting_message`, empty when the guest does not wait), and is
 served without quorum while the node's copy of the cluster state is
 current. When the target cannot be asked, `replica` is null and
 `replica_error` says why.

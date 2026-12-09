@@ -45,13 +45,15 @@
   G<n>"; G1: a replica is destroyed only on an explicit request, never
   because something is absent). The passages it changes are marked
   "Amended (amendment 3)".
-- **Amendment 4 (2026-12-09)** is **Proposed**: step 9a-2c as built,
-  replication on a schedule (the agent's status read, the scheduler in
-  the owner's `skep-api`, `schedule` in `GET …/replication`, the
-  `replication` health check, the refused clear tried again, `GET
-  /replicas` and `DELETE /replicas/{guest_id}`, `skepctl replica`), from
-  the step's fixed decisions D1 to D23. The passages it changes are
-  marked "Amended (amendment 4)".
+- **Amendment 4 (2026-12-09)** is **Accepted** (Andy, 2026-12-09, by
+  sending the prompt of the step 9a-2c review fix and merge run): step
+  9a-2c as built, replication on a schedule (the agent's status read, the
+  scheduler in the owner's `skep-api`, `schedule` in `GET
+  …/replication`, the `replication` health check, the refused clear tried
+  again, `GET /replicas` and `DELETE /replicas/{guest_id}`, `skepctl
+  replica`), from the step's fixed decisions D1 to D23, with the review's
+  fixes H1 to H3 worked in (marked "review fix H<n>"). The passages it
+  changes are marked "Amended (amendment 4)".
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
   (code, documents, library; cited "probe facts X.n"),
@@ -2825,12 +2827,16 @@ and Andy approved four fixes.
   `Stop` takes to mark the service stopped.
 - **G4. `clear_refused`** is its own field of `PUT`'s answer.
 
-## Amendment 4 (2026-12-09, Proposed)
+## Amendment 4 (2026-12-09, Accepted)
 
-**Status: Proposed.** Written with the build of step 9a-2c, replication
-on a schedule, from the step's fixed decisions D1 to D23; the facts it
-rests on are in
-[9a2c-facts-20261209.md](0014-evidence/9a2c-facts-20261209.md).
+**Status: Accepted** (Andy, 2026-12-09, by sending the prompt of the step
+9a-2c review fix and merge run). Written with the build of step 9a-2c,
+replication on a schedule, from the step's fixed decisions D1 to D23,
+then reviewed: the review chat's fixes H1 to H3 are worked in (section 7)
+and marked "review fix H<n>" where they change a passage; H4 is a test,
+H5 answers section 6. The facts it rests on are in
+[9a2c-facts-20261209.md](0014-evidence/9a2c-facts-20261209.md) (section
+12: the review's findings R1 to R5).
 
 ### 1. What step 9a-2c builds
 
@@ -2851,8 +2857,11 @@ rests on are in
   persisted: the agent's tasks are the record, read when a guest is first
   seen, after each run ends, and before a run when the last read is older
   than the interval. A run is due `interval_s` after the start of the
-  last run, whoever started it; at once when there was none; a run still
-  going is not doubled. After a failure (the task failed, or the target
+  last run, whoever started it; a run still going is not doubled. With no
+  finished run and none going, the first scheduled copy is due 15 s after
+  this `skep-api` first saw the setting (**review fix H1**; as built, at
+  once), so that the request that set replication starts the first copy
+  and answers with its task. After a failure (the task failed, or the target
   or the agent refused) the next run is 60 s after its end, doubling with
   each failure in a row, never later than the interval; a success ends
   the doubling. Each run goes through `Run`'s own reservation, check and
@@ -2861,9 +2870,13 @@ rests on are in
   one `skep-api`, the one due longest first; a user's run is not held
   back. Waiting is not failing: a refusal by the check (maintenance, no
   quorum, not current, the target not usable, the level) submits nothing
-  and is looked at again every 15 s; the agent's `node_draining` and the
-  target's `busy` are tried again after 60 s; one log line per guest per
-  change of reason. After a restart the schedule is rebuilt from D1: no
+  and is looked at again every 15 s; so is a target that cannot be asked,
+  or that refuses `no_quorum` or `not_current`, which waits
+  `target_unusable` (**review fix H3**; as built, the target's two
+  refusals counted as failed runs); `not_target` and every other refusal
+  of the target stay failures. The agent's `node_draining` and the
+  target's `busy` are tried again after 60 s. One log line per guest per
+  change of reason, with the error's message (**review fix H2**). After a restart the schedule is rebuilt from D1: no
   copy before it is due, and a task this process did not start is shown
   as the run going, waited for, never cancelled or doubled. A guest gone
   from `ha-read`, or a run refused `not_owner` or `not_found`, is dropped.
@@ -2878,7 +2891,10 @@ rests on are in
   setting): `last_run`, `last_accepted_at`, `age_s`, `late` (older than
   the interval and 60 s, or no accepted copy and none going 60 s after
   the setting was first seen), `next_run_at` (null while one runs or
-  while it waits), `waiting`, `failures_in_a_row`, `next_mode`.
+  while it waits), `waiting`, `waiting_message` (why it waits in words:
+  the message of the error that made it wait, for a target its own text;
+  empty when it does not wait; **review fix H2**), `failures_in_a_row`,
+  `next_mode`.
   `run_task_id` also names a run found after a restart.
 - **D13. The health check `replication`** of `skep-api`, not critical,
   reading the scheduler's memory only (no agent, socket or node call):
@@ -2889,7 +2905,8 @@ rests on are in
   runs in a row; for missing bridges. At most five guests by name, then
   "and N more".
 - **D14.** `skepctl vm|jail replication show` prints the age, late, the
-  next copy or why it waits, the last failed run, a run in progress, and
+  next copy or why it waits (the reason, then its message: review fix
+  H2), the last failed run, a run in progress, and
   the full-copy note when the replica is ready and `next_mode` is `full`.
 - **D15. `GET /replicas`**, `system:read`, node scope, forwardable,
   `?node=`, served without quorum: each replica the node holds with its
@@ -2924,8 +2941,13 @@ rests on are in
 `internal/cluster`, `internal/forward`, the node routes, the envelopes,
 the `replica_ready` rule, the agent's send, receive, sweep, clear and
 discard, `internal/setup`, `cmd/skep-cluster`, `go.mod`. Under `web` only
-the regenerated `schema.d.ts`. Root-run code changed: D1 only (the status
-read, a read of the agent's own tasks and snapshots).
+the regenerated `schema.d.ts`. Root-run code changed: D1 (the status
+read, a read of the agent's own tasks and snapshots) and `plan`
+(`internal/replication/send.go`): `runReplicate`'s computation of the
+run's numbers and mode moved into a function that the status read uses
+too, as a move only (the base's number is appended to the list after the
+membership test instead of before, with the same result; review finding
+R5).
 
 ### 4. What a compromised `skep-api` gains
 
@@ -2949,4 +2971,56 @@ and backups. A
 `skep-api` restart while a copy runs ends that copy (the agent's task
 fails `stream_ended`); the next scheduled copy is a new one, at its
 time.
+
+### 6. Decisions for review
+
+The build run's eight decisions for review were written in its stop
+report, not in this document.
+
+**Answered (review decision H5, Andy, 2026-12-09):** the build run's
+eight decisions for review are accepted as built, with decision 2
+written into `docs/administration/replication.md` as stated behaviour:
+after a restart of `skep-api`, "late" for a guest that has no accepted
+copy, and the health check's "no accepted copy", count again from the
+restart (nothing about the schedule is stored). Its deviations are
+accepted: the bug found by lab case B (the scheduler's calls carried no
+request ID) and fixed in `40be99b` with both gates run again; case C's
+data in two copies; the lab driver's three stops; `--guest-id`; the test
+race fixed in `ee1cbe2`; the gofmt commit.
+
+### 7. The review's fixes (2026-12-09)
+
+The review chat read the non-test diff of `9d22b67`; its findings R1 to
+R5 were checked on the branch (facts section 12; all confirmed) and Andy
+approved the fixes by sending the prompt of the review fix and merge run.
+
+- **H1. A guest's first scheduled copy waits 15 s.** As built, a guest
+  with no finished run was due at once, and the scheduler's long poll
+  woke on the same change as `PUT …/replication`'s wait for the setting:
+  when the scheduler reserved the guest's slot first, the request
+  answered `first_run_refused` `busy` while a copy was in fact running,
+  and that copy's actor was `skep:replication`, not the user. Now such a
+  guest is due 15 s after this `skep-api` first saw its setting. A guest
+  that had a finished run before a restart is due by D4, as before.
+- **H2. A waiting guest says why, in words.** The loop keeps the error's
+  message with the waiting reason: in the log line written when the
+  reason changes, in `schedule.waiting_message`, and after the reason in
+  `skepctl … replication show`. The health check's text is unchanged
+  (the reason only). (As built, the build run's own bug, a request
+  refused before anything was sent, showed only as `waiting:
+  target_unusable`, with no text anywhere.)
+- **H3. A target that refuses `no_quorum` or `not_current` is waiting,
+  not failing:** `target_unusable` with the target's own text, looked at
+  again every 15 s, no failure counted (Andy's decision 5: a node without
+  quorum waits, with the health warning after three intervals).
+  `not_target` and every other refusal of the target stay failures.
+- **H4.** The unit fakes of the agent refuse a caller the agent refuses,
+  and a test shows that a scheduled run's request to the target and a
+  scheduled clear each carry a well-formed request ID and the
+  `skep:replication` caller.
+- Left for later (backlog): after a change of target the age is counted
+  from the last copy to the old target until the new one has a copy
+  (R4); the asking side's errors are nearly all `node_unreachable`, so a
+  refusal made before anything is sent reads as an unreachable node
+  (H2 makes its text visible).
 
