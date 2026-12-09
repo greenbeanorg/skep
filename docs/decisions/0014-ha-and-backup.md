@@ -54,12 +54,16 @@
   replica`), from the step's fixed decisions D1 to D23, with the review's
   fixes H1 to H3 worked in (marked "review fix H<n>"). The passages it
   changes are marked "Amended (amendment 4)".
-- **Amendment 5 (2026-12-09)** is **Proposed**: step 9a-3a as built,
-  backups by hand (the file, the directory, `guest.backup`, the list,
-  restore as a new guest, `skepctl`, the replication scheduler's re-read
-  after a run), from the step's fixed decisions D1 to D27; step 9a-3 is
-  split into 9a-3a and 9a-3b. The passages it changes are marked
-  "Amended (amendment 5)".
+- **Amendment 5 (2026-12-09)** is **Accepted** (Andy, 2026-12-09, by
+  sending the prompt of the step 9a-3a review fix and merge run): step
+  9a-3a as built, backups by hand (the file, the directory,
+  `guest.backup`, the list, restore as a new guest, `skepctl`, the
+  replication scheduler's re-read after a run), from the step's fixed
+  decisions D1 to D27, with the review's fixes J1 and J2 worked in
+  (marked "review fix J<n>"; the health check `backup` is registered at
+  the degraded level, and an upgrade completes on a health degraded by
+  it); step 9a-3 is split into 9a-3a and 9a-3b. The passages it changes
+  are marked "Amended (amendment 5)".
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
   (code, documents, library; cited "probe facts X.n"),
@@ -1831,7 +1835,7 @@ The lease's numbers (B3) are constants, not settings (A11).
 | `ha_lease` | agent | ok; warning while no lease is held and HA guests are owned; critical while ending, and from the first missed answer while HA guests run, with B4's text that they will be fenced and failed over (review fix F3) |
 | `set_aside` | agent | warning, naming each set-aside or before-restore copy |
 | `replication` | agent of the owner (**Amended (amendment 4):** `skep-api` of the owner) | warning for a guest whose replica is older than three intervals; **Amended (amendment 4):** also for three failed runs in a row and for missing bridges, with a cause |
-| `backup` | agent | critical when `backup.directory` fails its check; warning when a daily job failed (**Amended (amendment 5):** reads the last check only; not registered in 9a-3a, amendment 5 section 6) |
+| `backup` | agent | **Amended (amendment 5):** degraded, not critical, when `backup.directory` fails its check (and, from step 9a-3b, when the last daily backup failed); reads the last check only (review fix J1, amendment 5 section 6). Was: critical when `backup.directory` fails its check; warning when a daily job failed |
 | `ha_paused` | `skep-cluster` | warning, naming the dropped hosts |
 | `ha_stranded` | `skep-cluster` (leader) | critical, naming each stranded guest |
 | `stalled` (extended) | `skep-cluster` | also raised by a snapshot refused for its level (backlog line 39) |
@@ -3039,22 +3043,25 @@ approved the fixes by sending the prompt of the review fix and merge run.
   (H2 makes its text visible).
 
 
-## Amendment 5 (2026-12-09, Proposed)
+## Amendment 5 (2026-12-09, Accepted)
 
-**Status: Proposed.** Written with the build of step 9a-3a, backups by
-hand, from the step's fixed decisions D1 to D27 (the review chat's
-choices, which Andy approved by sending the step's prompt). The facts it
-rests on are in
-[9a3a-facts-20261209.md](0014-evidence/9a3a-facts-20261209.md); where a
-fact contradicted a decision, section 6 says so and what was built
-instead.
+**Status: Accepted** (Andy, 2026-12-09, by sending the prompt of the step
+9a-3a review fix and merge run). Written with the build of step 9a-3a,
+backups by hand, from the step's fixed decisions D1 to D27 (the review
+chat's choices, which Andy approved by sending the step's prompt), then
+reviewed: the review's fixes J1 and J2 are worked in (section 9) and
+marked "review fix J<n>" where they change a passage; J3 answers section
+8. The facts it rests on are in
+[9a3a-facts-20261209.md](0014-evidence/9a3a-facts-20261209.md) (section
+13: the review's facts R1 to R4); where a fact contradicted a decision,
+section 6 says so and what was built instead.
 
 ### 1. Step 9a-3 in two steps
 
 - **9a-3a** (this amendment): the file (format 1), the directory and its
   checks, a backup by hand (`guest.backup`), the list of a node's backup
   files, restore **as a new guest** (`guest.restore`), the health check
-  `backup` (section 6: written, not registered), `skepctl`, and the fix of
+  `backup` (section 6: degraded, not critical; review fix J1), `skepctl`, and the fix of
   the replication scheduler's open finding (a user's short copy no pass
   sees).
 - **9a-3b**: restore over the original with its set-aside copy, the
@@ -3199,14 +3206,22 @@ a template stores `template_id` NULL).
 
 ### 6. Facts that changed what was built
 
-- **D19, health `backup`.** A failing agent check makes `skep-setup
-  upgrade` end with exit 4 whatever its level, and a critical one makes
-  `/api/v1/health` answer 503 (facts section 7). By the step's rule that
-  part stopped: the probe is written and tested (it reads the last
-  outcome only) and **not registered** among the agent's checks. The
-  directory check's outcome is in `GET /backups`, `skepctl backup list`
-  and the agent's log. Andy decides the check's level, or the upgrade's
-  rule; registering it is one line.
+- **D19, health `backup`.** As built, a failing agent check made
+  `skep-setup upgrade` end with exit 4 whatever its level, and a critical
+  one makes `/api/v1/health` answer 503 (facts section 7), so the probe
+  was written and tested (it reads the last outcome only) and not
+  registered. **Review fix J1 (Andy's decision of 2026-12-09):** it is
+  registered among the agent's checks as `backup`, **not critical**: a
+  directory that fails its check makes the node's health **degraded**,
+  never unavailable. Why: Skep's health has three levels, `ok`,
+  `degraded` and `unavailable` (facts section 7); `unavailable` means the
+  service cannot serve requests, which a broken backup directory does
+  not cause; a degraded node keeps its 200 on `/api/v1/health`, so a load
+  balancer or a supervisor does not take a working node away; and a
+  broken backup directory is not an incomplete upgrade (review fix J2,
+  section 9). The same level applies to step 9a-3b's "the last daily
+  backup failed". The directory check's outcome is also in `GET
+  /backups`, `skepctl backup list` and the agent's log.
 - **D14 with D16's order.** The restore's rows are inserted unprovisioned
   in the task's submitting transaction, as a create inserts them (facts
   section 9), and are deleted when the task fails before the rename; the
@@ -3235,3 +3250,47 @@ fails, because the jail has no template.
   and each new disk's ID by role, made by the agent at submission when
   it inserts the rows, so that the receive and the start sweep name the
   same datasets the rows do.
+
+**Answered (review decision J3, Andy, 2026-12-09):** the decisions for
+review are accepted as built: the backup ID is the `guest.backup` task's
+ID; the restore task's payload carries the new disk IDs; the name is
+reserved before the agent checks the pool (a refused pool releases it;
+nothing is received); a list of an unsafe directory answers 200 with
+`directory.ok: false` and the check's text. The build run's deviations
+are accepted: the restore's rows inserted unprovisioned at submission
+(the create's form, facts section 9); `no_space` measured after the
+backup snapshot (sizing needs it; the snapshot is dropped); the
+restore's space checked against the file's size; the reading of D11 as
+replication does it (a delete, rollback or disk change cancels the
+backup and goes on); 3,738 non-test Go lines against 2,300 (the review
+chat's estimate was low); the lab's resumed passes D2, E2 and H2.
+
+### 9. The review's fixes (2026-12-09)
+
+The review chat read the facts file, the lab results and the non-test
+diff of `dc3434e`; its facts R1 to R4 were checked on the branch (facts
+section 13; all confirmed) and Andy approved the fixes by sending the
+prompt of the review fix and merge run.
+
+- **J1. The health check `backup` is registered**, not critical (as
+  every agent check but `database`), named by the constant
+  `models.CheckBackup`. Its probe is unchanged: ok when
+  `backup.directory` is empty or its last check passed; the check's text
+  when it is set and its last check failed; it never touches the file
+  system. A failing check makes the node's health `degraded`, and
+  `/api/v1/health` still answers 200 (section 6).
+- **J2. `skep-setup upgrade` accepts a degraded agent health whose
+  failing checks are all among `maintenance` and `backup`**, none
+  critical, and prints one line for each: for maintenance the line it
+  printed before; for backup "agent health: degraded by the backup
+  directory check: accepted; the node's backups and restores are refused
+  until it is fixed (skepctl backup list --node <this node> says why)",
+  with the node's host name. It ends with exit 0. Any other failing
+  check, or a critical one, is still exit 4. Setup still reads no
+  check's text, only names and the critical flag.
+- **J3** answers section 8.
+- Left for later (backlog): a restore whose agent stopped mid-way leaves
+  its rows unprovisioned, a guest to delete, as a create's crash does
+  (R4); a backup-name clash answers before a missing pool, so `restore`
+  without `--name` onto a node without the backup's pool shows only the
+  name.
