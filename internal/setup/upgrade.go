@@ -133,6 +133,9 @@ type Upgrader struct {
 	Importer   Importer
 	LeaderWait time.Duration
 	ImportWait time.Duration
+	// Hostname names this node in what upgrade prints, as the agent
+	// names it; nil means os.Hostname.
+	Hostname func() (string, error)
 
 	// dbPath is the agent's database, from its configuration.
 	dbPath string
@@ -616,10 +619,19 @@ func (u *Upgrader) finish(nctx context.Context, want, dir string, agentAnswered 
 	u.printf("  health: %s\n", health.Status)
 	switch {
 	case health.Status == models.HealthOK:
-	case health.OnlyMaintenance():
+	case health.DegradedOnlyByAcceptedChecks():
 		// A node in maintenance stays in it across the upgrade (D19);
-		// its own check is the only problem (F1 of the fix round).
-		u.printf("  agent health: degraded only by maintenance mode: accepted (the node stays in maintenance)\n")
+		// a backup directory that fails its check refuses backups and
+		// restores only (review fix J2). One line each.
+		for _, p := range health.Problems {
+			switch p.Name {
+			case models.CheckMaintenance:
+				u.printf("  agent health: degraded only by maintenance mode: accepted (the node stays in maintenance)\n")
+			case models.CheckBackup:
+				u.printf("  agent health: degraded by the backup directory check: accepted; the node's backups and restores "+
+					"are refused until it is fixed (skepctl backup list --node %s says why)\n", u.nodeName())
+			}
+		}
 	default:
 		return &UpgradeIncomplete{
 			Problem: fmt.Sprintf("the services restarted at %s, but health is %s (backups in %s)", want, health.Status, dir),
@@ -1251,4 +1263,16 @@ func (u *Upgrader) modulesHint(ctx context.Context) string {
 		return ""
 	}
 	return modulesHint(u.Root, f)
+}
+
+// nodeName is this node's name as the agent gives it (its host name).
+func (u *Upgrader) nodeName() string {
+	name := u.Hostname
+	if name == nil {
+		name = os.Hostname
+	}
+	if n, err := name(); err == nil && n != "" {
+		return n
+	}
+	return "<this node>"
 }
