@@ -137,8 +137,10 @@ func TestStatusCountsFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st := status(t, a, guestA, nil); st.RunningTaskID != task.ID {
-		t.Fatalf("running: %+v", st)
+	// Read without status's listing check: the run takes its snapshot
+	// at the same time.
+	if st, err := a.svc.Status(context.Background(), models.ReplicateRequest{Kind: hostops.OwnerContainer, GuestID: guestA}); err != nil || st.RunningTaskID != task.ID {
+		t.Fatalf("running: %+v %v", st, err)
 	}
 	for registered := false; !registered; {
 		a.svc.mu.Lock()
