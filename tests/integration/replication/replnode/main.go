@@ -14,6 +14,15 @@
 // sqlite3.
 //
 //	sudo ./replnode -replicas
+//
+// With -discard ID it asks this host's agent (as root, on its socket) to
+// discard its replica of guest ID, the agent's own guest.replica.discard,
+// and waits for the task to end (review run of step 9a-2b, case I). The
+// case "node envelope on the discard route" sends POST
+// /node/v1/replicas/{guest}/discard with a node envelope (case J); pick
+// it with -only "discard route".
+//
+//	sudo ./replnode -discard GUEST_ID
 package main
 
 import (
@@ -55,8 +64,16 @@ func main() {
 		dbPath    = flag.String("db", "/var/db/skep/api/api.db", "this host's api.db, opened read-only")
 		only      = flag.String("only", "", "run the cases whose names contain this text")
 		replicas  = flag.Bool("replicas", false, "only print this host's replica records (read from the agent's socket, as root)")
+		discard   = flag.String("discard", "", "only ask this host's agent to discard its replica of this guest ID (as root), and wait for the task")
 	)
 	flag.Parse()
+	if *discard != "" {
+		if err := discardReplica(*discard); err != nil {
+			fmt.Fprintln(os.Stderr, "replnode:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *replicas {
 		if err := printReplicas(); err != nil {
 			fmt.Fprintln(os.Stderr, "replnode:", err)
@@ -138,6 +155,11 @@ func run(target, pin, targetID, originID, clusterID, guest, user, keyDir, dbPath
 			e, _ := forward.SealNode(p.node("GET", vms, 0), key)
 			return p.send("GET", vms, map[string]string{forward.NodeHeader: e})
 		}},
+		{"node envelope on the discard route", "202 or 200 none, or 403 not_owner/not_target by the cluster state", func() (int, string, string, error) {
+			uri := replica + "/discard"
+			e, _ := forward.SealNode(p.node("POST", uri, 0), key)
+			return p.send("POST", uri, map[string]string{forward.NodeHeader: e})
+		}},
 		{"a node envelope signed for another guest", "bad_envelope", func() (int, string, string, error) {
 			e, _ := forward.SealNode(p.node("GET", "/node/v1/replicas/00000000-0000-4000-8000-000000000000", 0), key)
 			return p.send("GET", replica, map[string]string{forward.NodeHeader: e})
@@ -164,8 +186,8 @@ func run(target, pin, targetID, originID, clusterID, guest, user, keyDir, dbPath
 
 const agentSocket = "/var/run/skep/agent.sock"
 
-// printReplicas prints the agent's replica records, one JSON line each.
-func printReplicas() error {
+// agent returns a client of this host's agent with the lab's caller.
+func agent() (context.Context, *agentclient.Client, error) {
 	ctx := agentproto.WithCaller(context.Background(), agentproto.Caller{ActorID: "lab-9a2b", ActorName: "lab-9a2b", RequestID: "replnode"})
 	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", agentSocket)
@@ -173,10 +195,46 @@ func printReplicas() error {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://agent"+agentproto.Prefix+"/health", nil)
 	resp, err := (&http.Client{Transport: tr, Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
-		return err
+		return ctx, nil, err
 	}
 	resp.Body.Close()
 	c, err := agentclient.New(agentclient.Options{SocketPath: agentSocket, Build: resp.Header.Get(agentproto.HeaderAgentVersion), RequestTimeout: 30 * time.Second})
+	return ctx, c, err
+}
+
+// discardReplica submits guest.replica.discard on this host's agent and
+// prints the task when it has ended.
+func discardReplica(guestID string) error {
+	ctx, c, err := agent()
+	if err != nil {
+		return err
+	}
+	t, err := c.DiscardReplica(ctx, guestID)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("guest.replica.discard %s: task %s submitted\n", guestID, t.ID)
+	deadline := time.Now().Add(5 * time.Minute)
+	for {
+		d, err := c.Task(ctx, t.ID)
+		if err == nil && d.Status.Terminal() {
+			b, _ := json.Marshal(d.Task)
+			fmt.Println(string(b))
+			if d.Status != models.TaskSucceeded {
+				return fmt.Errorf("the task ended %s", d.Status)
+			}
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the task did not end within 5 minutes")
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+// printReplicas prints the agent's replica records, one JSON line each.
+func printReplicas() error {
+	ctx, c, err := agent()
 	if err != nil {
 		return err
 	}
