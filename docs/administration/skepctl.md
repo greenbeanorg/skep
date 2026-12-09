@@ -78,6 +78,11 @@ skepctl cluster remove NAME [--cluster-id ID] [--json]
 
 skepctl replica list [--node NODE] [--json]
 skepctl replica discard GUEST_ID [--node NODE] [--guest-id GUEST_ID] [--json]
+
+skepctl vm backup create VM [--node NODE] [--wait] [--json]
+skepctl jail backup create JAIL [--node NODE] [--wait] [--json]
+skepctl backup list [--node NODE] [--json]
+skepctl backup restore BACKUP_ID --node NODE [--name NAME] [--pool POOL] [--wait] [--json]
 ```
 
 - The port defaults to `8443`. Only `https` is accepted.
@@ -172,6 +177,25 @@ only copy of the guest, and asks for the guest's ID typed back on the
 terminal (or takes `--guest-id`); a mismatch sends nothing. It needs
 `ha:manage` and quorum, and is refused `in_use` while the node is the
 guest's replication target.
+
+### Backups
+
+`vm backup create` and `jail backup create` back a guest up now into its
+node's backup directory and print the task; with `--wait` they wait for it
+and print the file's name and size. They need `backup:manage` and work
+without quorum. `backup list` prints the backup files a node's directory
+holds (`--node`, default the node you talk to): one line per file with its
+backup ID, guest name, kind, creation time, size and writing node, then
+unreadable and unfinished files on lines of their own, and the directory's
+state first when its last check failed; it needs `system:read`. `backup
+restore BACKUP_ID --node NODE` restores the file node NODE's directory holds
+as a new guest on that node, named `--name` (default the backup's) in
+`--pool` (default the backup's pool when the node has it), and prints the new
+guest's ID, name and pool and the task; it asks for no confirmation, as it
+changes nothing that exists. It needs `backup:manage`, `vm:write` or
+`container:write`, and quorum. `--over` is refused by the server in this
+version. A refusal prints its reason (for example `directory_unsafe`,
+`no_pool`, `checksum`) and exits 1. See [Backups](backups.md).
 
 ## First login: trusting the server's key
 

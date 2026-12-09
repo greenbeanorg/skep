@@ -121,6 +121,17 @@ backups first (keep them: `-keep 50`).
   `@skep-repl-<n>`, held with the tag `skep-repl`. Remove them with
   `zfs release` and `zfs destroy` if they are not wanted.
 
+## To a 0.3 development build with backups: `backup.directory`
+
+Nothing changes until you set `backup.directory` in `agent.json`; see
+[Backups](../administration/backups.md). There is no `agent.db` migration.
+
+- **Going back** to a build without backups: remove `backup.directory`
+  from `agent.json` first. An older agent refuses to start with a key it
+  does not know.
+- Backup files stay in the directory after going back; an older build
+  neither reads nor deletes them.
+
 ## To step 8f-1 or later: the drain and the cluster-store backup
 
 Nothing to do by hand; one node at a time, as always. In the **first**

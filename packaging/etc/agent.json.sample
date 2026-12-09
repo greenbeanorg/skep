@@ -59,5 +59,8 @@
   },
   "replication": {
     "pool": ""
+  },
+  "backup": {
+    "directory": ""
   }
 }
