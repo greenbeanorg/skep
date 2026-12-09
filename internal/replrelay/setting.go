@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/greenbeanorg/skep/internal/agentproto"
 	"github.com/greenbeanorg/skep/internal/auth"
@@ -79,17 +80,24 @@ func (s *Service) Get(ctx context.Context, kind, guestID string) (models.Replica
 	if r, ok := g.Ready(g.Replication.Target); ok {
 		v.ReplicaReady = &models.ReplicaReadiness{Ready: r.Ready, Base: r.Base, MissingBridges: nonNil(r.MissingBridges)}
 	}
-	p, perr := s.peer(g.Replication.Target)
-	if perr != nil {
+	var base *models.ReplicaBase
+	if p, perr := s.peer(g.Replication.Target); perr != nil {
 		v.ReplicaError = errorBody(perr)
-		return v, nil
-	}
-	r, err := s.targetReplica(ctx, p, guestID)
-	if err != nil {
+	} else if r, err := s.targetReplica(ctx, p, guestID); err != nil {
 		v.ReplicaError = errorBody(err)
-		return v, nil
+	} else {
+		v.Replica = &r
+		if r.State == models.ReplicaReady {
+			base = r.Base
+		}
 	}
-	v.Replica = &r
+	// The schedule (step 9a-2c, D12), and a run found by the status read
+	// (D8).
+	sched, running := s.schedule(ctx, kind, guestID, time.Duration(g.Replication.IntervalS)*time.Second, base)
+	v.Schedule = sched
+	if v.RunTaskID == "" {
+		v.RunTaskID = running
+	}
 	return v, nil
 }
 
@@ -161,7 +169,7 @@ func (s *Service) Set(ctx context.Context, kind, guestID string, req models.Repl
 	out := models.ReplicationSetResult{GuestID: guestID, Outcome: OutcomeUnchanged}
 	if req.Target == nil {
 		if g.Replication == nil {
-			return out, nil
+			return s.clearLeft(ctx, kind, guestID, out), nil
 		}
 		// The target is asked to discard its replica before the off
 		// entry, while it is still the target (review fix G1).
@@ -172,8 +180,9 @@ func (s *Service) Set(ctx context.Context, kind, guestID string, req models.Repl
 		out.Outcome = OutcomeApplied
 		t, err := s.o.Agent.ClearReplication(ctx, models.ReplicationGuest{Kind: kind, GuestID: guestID})
 		if err != nil {
-			s.log.Warn("replication: turned off, but the clear was not submitted", "guest_id", guestID, "error", err)
+			s.log.Warn("replication: turned off, but the clear was not submitted; it is submitted again", "guest_id", guestID, "error", err)
 			out.ClearRefused = errorBody(err)
+			s.RememberClear(kind, guestID)
 			return out, nil
 		}
 		out.TaskID = t.ID
@@ -222,6 +231,27 @@ func (s *Service) Set(ctx context.Context, kind, guestID string, req models.Repl
 	}
 	out.TaskID = t.ID
 	return out, nil
+}
+
+// clearLeft is PUT …/replication off for a guest with no setting (D10):
+// when its node still holds replication snapshots of it (a first clear
+// was refused, or did not finish), the clear is submitted and the answer,
+// still unchanged, carries its task; with none, nothing is submitted.
+// Nothing clears replication snapshots because a setting is absent: only
+// this request does.
+func (s *Service) clearLeft(ctx context.Context, kind, guestID string, out models.ReplicationSetResult) models.ReplicationSetResult {
+	st, err := s.o.Agent.ReplicationStatus(ctx, models.ReplicateRequest{Kind: kind, GuestID: guestID})
+	if err != nil || len(st.Snapshots) == 0 {
+		return out
+	}
+	t, err := s.o.Agent.ClearReplication(ctx, models.ReplicationGuest{Kind: kind, GuestID: guestID})
+	if err != nil {
+		out.ClearRefused = errorBody(err)
+		s.RememberClear(kind, guestID)
+		return out
+	}
+	out.TaskID = t.ID
+	return out
 }
 
 // awaitSetting waits until this node's copy holds the new target, so that

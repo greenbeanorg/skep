@@ -197,6 +197,13 @@ func (s *Service) start(ctx context.Context, pre prepared, kind, guestID string)
 	if err != nil {
 		return models.Task{}, err
 	}
+	return s.submit(ctx, pre, kind, guestID, r)
+}
+
+// submit is the rest of start once the target's base is known: the
+// agent's guest.replicate with that base, and the relay in a goroutine
+// that releases the guest's slot when the task has ended.
+func (s *Service) submit(ctx context.Context, pre prepared, kind, guestID string, r models.TargetReplica) (models.Task, error) {
 	req := models.ReplicateRequest{Kind: kind, GuestID: guestID}
 	if r.State == models.ReplicaReady && r.Base != nil {
 		req.Base = r.Base

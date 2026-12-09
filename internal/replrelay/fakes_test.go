@@ -92,6 +92,8 @@ type fakeAgent struct {
 	err      error
 	clearErr error
 	lastReq  models.ReplicateRequest
+	// statusFn answers the status read; nil answers a guest with no run.
+	statusFn func(req models.ReplicateRequest) (models.ReplicationStatus, error)
 }
 
 func (f *fakeAgent) rec(ctx context.Context, op string) {
@@ -137,6 +139,16 @@ func (f *fakeAgent) DiscardReplica(ctx context.Context, id string) (models.Task,
 func (f *fakeAgent) CheckReplication(ctx context.Context, req models.ReplicationGuest) (models.ReplicationCheck, error) {
 	f.rec(ctx, "CheckReplication")
 	return f.check, nil
+}
+func (f *fakeAgent) ReplicationStatus(ctx context.Context, req models.ReplicateRequest) (models.ReplicationStatus, error) {
+	f.rec(ctx, "ReplicationStatus")
+	f.mu.Lock()
+	fn := f.statusFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(req)
+	}
+	return models.ReplicationStatus{GuestID: req.GuestID, Snapshots: []string{}, NextMode: "full"}, nil
 }
 func (f *fakeAgent) ClearReplication(ctx context.Context, req models.ReplicationGuest) (models.Task, error) {
 	f.rec(ctx, "ClearReplication")

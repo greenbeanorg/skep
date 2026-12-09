@@ -320,17 +320,21 @@ func runServer(ctx context.Context, args []string, e env) error {
 	// waited for like the loops above.
 	repl := replrelay.New(replrelay.Options{Agent: agent, HA: haapi.NewClient(cfg.ClusterSocket), Nodes: node, Quorum: ucopy.Quorum,
 		Audit: func(ctx context.Context, e audit.AccessEntry) { writeAudit(ctx, access, log, e) }, Logger: log})
+	// The owner's scheduler (step 9a-2c) runs beside the upkeep; both are
+	// stopped and waited for before the runs are ended.
 	upkeepCtx, stopUpkeep := context.WithCancel(ctx)
-	upkeepDone := make(chan struct{})
+	upkeepDone, scheduleDone := make(chan struct{}), make(chan struct{})
 	go func() { defer close(upkeepDone); repl.RunUpkeep(upkeepCtx) }()
+	go func() { defer close(scheduleDone); repl.RunSchedule(upkeepCtx) }()
 	defer func() {
 		stopUpkeep()
 		<-upkeepDone
+		<-scheduleDone
 		repl.Stop()
 	}()
 
 	checks := map[string]models.HealthProbe{usercopy.CheckName: ucopy.Health, forward.CheckName: node.Health,
-		maintenance.CheckName: applier.Health}
+		maintenance.CheckName: applier.Health, replrelay.CheckName: repl.Health}
 	if archive != nil {
 		checks[models.CheckAccessAuditArchive] = archive.Health
 	}
