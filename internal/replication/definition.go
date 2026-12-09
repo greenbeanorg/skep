@@ -34,6 +34,10 @@ type Definition struct {
 
 var macRE = regexp.MustCompile(`^[0-9a-f]{2}(:[0-9a-f]{2}){5}$`)
 
+// ParseDefinition parses a definition as the receiver parses a replica's:
+// the backup file's reader uses it too (step 9a-3a, D7).
+func ParseDefinition(raw json.RawMessage) (Definition, error) { return parseDefinition(raw) }
+
 func parseDefinition(raw json.RawMessage) (Definition, error) {
 	var d Definition
 	if len(raw) == 0 {

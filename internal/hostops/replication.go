@@ -213,7 +213,12 @@ func (h *host) SendSize(ctx context.Context, pool string, o Owner, rel string, f
 	if err != nil {
 		return 0, err
 	}
-	// The last line is "size\t<bytes>".
+	return parseSendSize(out)
+}
+
+// parseSendSize reads zfs send -nP's output: the last line is
+// "size\t<bytes>".
+func parseSendSize(out []byte) (int64, error) {
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		if f := strings.Fields(line); len(f) == 2 && f[0] == "size" {
 			return strconv.ParseInt(f[1], 10, 64)
@@ -492,12 +497,23 @@ func (h *host) DestroyReplicaDescendant(ctx context.Context, pool, guestID, name
 // accepted (job 1L, Z2 and Z6): on a volume the filesystem properties are
 // refused, and mountpoint, sharenfs and sharesmb do not exist.
 func receiveArgs(kind, guestID string) ([]string, error) {
+	return receiveArgsWith(kind, propReplicaOf+"="+guestID)
+}
+
+// receiveArgsWith is B7.3's property set with the given properties set
+// too: the replica's skep:replica_of, or a restored guest's owner
+// properties (step 9a-3a, D16).
+func receiveArgsWith(kind string, props ...string) ([]string, error) {
+	var own []string
+	for _, p := range props {
+		own = append(own, "-o", p)
+	}
 	switch kind {
 	case "filesystem":
-		return []string{"receive", "-u", "-o", "canmount=off", "-o", "readonly=on", "-o", "exec=off", "-o", "setuid=off",
-			"-o", "devices=off", "-o", propReplicaOf + "=" + guestID, "-x", "mountpoint", "-x", "sharenfs", "-x", "sharesmb"}, nil
+		args := []string{"receive", "-u", "-o", "canmount=off", "-o", "readonly=on", "-o", "exec=off", "-o", "setuid=off", "-o", "devices=off"}
+		return append(append(args, own...), "-x", "mountpoint", "-x", "sharenfs", "-x", "sharesmb"), nil
 	case "volume":
-		return []string{"receive", "-u", "-o", "readonly=on", "-o", "volmode=none", "-o", propReplicaOf + "=" + guestID}, nil
+		return append([]string{"receive", "-u", "-o", "readonly=on", "-o", "volmode=none"}, own...), nil
 	}
 	return nil, invalid("invalid dataset kind")
 }

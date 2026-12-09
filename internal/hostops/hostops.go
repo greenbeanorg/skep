@@ -50,6 +50,9 @@ type Ops struct {
 	// Repl is replication's ZFS side (ADR 0014 B7); nil in the
 	// development fake, which leaves replication out.
 	Repl Replication
+	// Backup is the ZFS and file side of guest backups (ADR 0014 B12,
+	// step 9a-3a); nil in the development fake.
+	Backup Backup
 }
 
 // ZFS creates, lists, and destroys the datasets of VMs inside the
