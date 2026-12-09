@@ -128,7 +128,7 @@ func TestHealthCheck(t *testing.T) {
 	for i := range 7 {
 		id := fmt.Sprintf("%08d-1111-4222-8333-444444444444", i)
 		g.ha.ans.Guests = append(g.ha.ans.Guests, haapi.Guest{ID: id, Kind: "container", Name: fmt.Sprintf("g%d", i), Owner: smith,
-			Replication: &clusterstate.Replication{Target: star, IntervalS: 60},
+			Replication:  &clusterstate.Replication{Target: star, IntervalS: 60},
 			ReplicaReady: []clusterstate.ReplicaReady{{Target: star, Ready: true, MissingBridges: []string{"b"}}}})
 	}
 	g.at(0)

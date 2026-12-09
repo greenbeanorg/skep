@@ -592,7 +592,7 @@ func TestEveryRouteAcrossThreeNodes(t *testing.T) {
 		"GET /vms/{id}/replication": "VM", "PUT /vms/{id}/replication": "VM", "POST /vms/{id}/replication/run": "VM",
 		"GET /containers/{id}/replication": "Container", "PUT /containers/{id}/replication": "Container",
 		"POST /containers/{id}/replication/run": "Container",
-		"GET /replicas": "NodeReplicas", "DELETE /replicas/{guest_id}": "DiscardLeftOver",
+		"GET /replicas":                         "NodeReplicas", "DELETE /replicas/{guest_id}": "DiscardLeftOver",
 	}
 	bodies := map[string]string{
 		"POST /vms/{id}/actions": `{"action":"stop"}`, "POST /containers/{id}/actions": `{"action":"stop"}`,

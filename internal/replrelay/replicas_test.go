@@ -100,10 +100,14 @@ func TestDiscardLeftOver(t *testing.T) {
 		t.Fatalf("calls %v, callers %+v", calls, callers)
 	}
 	// A guest whose setting names this node again is in use again.
-	r.ha.set(func(x *haapi.Answer) { x.Guests[1].Replication = &clusterstate.Replication{Target: star, IntervalS: 60} })
+	r.ha.set(func(x *haapi.Answer) {
+		x.Guests[1].Replication = &clusterstate.Replication{Target: star, IntervalS: 60}
+	})
 	if _, _, err := r.svc.DiscardLeftOver(ctx, guestB); reasonOf(err) != models.ReasonInUse {
 		t.Fatalf("in use again: %v", err)
 	}
 }
 
-func isNotFound(err error) bool { return err != nil && (err == models.ErrNotFound || reasonOf(err) == "not_found") }
+func isNotFound(err error) bool {
+	return err != nil && (err == models.ErrNotFound || reasonOf(err) == "not_found")
+}
