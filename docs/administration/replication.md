@@ -38,7 +38,9 @@ The target is another member, by node ID or name; the interval is at
 least one minute (default 15 minutes). Setting a new target starts the
 first copy at once, a full copy; later copies are increments from the
 last copy the target holds. If the first copy cannot start, the setting
-stays and the answer says why.
+stays and the answer says why (`first_run_refused`). When the owner is the
+Raft leader the target may not have the new setting yet; the owner asks
+it again for up to 10 seconds before it gives up.
 
 The API: `PUT /api/v1/containers/{id}/replication` (or `/vms/{id}/…`)
 with `{"target": "star", "interval_s": 900}`. It needs `ha:manage` and
@@ -52,7 +54,10 @@ skepctl jail replication run web1 --wait
 ```
 
 (`POST /api/v1/containers/{id}/replication/run`, `ha:manage`, quorum.)
-One copy of a guest runs at a time; a second is refused `busy`.
+One copy of a guest runs at a time; a second is refused `busy`. A node's
+maintenance flag reaches the other nodes' peer lists within about a
+second, so a copy asked within a second of `maintenance on` may still
+start.
 
 ## Looking at it
 
@@ -72,10 +77,39 @@ target cannot be asked, `replica` is null and `replica_error` says why.
 skepctl jail replication off web1
 ```
 
-(`PUT …/replication` with `{"target": null}`.) The owner ends a copy in
-progress and removes the guest's replication snapshots on its node; the
-target discards its replica within a minute. Changing the target to
-another node discards the replica on the old target the same way.
+(`PUT …/replication` with `{"target": null}`.) The owner first asks the
+target to discard its replica, then writes the change, then ends a copy
+in progress and removes the guest's replication snapshots on its node
+(`task_id` is that task; `clear_refused` says why it could not be
+submitted). Changing the target to another node asks the old target to
+discard its replica the same way, before the new setting is written.
+Deleting a VM or a jail that has a replication setting asks its target to
+discard the replica once the delete task is accepted.
+
+**A replica is discarded only when its owner asks for it, never because
+something is missing.** If the target cannot be asked (it is down, or not
+a usable peer) or refuses, the change or the delete goes on, and the
+replica stays on that node: a *left-over replica*. `PUT`'s answer names it
+in `replica_left` (the node's ID and name, the reason, and a text saying
+its copy stays until it is discarded on that node), and `skepctl … off`
+and `set` print it:
+
+```
+web1 is no longer replicated; task 7f3c… removes its replication snapshots
+replica left on star (node_unreachable): the replica on star was not discarded (…): its copy stays until it is discarded on that node
+```
+
+A delete's access-audit entry carries the same `replica_left`. The target
+keeps a left-over replica and logs it once each time its `skep-api`
+starts. A guest whose owner was removed from the cluster (`skep-cluster
+remove --forget-guests`) leaves its replicas on the other members the same
+way: they may be the only copy left. Setting replication to that node
+again takes a left-over replica up again: the next copy, a full one,
+replaces it.
+
+In this development build a left-over replica is discarded by root on its
+node, with the agent's own `guest.replica.discard`; a later step lists and
+discards left-over replicas through the API.
 
 ## When a copy is refused
 
@@ -115,7 +149,9 @@ guest its node owns or is the target of. See the security notes in
 
 The owner's access audit records `replication.set` and `replication.run`
 with the user; the target's records a refused node request
-(`node.refused`, with the asking node) and a replica it discards
-(`replication.replica_discarded`). The agents' audit records each receive
+(`node.refused`, with the asking node) and a discard the owner asked
+(`replication.replica_discard`, with the asking node and the guest); a
+delete's entry on the owner carries `replica_left` when the target was
+not asked or refused. The agents' audit records each receive
 with the origin node and the bytes, and the `guest.replicate`,
 `guest.replication.clear` and `guest.replica.discard` tasks.

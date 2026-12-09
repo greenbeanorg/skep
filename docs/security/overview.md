@@ -503,9 +503,11 @@ procedure in [Joining hosts into a cluster](../administration/cluster.md).
   thing only: a guest's replica. It signs a **node envelope** (header
   `Skep-Node-Envelope`, its own signing prefix, so that neither envelope's
   signature verifies as the other's; twelve fields, no user; 30 s) with
-  its API node key, accepted only on the two node routes under
-  `/node/v1/` (the replica's state and the replica stream), on the node
-  listener only. A request with both envelopes, or with the wrong one for
+  its API node key, accepted only on the three node routes under
+  `/node/v1/` (the replica's state, the replica stream, and the owner's
+  request to discard the replica), on the node listener only. A replica
+  is discarded only on that request, never because the cluster state no
+  longer lists its guest. A request with both envelopes, or with the wrong one for
   its route, is refused `bad_envelope` before any handler. The receiver
   makes the same transport, signature, time and replay checks as for a
   user's request, then asks its `skep-cluster` once: its state must be
@@ -517,7 +519,8 @@ procedure in [Joining hosts into a cluster](../administration/cluster.md).
   each dataset's stream, which protects against corruption, not against a
   compromised `skep-api`. **What a compromised `skep-api` can do grows:**
   it can read and write the replicas of the guests its node owns or is
-  the target of, set or turn off the replication of its node's guests,
+  the target of, ask the target of a guest its node owns to discard that
+  replica, set or turn off the replication of its node's guests,
   and say a replica on its node is ready when it is not (activation, in a
   later release, must check the replica itself). It can reach no other
   guest and no user route with a node envelope.

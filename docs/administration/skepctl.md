@@ -145,7 +145,12 @@ received) and a copy in progress. `set --target NODE` names the target by
 ID or name, `--interval` how often to copy (default `15m`, at least `1m`,
 whole seconds), and starts the first copy at once; setting the same
 target and interval again changes nothing. `off` stops replicating the
-guest and removes its replication snapshots on its node. `run` copies it
+guest and removes its replication snapshots on its node. `off`, and `set`
+with another target, first ask the old target to discard its replica;
+when it could not be asked or refused, they print `replica left on NODE
+(REASON): …`, and the copy stays on that node until it is discarded
+there. When the clear of the snapshots could not be submitted, `off`
+prints `its replication snapshots were not cleared: CODE: …`. `run` copies it
 now; with `--wait` it waits for the copy and exits as the task ended.
 `set`, `off` and `run` need the `ha:manage` permission and quorum; `show`
 needs the guest's read permission. A refusal prints its reason (for

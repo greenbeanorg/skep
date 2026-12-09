@@ -1490,7 +1490,20 @@ and moves the stream itself (`internal/replrelay`).
 The node routes on 8445, the node envelope and the relay are `skep-api`'s
 (`internal/forward/nodeenvelope.go`, `internal/api/node.go`,
 `internal/replrelay`); they read `ha-read` once per request and per
-stream check, and write nothing but through `ha-write`.
+stream check, and write nothing but through `ha-write`. The node routes,
+each behind the node receiver's checks, D7 (one fresh `ha-read`: current,
+the asking node owns the guest, this node is its target) and the quorum
+gate:
+
+| Route | Asked by | Does |
+|---|---|---|
+| `GET /node/v1/replicas/{guest_id}` | the owner, before a copy | the replica's state, base, received-at, bytes and missing bridges, or `none` |
+| `GET /node/v1/replicas/{guest_id}/receive` | the owner, for a copy | the replica stream, relayed to this node's agent as `skep:replication` |
+| `POST /node/v1/replicas/{guest_id}/discard` | the owner, before turning replication off or changing the target, and after its agent accepted a delete (review fix G1) | submits `guest.replica.discard` as `skep:replication` with the origin: 202 and the task, or 200 state `none`; audited `replication.replica_discard` with the origin |
+
+No other path discards a replica through `skep-api`: the target's upkeep
+writes `replica_ready` only and keeps a left-over replica (one the cluster
+state does not make this node's target), logging it once per start.
 
 ## Step 8d-1: the guest inventory
 
