@@ -158,6 +158,8 @@ var (
 		"POST /containers", "GET /storage/pools", "GET /storage/datasets", "GET /storage/media", "GET /metrics",
 		"GET /storage/template-sources", "GET /storage/templates", "POST /storage/templates", "GET /storage/templates/{id}",
 		"DELETE /storage/templates/{id}",
+		// The replicas a node holds (step 9a-2c, D15, D16).
+		"GET /replicas", "DELETE /replicas/{guest_id}",
 	}
 	d1Path = []string{"GET /nodes/{id}/hardware"}
 )
@@ -173,7 +175,7 @@ func TestRouteScopes(t *testing.T) {
 			want[k] = sc
 		}
 	}
-	if len(want) != 46 { // 8 + 9 + 15 new, the six of step 8e-1, the hardware route, the console, six replication routes
+	if len(want) != 48 { // 8 + 9 + 15 new, the six of step 8e-1, the hardware route, the console, six replication routes, two replica routes
 		t.Fatalf("%d routes listed", len(want))
 	}
 	nodeHandler, recv, _, _ := nodeRig(t, shared(t), true)
@@ -221,7 +223,7 @@ func TestRouteScopes(t *testing.T) {
 
 // concretePath is a route's path with IDs filled in.
 func concretePath(rt route) string {
-	return Prefix + strings.NewReplacer("{id}", fwGuest, "{sid}", fwSnap, "{name}", "x").Replace(rt.path)
+	return Prefix + strings.NewReplacer("{id}", fwGuest, "{guest_id}", fwGuest, "{sid}", fwSnap, "{name}", "x").Replace(rt.path)
 }
 
 // D30: the node parameter.
@@ -548,7 +550,7 @@ func TestNodeHandlerWithoutQuorum(t *testing.T) {
 			}
 		}
 	}
-	if needs != 21 { // with the four replication writes (step 9a-2b)
+	if needs != 22 { // with the four replication writes (step 9a-2b) and the replica discard (step 9a-2c)
 		t.Errorf("%d forwardable routes need quorum", needs)
 	}
 	for _, c := range []struct {
@@ -618,7 +620,7 @@ func TestOriginGateOnForwardableRoutes(t *testing.T) {
 			gated = append(gated, rt)
 		}
 	}
-	if len(gated) != 21 { // with the four replication writes (step 9a-2b)
+	if len(gated) != 22 { // with the four replication writes (step 9a-2b) and the replica discard (step 9a-2c)
 		t.Fatalf("%d routes", len(gated))
 	}
 	// With quorum and a normal session each is forwarded.

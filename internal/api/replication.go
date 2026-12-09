@@ -30,6 +30,10 @@ type Replication interface {
 	// once it is accepted; nil when the target took it.
 	ReplicationTarget(ctx context.Context, guestID string) (string, error)
 	AskDiscard(ctx context.Context, target, guestID string) *models.ReplicaLeft
+	// NodeReplicas and DiscardLeftOver are GET /replicas and DELETE
+	// /replicas/{guest_id} (step 9a-2c, D15, D16).
+	NodeReplicas(ctx context.Context, names map[string]string) (models.NodeReplicaList, error)
+	DiscardLeftOver(ctx context.Context, guestID string) (models.Task, models.Replica, error)
 }
 
 // deleteReplica is a delete route's part of review fix G1: before the
