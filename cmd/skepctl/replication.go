@@ -160,7 +160,8 @@ const fullCopyNote = "the next copy will be a full copy: this node no longer hol
 	"A full copy needs room for two copies on the target."
 
 // printSchedule prints the schedule part of replication show: the age of
-// the replica, whether it is late, the next copy or why it waits, the
+// the replica, whether it is late, the next copy or why it waits (the
+// reason, then its message), the
 // last failed run, and the full-copy note.
 func printSchedule(w io.Writer, v models.ReplicationView, now time.Time) {
 	sc := v.Schedule
@@ -179,6 +180,8 @@ func printSchedule(w io.Writer, v models.ReplicationView, now time.Time) {
 	}
 	switch {
 	case v.RunTaskID != "":
+	case sc.Waiting != "" && sc.WaitingMessage != "":
+		fmt.Fprintf(w, "next copy: waiting (%s): %s\n", clean(sc.Waiting), clean(sc.WaitingMessage))
 	case sc.Waiting != "":
 		fmt.Fprintf(w, "next copy: waiting (%s)\n", clean(sc.Waiting))
 	case sc.NextRunAt != nil:

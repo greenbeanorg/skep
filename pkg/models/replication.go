@@ -263,7 +263,8 @@ const MaxFailuresCounted = 10
 // 9a-2c, D12): the last run, when the last accepted copy's snapshot was
 // taken and its age by this node's clock, whether the replica is late,
 // when the next copy is due (null while one runs or the guest waits), why
-// it waits, the failures in a row and the mode of the next copy.
+// it waits and in words (empty when it does not wait), the failures in a
+// row and the mode of the next copy.
 type ReplicationSchedule struct {
 	LastRun        *ReplicationRun `json:"last_run"`
 	LastAcceptedAt *time.Time      `json:"last_accepted_at"`
@@ -271,6 +272,7 @@ type ReplicationSchedule struct {
 	Late           bool            `json:"late"`
 	NextRunAt      *time.Time      `json:"next_run_at"`
 	Waiting        string          `json:"waiting"`
+	WaitingMessage string          `json:"waiting_message"`
 	FailuresInARow int             `json:"failures_in_a_row"`
 	NextMode       string          `json:"next_mode"`
 }

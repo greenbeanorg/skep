@@ -33,11 +33,11 @@ func (s *Service) schedule(ctx context.Context, kind, guestID string, interval t
 	if p != nil {
 		firstSeen = p.firstSeen
 		out.FailuresInARow += p.refusals
-		out.Waiting = p.waiting
+		out.Waiting, out.WaitingMessage = p.waiting, p.waitMsg
 		running = running || p.found != ""
 	}
 	if s.skip != "" {
-		out.Waiting = s.skip
+		out.Waiting, out.WaitingMessage = s.skip, waitText(s.skip)
 	}
 	if a := st.LastAccepted; a != nil && a.StartedAt != nil {
 		at := *a.StartedAt
@@ -115,24 +115,32 @@ func (s *Service) cause(p *planned) string {
 	if why == "" {
 		why = p.waiting
 	}
-	switch why {
-	case WaitNoQuorum:
-		return " (this node has no quorum)"
-	case WaitNotCurrent:
-		return " (this node's copy of the cluster state is not current)"
-	case WaitLevel:
-		return " (the cluster is below feature level 2)"
-	case WaitMaintenance:
-		return " (the guest's node or its target is in maintenance)"
-	case WaitTargetUnusable:
-		return " (the target cannot be used now)"
-	case WaitDraining:
-		return " (this node's agent is draining or in maintenance)"
-	case WaitBusy:
-		return " (busy)"
+	if t := waitText(why); t != "" {
+		return " (" + t + ")"
 	}
 	if p.fails() > 0 && p.reason != "" {
 		return " (the last run failed: " + p.reason + ")"
+	}
+	return ""
+}
+
+// waitText is a waiting reason in words.
+func waitText(why string) string {
+	switch why {
+	case WaitNoQuorum:
+		return "this node has no quorum"
+	case WaitNotCurrent:
+		return "this node's copy of the cluster state is not current"
+	case WaitLevel:
+		return "the cluster is below feature level 2"
+	case WaitMaintenance:
+		return "the guest's node or its target is in maintenance"
+	case WaitTargetUnusable:
+		return "the target cannot be used now"
+	case WaitDraining:
+		return "this node's agent is draining or in maintenance"
+	case WaitBusy:
+		return "busy"
 	}
 	return ""
 }

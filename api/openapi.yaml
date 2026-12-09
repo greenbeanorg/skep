@@ -4792,7 +4792,7 @@ components:
           type: string
     ReplicationSchedule:
       type: object
-      required: [last_run, last_accepted_at, age_s, late, next_run_at, waiting, failures_in_a_row, next_mode]
+      required: [last_run, last_accepted_at, age_s, late, next_run_at, waiting, waiting_message, failures_in_a_row, next_mode]
       properties:
         last_run:
           nullable: true
@@ -4825,7 +4825,14 @@ components:
           description: |
             Why the next copy waits, or empty: `maintenance`, `no_quorum`,
             `not_current`, `level`, `target_unusable`, `node_draining`,
-            `busy`.
+            `busy`. A target that cannot be reached, or that refuses
+            without quorum or not current, is `target_unusable`.
+        waiting_message:
+          type: string
+          description: |
+            Why the next copy waits, in words: the message of the error
+            that made it wait (for a target, the target's own text), or
+            empty when it does not wait.
         failures_in_a_row:
           type: integer
           description: Failed copies since the last success (cancelled is not a failure); at most 10 are counted.

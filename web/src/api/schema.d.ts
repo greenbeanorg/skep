@@ -2806,9 +2806,16 @@ export interface components {
             /**
              * @description Why the next copy waits, or empty: `maintenance`, `no_quorum`,
              *     `not_current`, `level`, `target_unusable`, `node_draining`,
-             *     `busy`.
+             *     `busy`. A target that cannot be reached, or that refuses
+             *     without quorum or not current, is `target_unusable`.
              */
             waiting: string;
+            /**
+             * @description Why the next copy waits, in words: the message of the error
+             *     that made it wait (for a target, the target's own text), or
+             *     empty when it does not wait.
+             */
+            waiting_message: string;
             /** @description Failed copies since the last success (cancelled is not a failure); at most 10 are counted. */
             failures_in_a_row: number;
             /**

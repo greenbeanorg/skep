@@ -106,6 +106,32 @@ func (f *fakeAgent) rec(ctx context.Context, op string) {
 	f.mu.Unlock()
 }
 
+// callerOf returns the callers of op's calls.
+func (f *fakeAgent) callerOf(op string) []agentproto.Caller {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []agentproto.Caller
+	for i, c := range f.calls {
+		if c == op {
+			out = append(out, f.callers[i])
+		}
+	}
+	return out
+}
+
+// refuse is what the agent refuses of a caller (agentproto.Caller.Validate):
+// no actor, or a field of the wrong shape (review fix H4).
+func refuse(ctx context.Context) error {
+	c, ok := agentproto.CallerFrom(ctx)
+	if !ok {
+		return &models.Error{Code: models.CodeInvalidRequest, Message: "fake agent: no caller"}
+	}
+	if err := c.Validate(); err != nil {
+		return &models.Error{Code: models.CodeInvalidRequest, Message: "fake agent: " + err.Error()}
+	}
+	return nil
+}
+
 func (f *fakeAgent) take() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -116,6 +142,9 @@ func (f *fakeAgent) take() []string {
 
 func (f *fakeAgent) Replicate(ctx context.Context, req models.ReplicateRequest) (models.Task, error) {
 	f.rec(ctx, "Replicate")
+	if err := refuse(ctx); err != nil {
+		return models.Task{}, err
+	}
 	f.mu.Lock()
 	f.lastReq = req
 	f.mu.Unlock()
@@ -154,6 +183,9 @@ func (f *fakeAgent) ReplicationStatus(ctx context.Context, req models.ReplicateR
 }
 func (f *fakeAgent) ClearReplication(ctx context.Context, req models.ReplicationGuest) (models.Task, error) {
 	f.rec(ctx, "ClearReplication")
+	if err := refuse(ctx); err != nil {
+		return models.Task{}, err
+	}
 	if f.clearErr != nil {
 		return models.Task{}, f.clearErr
 	}

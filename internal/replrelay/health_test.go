@@ -89,6 +89,7 @@ func TestHealthCheck(t *testing.T) {
 		return forward.Result{Err: forward.Unreachable(peer(star, "star"), "connection refused")}
 	}
 	n.at(0)
+	n.at(15) // the first try (FirstAfter)
 	if text := n.probe(179); text != "" {
 		t.Fatalf("before three intervals: %q", text)
 	}

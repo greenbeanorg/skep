@@ -173,8 +173,11 @@ func (s *schedRig) want(step string, want ...string) {
 // doubling.
 func TestScheduleTimes(t *testing.T) {
 	s := newSchedRig(t, 60, true)
+	// A run before t0, so that the first run is due at 0 by D4 (a guest
+	// with no finished run waits FirstAfter: TestScheduleFirstCopyWaits).
+	s.accepted(-60)
 	s.at(0)
-	s.want("no run yet: due at once", "a@0 skep:replication")
+	s.want("the interval after the last run", "a@0 skep:replication")
 	s.finish(guestA, 5, models.TaskSucceeded, "")
 	s.at(10)
 	s.at(59)
@@ -418,6 +421,7 @@ func TestScheduleWaiting(t *testing.T) {
 		}, WaitDraining, 60, true},
 	} {
 		s := newSchedRig(t, 60, false)
+		s.accepted(-60) // due at 0 by D4
 		c.set(s)
 		why, fails, tried, submitted := s.waits(0)
 		if why != c.why || fails != 0 || !tried || submitted != c.submit {
@@ -438,6 +442,7 @@ func TestScheduleWaiting(t *testing.T) {
 	// A cancelled run is not a failure: the next is due an interval after
 	// its start.
 	s := newSchedRig(t, 60, true)
+	s.accepted(-60)
 	s.at(0)
 	s.want("first", "a@0 skep:replication")
 	s.finish(guestA, 3, models.TaskCancelled, "")
@@ -467,6 +472,7 @@ func TestScheduleWaiting(t *testing.T) {
 	// A run refused not_owner (a delete within the answer's lifetime) is
 	// dropped.
 	r := newSchedRig(t, 60, false)
+	r.accepted(-60)
 	r.agent.err = models.ReplicationRefused(models.ReasonNotFound, "gone", nil)
 	if why, _, _, _ := r.waits(0); why != "dropped" {
 		t.Fatalf("not found: %q", why)

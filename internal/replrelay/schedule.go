@@ -33,6 +33,11 @@ const (
 	ClearEvery = 60 * time.Second
 	// LateAfter is the slack before a replica counts as late (D12).
 	LateAfter = 60 * time.Second
+	// FirstAfter is how long after this skep-api first saw a guest's
+	// setting its first scheduled copy waits when it has no finished run
+	// and none going, so that the request that set replication starts the
+	// first copy and answers with its task (review fix H1).
+	FirstAfter = 15 * time.Second
 	// MaxScheduledRuns is how many runs may go in this skep-api before the
 	// scheduler starts none (D6): the agent's limit, so that its third-run
 	// refusal is never caused by the scheduler.
@@ -69,11 +74,11 @@ type planned struct {
 	lastStart, lastEnd, refusedAt time.Time
 	refusals                      int
 	reason                        string
-	// waiting is D7's reason, until waitUntil; logged the reason last
-	// logged.
-	waiting   string
-	waitUntil time.Time
-	logged    string
+	// waiting is D7's reason, until waitUntil, with the error's message
+	// (review fix H2); logged the reason last logged.
+	waiting, waitMsg string
+	waitUntil        time.Time
+	logged           string
 	// found is an unfinished guest.replicate this process did not start
 	// (D8); inRun says a run of this process was going at the last look.
 	found string
@@ -105,6 +110,10 @@ func (p *planned) due() (time.Time, bool) {
 		if p.lastEnd.After(d) && p.interval > 0 {
 			d = p.lastStart.Add((p.lastEnd.Sub(p.lastStart)/p.interval + 1) * p.interval)
 		}
+	default:
+		// No finished run: FirstAfter after the setting was first seen
+		// here (review fix H1).
+		d = p.firstSeen.Add(FirstAfter)
 	}
 	if p.waitUntil.After(d) {
 		d = p.waitUntil
@@ -407,14 +416,15 @@ func (s *Service) reserveScheduled(guestID string) error {
 
 // launch is a scheduled run once its slot is reserved (D5): Run's check,
 // the target's base and the submission, as a user's run. A target that
-// cannot be asked is told apart from one that refused. On an error the
+// cannot be asked, or that refuses without quorum or not current (review
+// fix H3), is told apart from one that refused otherwise. On an error the
 // slot is released.
 func (s *Service) launch(ctx context.Context, kind, guestID string) (models.Task, error) {
 	pre, err := s.check(ctx, kind, guestID)
 	var t models.Task
 	if err == nil {
 		var r models.TargetReplica
-		if r, err = s.targetBase(ctx, pre.target, guestID); err != nil && refusalReason(err) == "" {
+		if r, err = s.targetBase(ctx, pre.target, guestID); err != nil && targetWaits(refusalReason(err)) {
 			err = targetUnreachable{err}
 		} else if err == nil {
 			t, err = s.submit(ctx, pre, kind, guestID, r)
@@ -426,7 +436,16 @@ func (s *Service) launch(ctx context.Context, kind, guestID string) (models.Task
 	return t, err
 }
 
-// targetUnreachable is a target that could not be asked for its base.
+// targetWaits says whether a target's answer to the ask for its base
+// makes the guest wait: no answer at all, or the target's refusal without
+// quorum or not current (review fix H3). not_target and every other
+// refusal are failures.
+func targetWaits(reason string) bool {
+	return reason == "" || reason == WaitNoQuorum || reason == ReasonNotCurrent
+}
+
+// targetUnreachable is a target that could not be asked for its base, or
+// that cannot answer now.
 type targetUnreachable struct{ err error }
 
 func (e targetUnreachable) Error() string { return e.err.Error() }
@@ -483,7 +502,7 @@ func (s *Service) launched(id string, t models.Task, err error) {
 	}
 	if err == nil {
 		p.inRun, p.lastStart, p.waitUntil = true, now, time.Time{}
-		s.wait(p, id, "")
+		s.wait(p, id, "", "")
 		s.log.Debug("replication schedule: a copy started", "guest_id", id, "task_id", t.ID)
 		return
 	}
@@ -498,18 +517,19 @@ func (s *Service) launched(id string, t models.Task, err error) {
 			every = RetryAfter
 		}
 		p.waitUntil = now.Add(every)
-		s.wait(p, id, why)
+		s.wait(p, id, why, errText(err))
 	default:
 		p.refusals++
 		p.refusedAt, p.lastEnd, p.reason, p.waitUntil = now, now, why, time.Time{}
-		s.wait(p, id, "")
+		s.wait(p, id, "", "")
 		s.log.Warn("replication schedule: a copy was refused", "guest_id", id, "reason", why, "error", err)
 	}
 }
 
-// wait sets a guest's waiting reason and logs one line per change (D7).
-func (s *Service) wait(p *planned, id, why string) {
-	p.waiting = why
+// wait sets a guest's waiting reason and its message, and logs one line,
+// with the message, per change of the reason (D7, review fix H2).
+func (s *Service) wait(p *planned, id, why, msg string) {
+	p.waiting, p.waitMsg = why, msg
 	if why == p.logged {
 		return
 	}
@@ -518,7 +538,17 @@ func (s *Service) wait(p *planned, id, why string) {
 		s.log.Info("replication schedule: the guest no longer waits", "guest_id", id)
 		return
 	}
-	s.log.Info("replication schedule: a due copy waits", "guest_id", id, "reason", why)
+	s.log.Info("replication schedule: a due copy waits", "guest_id", id, "reason", why, "message", msg)
+}
+
+// errText is an error's message in words: a Skep error's message, else
+// the error's text.
+func errText(err error) string {
+	var me *models.Error
+	if errors.As(err, &me) && me.Message != "" {
+		return me.Message
+	}
+	return err.Error()
 }
 
 // RememberClear keeps a clear that could not be submitted, to submit it

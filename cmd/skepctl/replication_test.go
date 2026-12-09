@@ -116,3 +116,23 @@ func TestJailReplicationCommands(t *testing.T) {
 		}
 	}
 }
+
+// Review fix H2: show prints the waiting reason, then its message; the
+// reason alone when there is no message.
+func TestPrintScheduleWaitingMessage(t *testing.T) {
+	now := time.Now()
+	for _, c := range []struct {
+		sc   models.ReplicationSchedule
+		want string
+	}{
+		{models.ReplicationSchedule{Waiting: "target_unusable", WaitingMessage: "node star cannot be reached now: connection refused; nothing was sent"},
+			"next copy: waiting (target_unusable): node star cannot be reached now: connection refused; nothing was sent\n"},
+		{models.ReplicationSchedule{Waiting: "busy"}, "next copy: waiting (busy)\n"},
+	} {
+		var b strings.Builder
+		printSchedule(&b, models.ReplicationView{Schedule: &c.sc}, now)
+		if b.String() != c.want {
+			t.Errorf("printed %q, want %q", b.String(), c.want)
+		}
+	}
+}
