@@ -99,6 +99,7 @@ Virtual machines:
   vm snapshot list | create | rollback | delete
                                              see "skepctl vm snapshot"
   vm replication show | set | off | run      see "skepctl vm replication"
+  vm backup create VM [--wait]               back the VM up now; see "skepctl vm backup"
 
 Jails:
   jail list | show JAIL | create -f FILE | start JAIL | stop JAIL [--timeout S]
@@ -109,6 +110,7 @@ Jails:
   jail snapshot list | create | rollback | delete
                                              see "skepctl jail snapshot"
   jail replication show | set | off | run    see "skepctl jail replication"
+  jail backup create JAIL [--wait]           back the jail up now; see "skepctl jail backup"
 
 Cluster:
   cluster show [--json]                      this node's view of its cluster
@@ -120,6 +122,11 @@ Cluster:
 Replicas:
   replica list [--node NODE]                 the replicas a node holds, with their role
   replica discard GUEST_ID [--node NODE]     discard a left-over replica (asks for the guest ID)
+
+Backups:
+  backup list [--node NODE]                  the backup files a node's directory holds
+  backup restore BACKUP_ID --node NODE [--name NAME] [--pool POOL]
+                                             restore a backup as a new guest; see "skepctl backup"
 
 Every command takes --server; without it, the server of the last login is used.
 NODE is another node of the cluster, by node ID or name, which the server asks
@@ -151,6 +158,8 @@ func run(ctx context.Context, args []string, e env) error {
 		return cmdJail(ctx, args[1:], e)
 	case "cluster":
 		return cmdCluster(ctx, args[1:], e)
+	case "backup":
+		return cmdBackup(ctx, args[1:], e)
 	case "replica":
 		return cmdReplica(ctx, args[1:], e)
 	case "version", "-version", "--version":
