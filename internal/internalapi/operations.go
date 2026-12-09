@@ -111,6 +111,8 @@ var Operations = []Operation{
 	// guest.replication.clear.
 	{"replication-check", http.MethodPost, "/replications/check", true, true, partReplicas},
 	{"replication-clear", http.MethodPost, "/replications/clear", true, true, partReplicas},
+	// Step 9a-2c, D1: the status read, open as the check is.
+	{"replication-status", http.MethodPost, "/replications/status", true, true, partReplicas},
 	{"replication-send", http.MethodGet, "/replications/{task_id}/send", true, true, partReplicas},
 	{"replicas-list", http.MethodGet, "/replicas", true, true, partReplicas},
 	{"replica-get", http.MethodGet, "/replicas/{id}", true, true, partReplicas},

@@ -240,6 +240,7 @@ test checks this table against the code.
 | `replication-create` | `POST /internal/v1/replications` | yes | yes |
 | `replication-check` | `POST /internal/v1/replications/check` | yes | yes |
 | `replication-clear` | `POST /internal/v1/replications/clear` | yes | yes |
+| `replication-status` | `POST /internal/v1/replications/status` | yes | yes |
 | `replication-send` | `GET /internal/v1/replications/{task_id}/send` | yes | yes |
 | `replicas-list` | `GET /internal/v1/replicas` | yes | yes |
 | `replica-get` | `GET /internal/v1/replicas/{id}` | yes | yes |

@@ -246,6 +246,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		NodeID:  nodeID,
 		Pool:    cfg.Replication.Pool,
 		Bridges: cfg.Network.Bridges,
+		History: database.NewTaskStore(db),
 		Logger:  log,
 	})
 	for _, def := range replicas.Definitions() {
