@@ -106,7 +106,7 @@ func newNode(t *testing.T, name string) *node {
 		store:  &testStore{ReplicaStore: database.NewReplicaStore(db), owned: map[string]bool{}, macs: map[string]bool{}},
 		guests: fakeGuests{containers: map[string]models.Container{}, vms: map[string]models.VM{}}}
 	n.opts = Options{Engine: engine, Ops: hostops.Ops{Conf: conf, Repl: n.zfs}, Store: n.store, Guests: n.guests,
-		Audit: database.NewAuditLog(db), NodeID: nodeID, Pool: pool, Bridges: []string{"bridge0"}, Logger: quiet()}
+		Audit: database.NewAuditLog(db), NodeID: nodeID, Pool: pool, Bridges: []string{"bridge0"}, History: database.NewTaskStore(db), Logger: quiet()}
 	n.svc = New(n.opts)
 	for _, d := range n.svc.Definitions() {
 		if err := engine.Register(d); err != nil {

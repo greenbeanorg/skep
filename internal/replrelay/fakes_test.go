@@ -2,6 +2,8 @@ package replrelay
 
 import (
 	"context"
+	"fmt"
+	"github.com/greenbeanorg/skep/internal/httpkit"
 	"io"
 	"log/slog"
 	"net/http"
@@ -92,6 +94,8 @@ type fakeAgent struct {
 	err      error
 	clearErr error
 	lastReq  models.ReplicateRequest
+	// statusFn answers the status read; nil answers a guest with no run.
+	statusFn func(req models.ReplicateRequest) (models.ReplicationStatus, error)
 }
 
 func (f *fakeAgent) rec(ctx context.Context, op string) {
@@ -100,6 +104,32 @@ func (f *fakeAgent) rec(ctx context.Context, op string) {
 	f.calls = append(f.calls, op)
 	f.callers = append(f.callers, c)
 	f.mu.Unlock()
+}
+
+// callerOf returns the callers of op's calls.
+func (f *fakeAgent) callerOf(op string) []agentproto.Caller {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []agentproto.Caller
+	for i, c := range f.calls {
+		if c == op {
+			out = append(out, f.callers[i])
+		}
+	}
+	return out
+}
+
+// refuse is what the agent refuses of a caller (agentproto.Caller.Validate):
+// no actor, or a field of the wrong shape (review fix H4).
+func refuse(ctx context.Context) error {
+	c, ok := agentproto.CallerFrom(ctx)
+	if !ok {
+		return &models.Error{Code: models.CodeInvalidRequest, Message: "fake agent: no caller"}
+	}
+	if err := c.Validate(); err != nil {
+		return &models.Error{Code: models.CodeInvalidRequest, Message: "fake agent: " + err.Error()}
+	}
+	return nil
 }
 
 func (f *fakeAgent) take() []string {
@@ -112,6 +142,9 @@ func (f *fakeAgent) take() []string {
 
 func (f *fakeAgent) Replicate(ctx context.Context, req models.ReplicateRequest) (models.Task, error) {
 	f.rec(ctx, "Replicate")
+	if err := refuse(ctx); err != nil {
+		return models.Task{}, err
+	}
 	f.mu.Lock()
 	f.lastReq = req
 	f.mu.Unlock()
@@ -138,8 +171,21 @@ func (f *fakeAgent) CheckReplication(ctx context.Context, req models.Replication
 	f.rec(ctx, "CheckReplication")
 	return f.check, nil
 }
+func (f *fakeAgent) ReplicationStatus(ctx context.Context, req models.ReplicateRequest) (models.ReplicationStatus, error) {
+	f.rec(ctx, "ReplicationStatus")
+	f.mu.Lock()
+	fn := f.statusFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(req)
+	}
+	return models.ReplicationStatus{GuestID: req.GuestID, Snapshots: []string{}, NextMode: "full"}, nil
+}
 func (f *fakeAgent) ClearReplication(ctx context.Context, req models.ReplicationGuest) (models.Task, error) {
 	f.rec(ctx, "ClearReplication")
+	if err := refuse(ctx); err != nil {
+		return models.Task{}, err
+	}
 	if f.clearErr != nil {
 		return models.Task{}, f.clearErr
 	}
@@ -191,6 +237,11 @@ func (f *fakeNodes) PeerHasKey(string, string) bool {
 	return !f.noKey
 }
 func (f *fakeNodes) ForwardNode(_ context.Context, p peerapi.Peer, req forward.NodeRequest) forward.Result {
+	// The real envelope refuses a request ID of the wrong shape
+	// (forward.NodePayload.ValidShape): so does the fake.
+	if !httpkit.ValidRequestID(req.RequestID) {
+		return forward.Result{Err: &models.Error{Code: models.CodeInvalidRequest, Message: fmt.Sprintf("fake: node request with request ID %q", req.RequestID)}}
+	}
 	f.mu.Lock()
 	f.sent = append(f.sent, req)
 	f.asked = append(f.asked, p.NodeID)
@@ -198,6 +249,9 @@ func (f *fakeNodes) ForwardNode(_ context.Context, p peerapi.Peer, req forward.N
 	return f.forward(req)
 }
 func (f *fakeNodes) OpenNodeStream(ctx context.Context, _ peerapi.Peer, req forward.NodeRequest) (*websocket.Conn, forward.Result) {
+	if !httpkit.ValidRequestID(req.RequestID) {
+		return nil, forward.Result{Err: &models.Error{Code: models.CodeInvalidRequest, Message: fmt.Sprintf("fake: node stream with request ID %q", req.RequestID)}}
+	}
 	f.mu.Lock()
 	f.sent = append(f.sent, req)
 	f.mu.Unlock()
@@ -283,5 +337,7 @@ func dial(ctx context.Context, url string) (*websocket.Conn, error) {
 }
 
 func asUser(ctx context.Context) context.Context {
+	// A user's request always carries a request ID (httpkit.WithRequestID).
+	ctx = httpkit.WithRequestIDValue(ctx, "req-1")
 	return agentproto.WithCaller(ctx, agentproto.Caller{ActorID: "u-1", ActorName: "andy", RequestID: "req-1"})
 }

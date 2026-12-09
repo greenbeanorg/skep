@@ -73,6 +73,9 @@ type Options struct {
 	Pool string
 	// Bridges is network.bridges, for missing_bridges.
 	Bridges []string
+	// History is the task store's read of a guest's guest.replicate tasks,
+	// for the status read (step 9a-2c, D1); nil answers no runs.
+	History History
 	Logger  *slog.Logger
 }
 

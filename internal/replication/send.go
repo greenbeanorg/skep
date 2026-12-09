@@ -134,22 +134,7 @@ func (s *Service) runReplicate(ctx context.Context, task tasks.Task, report task
 	}
 	repl := s.opts.Ops.Repl
 
-	// n = max(the owner's numbers, the named base's) + 1 (D4); an
-	// increment only from a base equal to the owner's snapshot (D6).
-	nums := numbers(tree, p.GuestID)
-	var from int64
-	if p.Base != nil {
-		m, _ := hostops.ParseReplicationName(p.Base.Snapshot)
-		nums = append(nums, m)
-		if have, ok := baseOf(tree, m); ok && slices.Contains(numbers(tree, p.GuestID), m) && have.Same(*p.Base) {
-			from = m
-		}
-	}
-	n := slices.Max(append(nums, 0)) + 1
-	mode := ModeFull
-	if from != 0 {
-		mode = ModeIncrement
-	}
+	from, n, mode := plan(tree, p.GuestID, p.Base)
 	report.Progress("taking the replication snapshot", map[string]any{"snapshot": hostops.ReplicationPrefix + strconv.FormatInt(n, 10), "mode": mode})
 	if err := repl.TakeReplicationSnapshot(ctx, g.pool, g.owner, n); err != nil {
 		return nil, failure(err)
@@ -219,6 +204,27 @@ func (s *Service) runReplicate(ctx context.Context, task tasks.Task, report task
 	}
 	return nil, &tasks.Failure{Code: models.CodeReplicationRefused, Message: "the receiver refused the copy: " + out.text,
 		Details: map[string]any{"reason": out.reason, "guest_id": p.GuestID}}
+}
+
+// plan is the run's numbers and mode: n = max(the owner's numbers, the
+// named base's) + 1 (D4); an increment from the base only when it equals
+// one of the owner's replication snapshots (D6), else a full copy (from
+// 0). The status read (step 9a-2c, D1) uses it too.
+func plan(tree hostops.Tree, guestID string, base *models.ReplicaBase) (from, n int64, mode string) {
+	nums := numbers(tree, guestID)
+	if base != nil {
+		m, _ := hostops.ParseReplicationName(base.Snapshot)
+		if have, ok := baseOf(tree, m); ok && slices.Contains(nums, m) && have.Same(*base) {
+			from = m
+		}
+		nums = append(nums, m)
+	}
+	n = slices.Max(append(nums, 0)) + 1
+	mode = ModeFull
+	if from != 0 {
+		mode = ModeIncrement
+	}
+	return from, n, mode
 }
 
 // replicable loads a guest and its tree and refuses it as guest.replicate

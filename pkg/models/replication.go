@@ -211,6 +211,103 @@ type ReplicationView struct {
 	RunTaskID    string              `json:"run_task_id,omitempty"`
 	Replica      *TargetReplica      `json:"replica"`
 	ReplicaError *ErrorBody          `json:"replica_error,omitempty"`
+	// Schedule is the owner's schedule of copies (step 9a-2c, D12); null
+	// without a setting.
+	Schedule *ReplicationSchedule `json:"schedule"`
+}
+
+// ReplicationRun is one finished guest.replicate on the owner: its task,
+// status and times, the mode when it succeeded, and the error's code and
+// reason when it failed.
+type ReplicationRun struct {
+	TaskID     string     `json:"task_id"`
+	Status     TaskStatus `json:"status"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	Mode       string     `json:"mode,omitempty"`
+	ErrorCode  string     `json:"error_code,omitempty"`
+	Reason     string     `json:"reason,omitempty"`
+}
+
+// ReplicationAccepted is the newest succeeded guest.replicate: its task,
+// times, mode, bytes and the base it made.
+type ReplicationAccepted struct {
+	TaskID     string     `json:"task_id"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	Mode       string     `json:"mode"`
+	Bytes      int64      `json:"bytes"`
+	Base       string     `json:"base"`
+}
+
+// ReplicationStatus is the agent's status read of a guest it holds
+// (POST /internal/v1/replications/status, step 9a-2c, D1): its replication
+// snapshots, the mode guest.replicate would use with the base asked about,
+// the unfinished guest.replicate, the newest finished and the newest
+// succeeded one, and the failed ones since that (counting stops at
+// MaxFailuresCounted).
+type ReplicationStatus struct {
+	GuestID        string               `json:"guest_id"`
+	Snapshots      []string             `json:"snapshots"`
+	NextMode       string               `json:"next_mode"`
+	RunningTaskID  string               `json:"running_task_id,omitempty"`
+	Last           *ReplicationRun      `json:"last"`
+	LastAccepted   *ReplicationAccepted `json:"last_accepted"`
+	FailuresInARow int                  `json:"failures_in_a_row"`
+}
+
+// MaxFailuresCounted is where the status read stops counting failures.
+const MaxFailuresCounted = 10
+
+// ReplicationSchedule is the owner's schedule of a replicated guest (step
+// 9a-2c, D12): the last run, when the last accepted copy's snapshot was
+// taken and its age by this node's clock, whether the replica is late,
+// when the next copy is due (null while one runs or the guest waits), why
+// it waits and in words (empty when it does not wait), the failures in a
+// row and the mode of the next copy.
+type ReplicationSchedule struct {
+	LastRun        *ReplicationRun `json:"last_run"`
+	LastAcceptedAt *time.Time      `json:"last_accepted_at"`
+	AgeS           *int64          `json:"age_s"`
+	Late           bool            `json:"late"`
+	NextRunAt      *time.Time      `json:"next_run_at"`
+	Waiting        string          `json:"waiting"`
+	WaitingMessage string          `json:"waiting_message"`
+	FailuresInARow int             `json:"failures_in_a_row"`
+	NextMode       string          `json:"next_mode"`
+}
+
+// Roles of a replica a node holds (GET /replicas, step 9a-2c, D15).
+const (
+	ReplicaRoleTarget   = "target"
+	ReplicaRoleLeftOver = "left_over"
+	ReplicaRoleUnknown  = "unknown"
+)
+
+// ReasonInUse refuses the discard of a replica whose node is its guest's
+// replication target (D16).
+const ReasonInUse = "in_use"
+
+// NodeReplica is one replica a node holds (D15): never its stored
+// definition.
+type NodeReplica struct {
+	GuestID        string     `json:"guest_id"`
+	Kind           string     `json:"kind"`
+	Name           string     `json:"name"`
+	State          string     `json:"state"`
+	Base           string     `json:"base,omitempty"`
+	ReceivedAt     *time.Time `json:"received_at,omitempty"`
+	Bytes          int64      `json:"bytes"`
+	MissingBridges []string   `json:"missing_bridges"`
+	OriginNode     string     `json:"origin_node,omitempty"`
+	OriginName     string     `json:"origin_name,omitempty"`
+	Role           string     `json:"role"`
+}
+
+// NodeReplicaList is GET /replicas.
+type NodeReplicaList struct {
+	NodeID string        `json:"node_id"`
+	Items  []NodeReplica `json:"items"`
 }
 
 // ReplicationSetRequest is the body of PUT …/replication: a target (a node

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/greenbeanorg/skep/internal/agentproto"
 	"net/http"
 	"slices"
 	"sync"
@@ -30,6 +31,28 @@ type fakeRepl struct {
 	targetErr  error
 	left       *models.ReplicaLeft
 	agentCalls func() int
+	// callers are the replica routes' calls with their callers.
+	callers []replCall
+}
+
+type replCall struct {
+	op     string
+	caller agentproto.Caller
+}
+
+func (f *fakeRepl) recCaller(ctx context.Context, op string) {
+	c, _ := agentproto.CallerFrom(ctx)
+	f.mu.Lock()
+	f.callers = append(f.callers, replCall{op, c})
+	f.mu.Unlock()
+}
+
+func (f *fakeRepl) takeCallers() []replCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := f.callers
+	f.callers = nil
+	return c
 }
 
 func (f *fakeRepl) rec(s string) {
@@ -86,6 +109,19 @@ func (f *fakeRepl) AskDiscard(_ context.Context, target, id string) *models.Repl
 	return f.left
 }
 
+func (f *fakeRepl) NodeReplicas(ctx context.Context, names map[string]string) (models.NodeReplicaList, error) {
+	f.rec("NodeReplicas")
+	f.recCaller(ctx, "NodeReplicas")
+	return models.NodeReplicaList{Items: []models.NodeReplica{}}, f.err
+}
+func (f *fakeRepl) DiscardLeftOver(ctx context.Context, id string) (models.Task, models.Replica, error) {
+	f.rec("DiscardLeftOver " + id)
+	f.recCaller(ctx, "DiscardLeftOver")
+	if f.err != nil {
+		return models.Task{}, models.Replica{}, f.err
+	}
+	return models.Task{ID: "discard-1"}, models.Replica{GuestID: id, Kind: "container", OriginNode: "n-1", Bytes: 7}, nil
+}
 func (f *fakeRepl) count() int {
 	if f.agentCalls == nil {
 		return -1

@@ -73,6 +73,16 @@ export interface paths {
          *     document has no separate "warning" status, so a pool past either
          *     threshold reads `degraded`; `GET /metrics` tells `warning` from
          *     `failing`.
+         *
+         *     `replication` is `degraded` when a guest this node owns is copied
+         *     on a schedule and its replica is older than three intervals (or
+         *     it has no accepted copy three intervals after its setting was
+         *     first seen), naming the cause when one is known (maintenance, no
+         *     quorum, the target cannot be used, or the last failure's reason);
+         *     when its last three copies failed; or when its target lacks
+         *     bridges the guest needs. It names at most five guests. It is not
+         *     critical, and it reads skep-api's memory only. It is present on a
+         *     cluster member.
          */
         get: operations["getHealth"];
         put?: never;
@@ -1685,6 +1695,63 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/replicas": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The replicas a node holds
+         * @description The replicas of other nodes' guests this node holds, each with its
+         *     role: `target` (this node is the guest's replication target now),
+         *     `left_over` (it is not: the guest's replication was turned off or
+         *     moved, or the guest is gone) or `unknown` (this node's copy of the
+         *     cluster state is not current). Served without quorum. The stored
+         *     definition is never in the answer. Takes `node`.
+         */
+        get: operations["listReplicas"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/replicas/{guest_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guest_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Discard a left-over replica
+         * @description Needs quorum. Discards a replica this node holds, on an
+         *     administrator's explicit request: its datasets and its stored
+         *     definition are destroyed, and it may be the only copy of a guest
+         *     that is gone. Decided from this node's current copy of the cluster
+         *     state: not current is 409 `replication_refused` with
+         *     `details.reason` `not_current`; a replica of a guest whose
+         *     replication target this node is, is 409 `replication_refused`
+         *     with `details.reason` `in_use` (turn the guest's replication off,
+         *     or change its target, on the guest's node instead); no replica is
+         *     404. Answers 202 with the discard task. Audited as
+         *     `replication.replica_discard`. Takes `node`.
+         */
+        delete: operations["discardReplica"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/containers/{id}/replication": {
         parameters: {
             query?: never;
@@ -2697,6 +2764,88 @@ export interface components {
             run_task_id?: string;
             replica: components["schemas"]["TargetReplica"] | null;
             replica_error?: components["schemas"]["ReplicationError"];
+            /** @description The copies on a schedule; null without a setting. */
+            schedule?: components["schemas"]["ReplicationSchedule"] | null;
+        };
+        ReplicationRun: {
+            task_id: string;
+            status: components["schemas"]["TaskStatus"];
+            /** Format: date-time */
+            started_at?: string;
+            /** Format: date-time */
+            finished_at?: string;
+            /** @enum {string} */
+            mode?: "full" | "incremental";
+            error_code?: string;
+            reason?: string;
+        };
+        ReplicationSchedule: {
+            /** @description The newest copy, whoever started it. */
+            last_run: components["schemas"]["ReplicationRun"] | null;
+            /**
+             * Format: date-time
+             * @description When the newest copy the target accepted ended.
+             */
+            last_accepted_at: string | null;
+            /**
+             * Format: int64
+             * @description Seconds since that copy started, or null without one.
+             */
+            age_s: number | null;
+            /**
+             * @description The replica is older than the interval and 60 s, or there is
+             *     no accepted copy and none going 60 s after the setting was first
+             *     seen.
+             */
+            late: boolean;
+            /**
+             * Format: date-time
+             * @description When the next copy is due; null while one runs or while it waits.
+             */
+            next_run_at: string | null;
+            /**
+             * @description Why the next copy waits, or empty: `maintenance`, `no_quorum`,
+             *     `not_current`, `level`, `target_unusable`, `node_draining`,
+             *     `busy`. A target that cannot be reached, or that refuses
+             *     without quorum or not current, is `target_unusable`.
+             */
+            waiting: string;
+            /**
+             * @description Why the next copy waits, in words: the message of the error
+             *     that made it wait (for a target, the target's own text), or
+             *     empty when it does not wait.
+             */
+            waiting_message: string;
+            /** @description Failed copies since the last success (cancelled is not a failure); at most 10 are counted. */
+            failures_in_a_row: number;
+            /**
+             * @description What the next copy will be.
+             * @enum {string}
+             */
+            next_mode: "full" | "incremental";
+        };
+        NodeReplica: {
+            guest_id: string;
+            /** @enum {string} */
+            kind: "vm" | "container";
+            /** @description The guest inventory's name, else the name in the replica's stored definition. */
+            name: string;
+            state: string;
+            /** @description The replication snapshot the replica is at. */
+            base?: string;
+            /** Format: date-time */
+            received_at?: string;
+            /** Format: int64 */
+            bytes: number;
+            missing_bridges: string[];
+            origin_node?: string;
+            origin_name?: string;
+            /** @enum {string} */
+            role: "target" | "left_over" | "unknown";
+        };
+        NodeReplicaList: {
+            node_id: string;
+            items: components["schemas"]["NodeReplica"][];
         };
         ReplicationSetRequest: {
             /** @description A member's node ID or name; null turns replication off. */
@@ -5989,6 +6138,99 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["ReplicationRefused"];
             503: components["responses"]["Unavailable"];
+        };
+    };
+    listReplicas: {
+        parameters: {
+            query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The replicas. */
+            200: {
+                headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeReplicaList"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    discardReplica: {
+        parameters: {
+            query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
+            };
+            header?: never;
+            path: {
+                guest_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The discard task. */
+            202: {
+                headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["ReplicationRefused"];
+            503: components["responses"]["ClusterNoQuorum"];
         };
     };
     getContainerReplication: {

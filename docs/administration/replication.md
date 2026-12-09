@@ -46,18 +46,67 @@ The API: `PUT /api/v1/containers/{id}/replication` (or `/vms/{id}/…`)
 with `{"target": "star", "interval_s": 900}`. It needs `ha:manage` and
 quorum.
 
-**Copies do not run on a schedule yet.** In this release a copy runs when
-a target is set and when it is asked for:
+## The schedule
+
+The owner's `skep-api` copies each guest it owns with a setting every
+interval, as Skep's own actor `skep:replication`. A copy is due one
+interval after the start of the last copy, whoever started it. When
+there has been none and none is running, the first scheduled copy comes
+15 seconds after this `skep-api` first saw the setting, so that the
+request that set replication starts the first copy itself and answers
+with its task. A copy that is still running when the next
+is due is not doubled: the next starts when it is due after that one
+ends. At most two scheduled copies run at once on one node, the one due
+longest first. A copy can also be asked for at any time:
 
 ```
 skepctl jail replication run web1 --wait
 ```
 
 (`POST /api/v1/containers/{id}/replication/run`, `ha:manage`, quorum.)
-One copy of a guest runs at a time; a second is refused `busy`. A node's
+One copy of a guest runs at a time; a second is refused `busy`. A copy
+asked by hand counts as the last copy for the schedule. A node's
 maintenance flag reaches the other nodes' peer lists within about a
 second, so a copy asked within a second of `maintenance on` may still
 start.
+
+Nothing about the schedule is stored: after a restart, `skep-api` reads
+the agent's own record of past copies, so no copy starts before it is
+due, and a copy that was still running is waited for, never doubled or
+cancelled. Restarting the owner's `skep-api` ends a copy in progress
+(the agent's task fails `stream_ended`); the next copy comes at its time.
+For a guest that has no accepted copy yet, "late" and the health check's
+"no accepted copy" count again from the restart, since the time the
+setting was first seen is not stored either.
+
+**Waiting is not failing.** While the owner or the target is in
+maintenance, while the owner has no quorum or its copy of the cluster
+state is not current, while the cluster is below level 2, or while the
+target cannot be used, no copy is started: the guest waits, and the
+schedule looks again every 15 seconds. A target that cannot be reached,
+or that answers that it has no quorum or that its copy of the cluster
+state is not current, is a target that cannot be used now
+(`target_unusable`): the guest waits, it is not a failure. When the owner's agent is draining
+(`node_draining`) or the target takes no more streams (`busy`), it tries
+again after a minute. None of these counts as a failure. `skep-api` logs
+one line per guest each time the reason changes, with the reason and why
+in words (for a target, the target's own text). A target that refuses
+for any other reason (for one, it is not the guest's target) is a
+failure.
+
+**After a failure** (the copy's task failed, or the target or the agent
+refused it), the next copy comes one minute after the failed one ended,
+then two, four, and so on, doubling with each failure in a row and never
+later than the interval. A success ends the doubling. A cancelled copy is
+not a failure.
+
+**Unknown outcomes.** When the stream was sent but the target's answer
+never came back, the owner cannot tell whether the target kept the copy.
+The task fails with `replication_failed`, reason `outcome_unknown`, and
+the owner's agent keeps that copy's replication snapshot as well as the
+last one the target accepted, so the next copy can start from whichever
+the target holds. The schedule sets no limit of its own on repeated
+unknown outcomes; they count as failures like any other.
 
 ## Looking at it
 
@@ -66,10 +115,60 @@ skepctl jail replication show web1
 ```
 
 prints the target and interval, the replica on the target (its state, the
-replication snapshot it is at, when it was received) and a copy in
-progress. `GET …/replication` answers the same, and is served without
-quorum while the node's copy of the cluster state is current. When the
-target cannot be asked, `replica` is null and `replica_error` says why.
+replication snapshot it is at, when it was received), a copy in progress,
+and the schedule:
+
+```
+web1 is copied to star (2d7a…) every 15m0s
+replica: ready at skep-repl-41, received 3m12s ago
+last accepted copy: 3m40s ago
+next copy: in 11m20s
+```
+
+- `last accepted copy` is the age of the newest copy the target accepted,
+  counted from its start; `(late)` follows it when it is older than the
+  interval and a minute, or when there is no accepted copy and none
+  running a minute after the setting was first seen.
+- `next copy` is when the next copy is due, or `waiting (<reason>)` with
+  one of the reasons above (`maintenance`, `no_quorum`, `not_current`,
+  `level`, `target_unusable`, `node_draining`, `busy`), followed by why in
+  words, for example
+  `next copy: waiting (target_unusable): node star cannot be reached now: …`.
+- `last run failed` names the newest copy's task and reason when it
+  failed, and `failures in a row` how many have failed since the last
+  success.
+
+`GET …/replication` answers the same, with these in `schedule` (the
+words in `waiting_message`, empty when the guest does not wait), and is
+served without quorum while the node's copy of the cluster state is
+current. When the target cannot be asked, `replica` is null and
+`replica_error` says why.
+
+**After a rollback.** When the guest's node no longer holds the snapshot
+the replica is at (after a rollback of the guest to a user snapshot, for
+one), the next copy is a full copy, and `show` says so:
+
+```
+the next copy will be a full copy: this node no longer holds the snapshot the replica is at (after a rollback of the guest, for one); until then the replica can hold newer data than the guest. A full copy needs room for two copies on the target.
+```
+
+The replica stays as it is until that copy is complete; then it is
+replaced.
+
+## The health check
+
+`skep-api`'s `/api/v1/health` has a `replication` check on a cluster
+member. It is `degraded`, never critical, when a guest this node owns:
+
+- has a replica older than three intervals, or no accepted copy three
+  intervals after its setting was first seen. The text names the cause
+  when one is known: the owner or the target in maintenance, no quorum,
+  the target cannot be used, or the last failure's reason;
+- has had its last three copies fail in a row;
+- has a target that lacks bridges the guest needs.
+
+It names at most five guests, then "and N more". It reads only what the
+schedule already knows: it asks no agent and no node.
 
 ## Turning it off
 
@@ -81,7 +180,13 @@ skepctl jail replication off web1
 target to discard its replica, then writes the change, then ends a copy
 in progress and removes the guest's replication snapshots on its node
 (`task_id` is that task; `clear_refused` says why it could not be
-submitted). Changing the target to another node asks the old target to
+submitted). A clear that could not be submitted is tried again every
+minute until it is, until the guest has a setting again, or until this
+node no longer holds the guest; this is kept in memory only, so after a
+restart of `skep-api` turn replication off again: for a guest with no
+setting that still holds replication snapshots, `off` submits the clear
+again (the answer stays `unchanged`, with the task ID), and does nothing
+when there are none. Changing the target to another node asks the old target to
 discard its replica the same way, before the new setting is written.
 Deleting a VM or a jail that has a replication setting asks its target to
 discard the replica once the delete task is accepted.
@@ -107,9 +212,40 @@ way: they may be the only copy left. Setting replication to that node
 again takes a left-over replica up again: the next copy, a full one,
 replaces it.
 
-In this development build a left-over replica is discarded by root on its
-node, with the agent's own `guest.replica.discard`; a later step lists and
-discards left-over replicas through the API.
+## Listing and discarding left-over replicas
+
+```
+skepctl replica list --node star
+```
+
+(`GET /api/v1/replicas?node=star`, `system:read`, served without quorum)
+lists the replicas a node holds, each with its guest, name, state, base,
+size, origin node and role:
+
+| Role | Meaning |
+|---|---|
+| `target` | The node is the guest's replication target now. |
+| `left_over` | It is not: the guest's replication was turned off or moved, or the guest is gone. |
+| `unknown` | The node's copy of the cluster state is not current, so it cannot tell. |
+
+A left-over replica is discarded only on an administrator's explicit
+request:
+
+```
+skepctl replica discard 3f6e…-guest-id --node star
+```
+
+`skepctl` prints what the replica is, and that it may be the only copy of
+a guest that is gone, and asks for the guest's ID to be typed back;
+without a terminal, pass it with `--guest-id`. The API is `DELETE
+/api/v1/replicas/{guest_id}?node=star`, `ha:manage`, quorum: it answers
+202 with the discard task; 404 when the node holds no replica of the
+guest; 409 `replication_refused` with reason `in_use` when the node is the
+guest's replication target (turn the guest's replication off, or change
+its target, on the guest's node instead), or `not_current` when the
+node's copy of the cluster state is not current. The access audit
+records `replication.replica_discard` with the user, the guest, its kind,
+origin, base and size.
 
 ## When a copy is refused
 
@@ -150,7 +286,10 @@ guest its node owns or is the target of. See the security notes in
 The owner's access audit records `replication.set` and `replication.run`
 with the user; the target's records a refused node request
 (`node.refused`, with the asking node) and a discard the owner asked
-(`replication.replica_discard`, with the asking node and the guest); a
+(`replication.replica_discard`, with the asking node and the guest), or
+an administrator asked (the same action, with the user); scheduled
+copies are not in the access audit, which records requests: they are the
+agent's `guest.replicate` tasks with the actor `skep:replication`; a
 delete's entry on the owner carries `replica_left` when the target was
 not asked or refused. The agents' audit records each receive
 with the origin node and the bytes, and the `guest.replicate`,

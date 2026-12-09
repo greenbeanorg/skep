@@ -30,6 +30,14 @@ func (c *Client) CheckReplication(ctx context.Context, req models.ReplicationGue
 	return r, err
 }
 
+// ReplicationStatus is the agent's status read of a guest (step 9a-2c,
+// D1); req.Base is the target's base, or nil.
+func (c *Client) ReplicationStatus(ctx context.Context, req models.ReplicateRequest) (models.ReplicationStatus, error) {
+	var r models.ReplicationStatus
+	err := c.do(ctx, http.MethodPost, "/replications/status", nil, req, &r)
+	return r, err
+}
+
 // ClearReplication submits guest.replication.clear (step 9a-2b, D15).
 func (c *Client) ClearReplication(ctx context.Context, req models.ReplicationGuest) (models.Task, error) {
 	var t models.Task

@@ -149,7 +149,62 @@ func printReplication(w io.Writer, g guest, v models.ReplicationView, now time.T
 	if v.RunTaskID != "" {
 		fmt.Fprintf(w, "a copy is in progress: task %s\n", v.RunTaskID)
 	}
+	printSchedule(w, v, now)
 	return nil
+}
+
+// fullCopyNote is printed when the replica is ready and the next copy
+// will be a full one.
+const fullCopyNote = "the next copy will be a full copy: this node no longer holds the snapshot the replica is at " +
+	"(after a rollback of the guest, for one); until then the replica can hold newer data than the guest. " +
+	"A full copy needs room for two copies on the target."
+
+// printSchedule prints the schedule part of replication show: the age of
+// the replica, whether it is late, the next copy or why it waits (the
+// reason, then its message), the
+// last failed run, and the full-copy note.
+func printSchedule(w io.Writer, v models.ReplicationView, now time.Time) {
+	sc := v.Schedule
+	if sc == nil {
+		return
+	}
+	switch {
+	case sc.AgeS != nil:
+		late := ""
+		if sc.Late {
+			late = " (late)"
+		}
+		fmt.Fprintf(w, "last accepted copy: %s ago%s\n", (time.Duration(*sc.AgeS) * time.Second).String(), late)
+	case sc.Late:
+		fmt.Fprintln(w, "last accepted copy: none (late)")
+	}
+	switch {
+	case v.RunTaskID != "":
+	case sc.Waiting != "" && sc.WaitingMessage != "":
+		fmt.Fprintf(w, "next copy: waiting (%s): %s\n", clean(sc.Waiting), clean(sc.WaitingMessage))
+	case sc.Waiting != "":
+		fmt.Fprintf(w, "next copy: waiting (%s)\n", clean(sc.Waiting))
+	case sc.NextRunAt != nil:
+		in := sc.NextRunAt.Sub(now).Truncate(time.Second)
+		if in <= 0 {
+			fmt.Fprintln(w, "next copy: due now")
+		} else {
+			fmt.Fprintf(w, "next copy: in %s\n", in)
+		}
+	}
+	if r := sc.LastRun; r != nil && r.Status != models.TaskSucceeded && r.Status.Terminal() && r.Status != models.TaskCancelled {
+		why := r.ErrorCode
+		if r.Reason != "" {
+			why += " (" + r.Reason + ")"
+		}
+		fmt.Fprintf(w, "last run failed: task %s: %s\n", r.TaskID, clean(why))
+	}
+	if sc.FailuresInARow > 1 {
+		fmt.Fprintf(w, "failures in a row: %d\n", sc.FailuresInARow)
+	}
+	if sc.NextMode == "full" && v.Replica != nil && v.Replica.State == models.ReplicaReady {
+		fmt.Fprintln(w, fullCopyNote)
+	}
 }
 
 func printReplicationSet(w io.Writer, g guest, res models.ReplicationSetResult) error {

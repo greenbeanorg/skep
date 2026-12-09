@@ -24,6 +24,7 @@ type ReplicationBackend interface {
 	Replica(ctx context.Context, guestID string) (models.Replica, error)
 	AttachSend(taskID string) (func(replication.Conn), error)
 	Check(ctx context.Context, req models.ReplicationGuest) (models.ReplicationCheck, error)
+	Status(ctx context.Context, req models.ReplicateRequest) (models.ReplicationStatus, error)
 	Clear(ctx context.Context, who replication.Caller, req models.ReplicationGuest) (tasks.Task, error)
 	Receive(ctx context.Context, conn replication.Conn, who replication.Caller, guestID string)
 }
@@ -38,6 +39,7 @@ func (h *handler) registerReplication(add func(string, http.HandlerFunc)) {
 	add("/replications", h.replicationCreate)
 	add("/replications/check", h.replicationCheck)
 	add("/replications/clear", h.replicationClear)
+	add("/replications/status", h.replicationStatus)
 	add("/replications/{task_id}/send", h.replicationSend)
 	add("/replicas", h.replicasList)
 	add("/replicas/{id}", h.replica)
@@ -70,6 +72,21 @@ func (h *handler) replicationCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := h.repl.Check(r.Context(), req)
+	if err != nil {
+		httpkit.Fail(h.log, w, r, err)
+		return
+	}
+	httpkit.WriteJSON(w, r, http.StatusOK, res)
+}
+
+// replicationStatus is the status read of a guest (step 9a-2c, D1),
+// changing nothing.
+func (h *handler) replicationStatus(w http.ResponseWriter, r *http.Request) {
+	var req models.ReplicateRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	res, err := h.repl.Status(r.Context(), req)
 	if err != nil {
 		httpkit.Fail(h.log, w, r, err)
 		return

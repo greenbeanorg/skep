@@ -23,6 +23,7 @@ type Agent interface {
 	Replica(ctx context.Context, guestID string) (models.Replica, error)
 	DiscardReplica(ctx context.Context, guestID string) (models.Task, error)
 	CheckReplication(ctx context.Context, req models.ReplicationGuest) (models.ReplicationCheck, error)
+	ReplicationStatus(ctx context.Context, req models.ReplicateRequest) (models.ReplicationStatus, error)
 	ClearReplication(ctx context.Context, req models.ReplicationGuest) (models.Task, error)
 	Task(ctx context.Context, id string) (models.TaskDetail, error)
 	CancelTask(ctx context.Context, id string) (models.Task, error)
@@ -59,6 +60,8 @@ type Options struct {
 	Every time.Duration
 	// UpkeepEvery is the upkeep loop's interval; UpkeepInterval when zero.
 	UpkeepEvery time.Duration
+	// Now is the scheduler's clock; time.Now when nil.
+	Now func() time.Time
 }
 
 // Service is replication between nodes on one skep-api.
@@ -83,6 +86,16 @@ type Service struct {
 	// baseEvery and baseFor bound the owner's asking again for the
 	// target's base (review fix G2).
 	baseEvery, baseFor time.Duration
+
+	// The scheduler's memory (step 9a-2c): the plan by guest ID, the
+	// clears to submit again, why the last pass did nothing ("" when it
+	// ran), its clock, how it starts a run, and its starts under way.
+	plan     map[string]*planned
+	clears   map[string]*clearing
+	skip     string
+	now      func() time.Time
+	launchFn func(ctx context.Context, kind, guestID string) (models.Task, error)
+	starting sync.WaitGroup
 }
 
 // New returns a service; Stop ends its runs.
@@ -96,9 +109,14 @@ func New(o Options) *Service {
 	if o.UpkeepEvery <= 0 {
 		o.UpkeepEvery = UpkeepInterval
 	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Service{o: o, log: o.Logger, runs: map[string]string{}, leftOver: map[string]bool{}, ctx: ctx, cancel: cancel,
-		baseEvery: BaseRetryEvery, baseFor: BaseRetryFor}
+	s := &Service{o: o, log: o.Logger, runs: map[string]string{}, leftOver: map[string]bool{}, ctx: ctx, cancel: cancel,
+		baseEvery: BaseRetryEvery, baseFor: BaseRetryFor, plan: map[string]*planned{}, clears: map[string]*clearing{}, now: o.Now}
+	s.launchFn = s.launch
+	return s
 }
 
 // Stop ends the runs going here and waits for them. It marks the service
@@ -109,6 +127,7 @@ func (s *Service) Stop() {
 	s.stopped = true
 	s.mu.Unlock()
 	s.cancel()
+	s.starting.Wait()
 	s.wg.Wait()
 }
 

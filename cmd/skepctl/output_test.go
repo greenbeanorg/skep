@@ -103,6 +103,20 @@ func TestOutputKeepsPlainText(t *testing.T) {
 			_, err := io.WriteString(w, "copying web1: task t-3 is pending\n")
 			return err
 		},
+		"replica list": func(w io.Writer) error {
+			return printReplicas(w, models.NodeReplicaList{Items: []models.NodeReplica{{GuestID: id, Kind: "vm", Name: "db1", Role: "left_over",
+				State: "ready", Base: "skep-repl-9", Bytes: 9, OriginName: "langrishe", MissingBridges: []string{"br1"}}}})
+		},
+		"replica discard": func(w io.Writer) error {
+			_, err := io.WriteString(w, "discarding the replica of x: task t-4\n")
+			return err
+		},
+		"replication show, schedule": func(w io.Writer) error {
+			age := int64(70)
+			return printReplication(w, guest{id, "web1"}, models.ReplicationView{Setting: &models.ReplicationSetting{Target: id, TargetName: "star", IntervalS: 60},
+				Replica: &models.TargetReplica{State: "ready"}, Schedule: &models.ReplicationSchedule{AgeS: &age, Waiting: "maintenance", NextMode: "full",
+					LastRun: &models.ReplicationRun{TaskID: "t-5", Status: models.TaskFailed, ErrorCode: "x"}}}, at)
+		},
 		"a last line without end": func(w io.Writer) error { _, err := io.WriteString(w, "a\n  b  "); return err },
 		"nothing":                 func(io.Writer) error { return nil },
 		"byte by byte": func(w io.Writer) error {
@@ -144,7 +158,7 @@ func TestOutputKeepsPlainText(t *testing.T) {
 			calls += len(regexp.MustCompile(`output\(e, `).FindAll(b, -1))
 		}
 	}
-	if calls != 30 { // three replication printers (step 9a-2b)
+	if calls != 32 { // three replication printers (step 9a-2b), two replica printers (step 9a-2c)
 		t.Errorf("output is called %d times: add the new printer to these tests", calls)
 	}
 }

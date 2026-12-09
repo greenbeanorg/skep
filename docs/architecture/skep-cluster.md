@@ -1501,9 +1501,29 @@ gate:
 | `GET /node/v1/replicas/{guest_id}/receive` | the owner, for a copy | the replica stream, relayed to this node's agent as `skep:replication` |
 | `POST /node/v1/replicas/{guest_id}/discard` | the owner, before turning replication off or changing the target, and after its agent accepted a delete (review fix G1) | submits `guest.replica.discard` as `skep:replication` with the origin: 202 and the task, or 200 state `none`; audited `replication.replica_discard` with the origin |
 
-No other path discards a replica through `skep-api`: the target's upkeep
-writes `replica_ready` only and keeps a left-over replica (one the cluster
+No path discards a replica through `skep-api` but that node route and
+`DELETE /api/v1/replicas/{guest_id}` (an administrator's explicit request
+on the node that holds it, refused `in_use` while the node is the
+guest's target and `not_current` while its copy of the state is not
+current; ADR 0014 amendment 4): the target's upkeep writes
+`replica_ready` only and keeps a left-over replica (one the cluster
 state does not make this node's target), logging it once per start.
+
+**The schedule (ADR 0014 amendment 4).** A second loop of
+`internal/replrelay`, started and stopped with the upkeep and stopped
+before the relay, makes a pass at each change of `ha-read` and at least
+every 5 s. A pass does nothing unless the answer is current, the level is
+2 and the node has quorum. For each guest it owns with a setting it reads
+the agent's status read (`POST /internal/v1/replications/status`: the
+replication snapshots, the next copy's mode, the run going, the newest
+run, the newest accepted run and the failures in a row, from the agent's
+own tasks) when the guest is first seen, after each run and before a run
+whose last read is older than the interval; nothing is persisted in
+`skep-api`. Due runs go through the same reservation, check and
+submission as `POST …/replication/run`, as `skep:replication`, at most two
+at once. Its memory feeds `schedule` in `GET …/replication` and
+`skep-api`'s non-critical health check `replication`, which makes no call
+of its own.
 
 ## Step 8d-1: the guest inventory
 

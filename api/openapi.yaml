@@ -157,6 +157,8 @@ tags:
     description: FreeBSD jails on clones of a template
   - name: storage
     description: Storage pools and install media VMs may use
+  - name: replication
+    description: The replicas a node holds of other nodes' guests
 paths:
   /health:
     get:
@@ -227,6 +229,16 @@ paths:
         document has no separate "warning" status, so a pool past either
         threshold reads `degraded`; `GET /metrics` tells `warning` from
         `failing`.
+
+        `replication` is `degraded` when a guest this node owns is copied
+        on a schedule and its replica is older than three intervals (or
+        it has no accepted copy three intervals after its setting was
+        first seen), naming the cause when one is known (maintenance, no
+        quorum, the target cannot be used, or the last failure's reason);
+        when its last three copies failed; or when its target lacks
+        bridges the guest needs. It names at most five guests. It is not
+        critical, and it reads skep-api's memory only. It is present on a
+        cluster member.
       responses:
         "200":
           description: The service serves requests. The status is `ok` or `degraded`.
@@ -2963,6 +2975,86 @@ paths:
           $ref: "#/components/responses/ReplicationRefused"
         "503":
           $ref: "#/components/responses/Unavailable"
+  /replicas:
+    get:
+      tags: [replication]
+      operationId: listReplicas
+      summary: The replicas a node holds
+      x-skep-permission: system:read
+      description: |
+        The replicas of other nodes' guests this node holds, each with its
+        role: `target` (this node is the guest's replication target now),
+        `left_over` (it is not: the guest's replication was turned off or
+        moved, or the guest is gone) or `unknown` (this node's copy of the
+        cluster state is not current). Served without quorum. The stored
+        definition is never in the answer. Takes `node`.
+      parameters:
+        - $ref: "#/components/parameters/Node"
+      responses:
+        "200":
+          description: The replicas.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeReplicaList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /replicas/{guest_id}:
+    parameters:
+      - name: guest_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,64}$"
+    delete:
+      tags: [replication]
+      operationId: discardReplica
+      summary: Discard a left-over replica
+      x-skep-permission: ha:manage
+      description: |
+        Needs quorum. Discards a replica this node holds, on an
+        administrator's explicit request: its datasets and its stored
+        definition are destroyed, and it may be the only copy of a guest
+        that is gone. Decided from this node's current copy of the cluster
+        state: not current is 409 `replication_refused` with
+        `details.reason` `not_current`; a replica of a guest whose
+        replication target this node is, is 409 `replication_refused`
+        with `details.reason` `in_use` (turn the guest's replication off,
+        or change its target, on the guest's node instead); no replica is
+        404. Answers 202 with the discard task. Audited as
+        `replication.replica_discard`. Takes `node`.
+      parameters:
+        - $ref: "#/components/parameters/Node"
+      responses:
+        "202":
+          description: The discard task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ReplicationRefused"
+        "503":
+          $ref: "#/components/responses/ClusterNoQuorum"
   /containers/{id}/replication:
     parameters:
       - name: id
@@ -4672,6 +4764,126 @@ components:
             - $ref: "#/components/schemas/TargetReplica"
         replica_error:
           $ref: "#/components/schemas/ReplicationError"
+        schedule:
+          nullable: true
+          description: The copies on a schedule; null without a setting.
+          allOf:
+            - $ref: "#/components/schemas/ReplicationSchedule"
+    ReplicationRun:
+      type: object
+      required: [task_id, status]
+      properties:
+        task_id:
+          type: string
+        status:
+          $ref: "#/components/schemas/TaskStatus"
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+        mode:
+          type: string
+          enum: [full, incremental]
+        error_code:
+          type: string
+        reason:
+          type: string
+    ReplicationSchedule:
+      type: object
+      required: [last_run, last_accepted_at, age_s, late, next_run_at, waiting, waiting_message, failures_in_a_row, next_mode]
+      properties:
+        last_run:
+          nullable: true
+          description: The newest copy, whoever started it.
+          allOf:
+            - $ref: "#/components/schemas/ReplicationRun"
+        last_accepted_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the newest copy the target accepted ended.
+        age_s:
+          type: integer
+          format: int64
+          nullable: true
+          description: Seconds since that copy started, or null without one.
+        late:
+          type: boolean
+          description: |
+            The replica is older than the interval and 60 s, or there is
+            no accepted copy and none going 60 s after the setting was first
+            seen.
+        next_run_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the next copy is due; null while one runs or while it waits.
+        waiting:
+          type: string
+          description: |
+            Why the next copy waits, or empty: `maintenance`, `no_quorum`,
+            `not_current`, `level`, `target_unusable`, `node_draining`,
+            `busy`. A target that cannot be reached, or that refuses
+            without quorum or not current, is `target_unusable`.
+        waiting_message:
+          type: string
+          description: |
+            Why the next copy waits, in words: the message of the error
+            that made it wait (for a target, the target's own text), or
+            empty when it does not wait.
+        failures_in_a_row:
+          type: integer
+          description: Failed copies since the last success (cancelled is not a failure); at most 10 are counted.
+        next_mode:
+          type: string
+          enum: [full, incremental]
+          description: What the next copy will be.
+    NodeReplica:
+      type: object
+      required: [guest_id, kind, name, state, bytes, missing_bridges, role]
+      properties:
+        guest_id:
+          type: string
+        kind:
+          type: string
+          enum: [vm, container]
+        name:
+          type: string
+          description: The guest inventory's name, else the name in the replica's stored definition.
+        state:
+          type: string
+        base:
+          type: string
+          description: The replication snapshot the replica is at.
+        received_at:
+          type: string
+          format: date-time
+        bytes:
+          type: integer
+          format: int64
+        missing_bridges:
+          type: array
+          items:
+            type: string
+        origin_node:
+          type: string
+        origin_name:
+          type: string
+        role:
+          type: string
+          enum: [target, left_over, unknown]
+    NodeReplicaList:
+      type: object
+      required: [node_id, items]
+      properties:
+        node_id:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodeReplica"
     ReplicationSetRequest:
       type: object
       additionalProperties: false

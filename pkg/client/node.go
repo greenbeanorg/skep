@@ -84,3 +84,17 @@ func (n Node) CreateVM(ctx context.Context, req models.VMCreate) (models.VMCreat
 	var out models.VMCreated
 	return out, n.c.do(ctx, http.MethodPost, "/vms", n.query(nil), req, &out)
 }
+
+// Replicas returns the replicas the node holds, each with its role
+// (step 9a-2c).
+func (n Node) Replicas(ctx context.Context) (models.NodeReplicaList, error) {
+	var out models.NodeReplicaList
+	return out, n.c.do(ctx, http.MethodGet, "/replicas", n.query(nil), nil, &out)
+}
+
+// DiscardReplica discards a left-over replica the node holds and returns
+// the discard's task.
+func (n Node) DiscardReplica(ctx context.Context, guestID string) (models.Task, error) {
+	var out models.Task
+	return out, n.c.do(ctx, http.MethodDelete, "/replicas/"+url.PathEscape(guestID), n.query(nil), nil, &out)
+}

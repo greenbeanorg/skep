@@ -311,15 +311,17 @@ func TestNodeParameterOnEveryNodeRoute(t *testing.T) {
 		for _, c := range cases {
 			r := newFwRig(t, e)
 			agent := newRecAgent(fwSelf)
+			repl := &fakeRepl{}
 			r.h = NewHandler(Options{Backend: agent, Auth: e.authn, Users: e.users, Audit: e.access, AuditLog: e.access,
-				Logger: quietLog(), Forward: r.f})
+				Logger: quietLog(), Forward: r.f, Replication: repl})
 			c.set(r)
 			rq := request{method: rt.method, path: concretePath(rt) + "?node=" + c.node, role: auth.RoleAdmin}
 			if rt.method != http.MethodGet {
 				rq.body = `{}`
 			}
 			rec := e.serve(r.h, rq)
-			forwarded, local := r.f.count(), len(agent.take())
+			// The replica routes are served by the replication service.
+			forwarded, local := r.f.count(), len(agent.take())+len(repl.take())
 			ok := false
 			switch c.want {
 			case 0:
@@ -590,6 +592,7 @@ func TestEveryRouteAcrossThreeNodes(t *testing.T) {
 		"GET /vms/{id}/replication": "VM", "PUT /vms/{id}/replication": "VM", "POST /vms/{id}/replication/run": "VM",
 		"GET /containers/{id}/replication": "Container", "PUT /containers/{id}/replication": "Container",
 		"POST /containers/{id}/replication/run": "Container",
+		"GET /replicas":                         "NodeReplicas", "DELETE /replicas/{guest_id}": "DiscardLeftOver",
 	}
 	bodies := map[string]string{
 		"POST /vms/{id}/actions": `{"action":"stop"}`, "POST /containers/{id}/actions": `{"action":"stop"}`,
@@ -630,6 +633,16 @@ func TestEveryRouteAcrossThreeNodes(t *testing.T) {
 		}
 		rid := rec.Header().Get("X-Request-ID")
 		calls := r.star.agent.take()
+		if strings.HasPrefix(rt.path, "/replicas") {
+			// Served by star's replication service, as the user, with
+			// smith's envelope (step 9a-2c, D15, D16).
+			got := r.star.repl.takeCallers()
+			if len(got) != 1 || got[0].op != ops[key] || got[0].caller.ActorID != e.ids[auth.RoleAdmin] ||
+				got[0].caller.OriginNode != r.smith.id || !strings.HasPrefix(got[0].caller.Envelope, "v1.") || len(calls) != 0 {
+				t.Errorf("%s: star's replication service saw %+v, its agent %+v", key, got, calls)
+			}
+			continue
+		}
 		if len(calls) == 0 || calls[0].op != ops[key] || calls[0].caller.ActorID != e.ids[auth.RoleAdmin] ||
 			calls[0].caller.OriginNode != r.smith.id || !strings.HasPrefix(calls[0].caller.Envelope, "v1.") || calls[0].caller.RequestID != rid {
 			t.Errorf("%s: star's agent saw %+v", key, calls)

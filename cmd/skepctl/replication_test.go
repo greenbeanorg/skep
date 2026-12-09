@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,8 +15,9 @@ import (
 
 // fakeReplication is skep-api's replication service in these tests.
 type fakeReplication struct {
-	mu   sync.Mutex
-	sets []models.ReplicationSetRequest
+	mu       sync.Mutex
+	sets     []models.ReplicationSetRequest
+	discards []string
 }
 
 func (f *fakeReplication) Get(_ context.Context, kind, id string) (models.ReplicationView, error) {
@@ -54,6 +56,25 @@ func (f *fakeReplication) Discard(context.Context, string, string, string) (mode
 }
 func (f *fakeReplication) ReplicationTarget(context.Context, string) (string, error)      { return "", nil }
 func (f *fakeReplication) AskDiscard(context.Context, string, string) *models.ReplicaLeft { return nil }
+func (f *fakeReplication) NodeReplicas(context.Context, map[string]string) (models.NodeReplicaList, error) {
+	return models.NodeReplicaList{NodeID: "n-1", Items: []models.NodeReplica{{GuestID: leftOverID, Kind: "vm", Name: "db1",
+		State: models.ReplicaReady, Base: "skep-repl-9", Bytes: 4096, MissingBridges: []string{"bridge7"}, OriginNode: "n-2",
+		OriginName: "langrishe", Role: models.ReplicaRoleLeftOver}}}, nil
+}
+func (f *fakeReplication) DiscardLeftOver(_ context.Context, id string) (models.Task, models.Replica, error) {
+	f.mu.Lock()
+	f.discards = append(f.discards, id)
+	f.mu.Unlock()
+	return models.Task{ID: "task-d", Status: models.TaskPending}, models.Replica{GuestID: id}, nil
+}
+
+func (f *fakeReplication) taken() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.discards)
+}
+
+const leftOverID = "dddddddd-1111-4222-8333-444444444444"
 
 // D18 (step 9a-2b): the replication commands, through the public API.
 func TestJailReplicationCommands(t *testing.T) {
@@ -92,6 +113,26 @@ func TestJailReplicationCommands(t *testing.T) {
 	} {
 		if _, _, err := skepctl(stateDir, nil, "", args...); err == nil {
 			t.Fatalf("%v: no error", args)
+		}
+	}
+}
+
+// Review fix H2: show prints the waiting reason, then its message; the
+// reason alone when there is no message.
+func TestPrintScheduleWaitingMessage(t *testing.T) {
+	now := time.Now()
+	for _, c := range []struct {
+		sc   models.ReplicationSchedule
+		want string
+	}{
+		{models.ReplicationSchedule{Waiting: "target_unusable", WaitingMessage: "node star cannot be reached now: connection refused; nothing was sent"},
+			"next copy: waiting (target_unusable): node star cannot be reached now: connection refused; nothing was sent\n"},
+		{models.ReplicationSchedule{Waiting: "busy"}, "next copy: waiting (busy)\n"},
+	} {
+		var b strings.Builder
+		printSchedule(&b, models.ReplicationView{Schedule: &c.sc}, now)
+		if b.String() != c.want {
+			t.Errorf("printed %q, want %q", b.String(), c.want)
 		}
 	}
 }
