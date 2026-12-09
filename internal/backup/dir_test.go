@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -18,10 +19,11 @@ func testChecker(t *testing.T, refuseAt int) (Checker, string) {
 		t.Fatal(err)
 	}
 	me := uint32(os.Getuid())
-	n := 0
+	// The checker runs from a task and its caller at once: the count is
+	// atomic.
+	var n atomic.Int64
 	return Checker{Top: top, Owner: func(uid uint32) bool {
-		n++
-		return uid == me && n != refuseAt
+		return uid == me && n.Add(1) != int64(refuseAt)
 	}}, top
 }
 
