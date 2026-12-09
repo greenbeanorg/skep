@@ -78,6 +78,9 @@ func TestBackupOwnerRefusals(t *testing.T) {
 	if err := h.DropBackupSnapshot(ctx, "skeptest", o, backupA); err == nil {
 		t.Error("a user snapshot was destroyed")
 	}
+	if m := mutations(run.calls); len(m) != 0 {
+		t.Errorf("ran %v", m)
+	}
 	h, run, _ = vmTree(t, backupLine(ds, vmA))
 	run.answers["zfs get -H -o value skep:backup "+ds+snap] = vmB + "\n"
 	if err := h.DropBackupSnapshot(ctx, "skeptest", o, backupA); err == nil {
