@@ -52,10 +52,10 @@ func (s *Service) RunUpkeep(ctx context.Context) {
 //	target here, replica_ready absent     a ready replica          write ready true (base, missing bridges)
 //	target here, ready false              no ready replica         nothing
 //	target here, ready false              a ready replica          write ready true
-//	target here, ready true, same base    a ready replica, same    nothing (never per increment)
-//	  and missing bridges                   base and bridges
+//	target here, ready true, same         a ready replica, same    nothing, whatever the base (never
+//	  missing bridges                       bridges, any base        per increment, D13)
 //	target here, ready true               a ready replica, other   write ready true with the agent's
-//	                                        base or bridges          base and bridges
+//	                                        bridges                  base and bridges
 //	target here, ready true               no ready replica         write ready false
 //	target elsewhere, off, or no guest    any replica              discard it (guest.replica.discard
 //	                                                                 as skep:replication), audited
@@ -85,7 +85,9 @@ func (s *Service) Upkeep(ctx context.Context, a haapi.Answer) {
 		ready := has && r.State == models.ReplicaReady && r.Base != nil
 		said, saidAny := g.Ready(a.NodeID)
 		switch {
-		case ready && (!saidAny || !said.Ready || said.Base != r.Base.Snapshot || !sameBridges(said.MissingBridges, r.MissingBridges)):
+		// The base is not compared: a newer base is an increment, and
+		// an increment writes nothing (D13).
+		case ready && (!saidAny || !said.Ready || !sameBridges(said.MissingBridges, r.MissingBridges)):
 			s.writeReady(actx, haapi.ReadyData{GuestID: g.ID, Ready: true, Base: r.Base.Snapshot, MissingBridges: nonNil(r.MissingBridges)})
 		case !ready && saidAny && said.Ready:
 			s.writeReady(actx, haapi.ReadyData{GuestID: g.ID, Ready: false, MissingBridges: []string{}})
