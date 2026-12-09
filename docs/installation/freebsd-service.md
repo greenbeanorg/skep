@@ -419,6 +419,11 @@ netgraph modules are missing) and `bridge_vlan_unfiltered` (a guest bridge
 without VLAN filtering). See
 [Guest-port anti-spoofing](../administration/guest-port-filtering.md).
 
+The agent's check `backup` is non-critical too: it is `degraded` while the
+node's backup directory (`backup.directory`) fails its check, with the
+check's text, and `ok` when no directory is set or the last check passed.
+See [Backups](../administration/backups.md#health).
+
 ## Kernel modules and bridges for guests
 
 Skep loads no kernel modules. A host that runs guests with NICs needs

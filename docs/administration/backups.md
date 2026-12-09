@@ -171,7 +171,38 @@ refused with `restore_refused` reason `not_built`.
 
 ## Health
 
-The directory's last check is in `skepctl backup list` (and `GET
-/api/v1/backups`) and in the agent's log. It is not one of the agent's
-health checks in this version, so an unsafe directory does not change
+The agent's health check `backup` reports the backup directory's last
+check. It is **not critical**:
+
+- `ok` when the node has no `backup.directory`, or when the directory's
+  last check passed;
+- `degraded` when the directory's last check failed, with the check's
+  text: "the backup directory /var/skep-backup is not safe: …", naming the
+  component that failed and why (for example its owner, or that it is
+  writable by group or others).
+
+A degraded node keeps serving requests and running its guests:
+`GET /api/v1/health` still answers `200`, with `"status": "degraded"`; only
+the node's backups and restores are refused (`directory_unsafe`) until the
+directory is fixed. The health check reads the last check's outcome only
+and never touches the file system, so a stalled NFS mount cannot hang
 `/api/v1/health`.
+
+**To clear it,** fix what the text names, for example:
+
+```sh
+chown root:wheel /var/skep-backup
+chmod 0700 /var/skep-backup
+skepctl backup list --node <node>    # runs the check again
+```
+
+Every backup, restore and listing runs the check again, and the agent runs
+it every 10 minutes; the health check is `ok` again from the next check
+that passes. The last check is also shown at the top of `skepctl backup
+list` (and in `GET /api/v1/backups`) and in the agent's log.
+
+**An upgrade still completes** on a node whose backup directory fails its
+check: `skep-setup upgrade` accepts an agent health degraded by the
+`backup` check (alone or beside `maintenance`), prints
+`agent health: degraded by the backup directory check: accepted; …`, and
+exits 0. See [Upgrading](../installation/upgrading.md).
