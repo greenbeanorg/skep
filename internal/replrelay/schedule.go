@@ -2,6 +2,8 @@ package replrelay
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"slices"
 	"sort"
@@ -116,9 +118,15 @@ type clearing struct {
 	lastTry time.Time
 }
 
-// schedCaller is the actor of the scheduler's runs and clears (D5).
+// schedCaller is the actor of the scheduler's runs and clears (D5), with
+// a request ID of its own: no user request carries one, and the node
+// envelope that asks the target for its base needs one.
 func schedCaller(ctx context.Context) context.Context {
-	return agentproto.WithCaller(ctx, agentproto.Caller{ActorID: haapi.ActorReplication, ActorName: haapi.ActorReplication})
+	var b [12]byte
+	_, _ = rand.Read(b[:])
+	id := hex.EncodeToString(b[:])
+	ctx = httpkit.WithRequestIDValue(ctx, id)
+	return agentproto.WithCaller(ctx, agentproto.Caller{ActorID: haapi.ActorReplication, ActorName: haapi.ActorReplication, RequestID: id})
 }
 
 // RunSchedule is the scheduler until ctx ends (D2): it follows ha-read as

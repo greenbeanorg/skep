@@ -2,6 +2,8 @@ package replrelay
 
 import (
 	"context"
+	"fmt"
+	"github.com/greenbeanorg/skep/internal/httpkit"
 	"io"
 	"log/slog"
 	"net/http"
@@ -203,6 +205,11 @@ func (f *fakeNodes) PeerHasKey(string, string) bool {
 	return !f.noKey
 }
 func (f *fakeNodes) ForwardNode(_ context.Context, p peerapi.Peer, req forward.NodeRequest) forward.Result {
+	// The real envelope refuses a request ID of the wrong shape
+	// (forward.NodePayload.ValidShape): so does the fake.
+	if !httpkit.ValidRequestID(req.RequestID) {
+		return forward.Result{Err: &models.Error{Code: models.CodeInvalidRequest, Message: fmt.Sprintf("fake: node request with request ID %q", req.RequestID)}}
+	}
 	f.mu.Lock()
 	f.sent = append(f.sent, req)
 	f.asked = append(f.asked, p.NodeID)
@@ -210,6 +217,9 @@ func (f *fakeNodes) ForwardNode(_ context.Context, p peerapi.Peer, req forward.N
 	return f.forward(req)
 }
 func (f *fakeNodes) OpenNodeStream(ctx context.Context, _ peerapi.Peer, req forward.NodeRequest) (*websocket.Conn, forward.Result) {
+	if !httpkit.ValidRequestID(req.RequestID) {
+		return nil, forward.Result{Err: &models.Error{Code: models.CodeInvalidRequest, Message: fmt.Sprintf("fake: node stream with request ID %q", req.RequestID)}}
+	}
 	f.mu.Lock()
 	f.sent = append(f.sent, req)
 	f.mu.Unlock()
@@ -295,5 +305,7 @@ func dial(ctx context.Context, url string) (*websocket.Conn, error) {
 }
 
 func asUser(ctx context.Context) context.Context {
+	// A user's request always carries a request ID (httpkit.WithRequestID).
+	ctx = httpkit.WithRequestIDValue(ctx, "req-1")
 	return agentproto.WithCaller(ctx, agentproto.Caller{ActorID: "u-1", ActorName: "andy", RequestID: "req-1"})
 }
