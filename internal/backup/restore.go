@@ -138,7 +138,9 @@ func (s *Service) Restore(ctx context.Context, who Caller, req models.AgentResto
 		for _, disk := range row.Disks {
 			pl.DiskIDs["disk"+strconv.Itoa(disk.Slot)] = disk.ID
 		}
-		companion = func(ctx context.Context, tx *sql.Tx) error { return s.o.VMs.InsertTx(ctx, tx, row, s.o.Ops.Conf.DatasetRoot) }
+		companion = func(ctx context.Context, tx *sql.Tx) error {
+			return s.o.VMs.InsertTx(ctx, tx, row, s.o.Ops.Conf.DatasetRoot)
+		}
 	default:
 		id, err := s.o.NewContainerID(ctx)
 		if err != nil {

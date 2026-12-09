@@ -157,7 +157,9 @@ func (f *fakeHost) SweepBackupSnapshots(ctx context.Context, _ string, keep func
 	return out, nil
 }
 
-func (f *fakeHost) PrepareRestore(ctx context.Context, _, _ string) error { return f.call(ctx, "prepare", true) }
+func (f *fakeHost) PrepareRestore(ctx context.Context, _, _ string) error {
+	return f.call(ctx, "prepare", true)
+}
 
 func (f *fakeHost) ReceiveRestoring(ctx context.Context, _ string, o hostops.Owner, taskID, rel, kind, diskID string, r io.Reader) error {
 	if err := f.call(ctx, "receive "+RoleOf(rel), true); err != nil {
