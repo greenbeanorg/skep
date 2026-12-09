@@ -42,6 +42,7 @@ const (
 	partMetrics    = "metrics"
 	partEngine     = "engine"
 	partReplicas   = "replication"
+	partBackups    = "backup"
 )
 
 // Operations is the whole internal API. Every route is registered from
@@ -118,6 +119,12 @@ var Operations = []Operation{
 	{"replica-get", http.MethodGet, "/replicas/{id}", true, true, partReplicas},
 	{"replica-discard", http.MethodDelete, "/replicas/{id}", true, true, partReplicas},
 	{"replica-receive", http.MethodGet, "/replicas/{id}/receive", true, true, partReplicas},
+
+	// Guest backups (ADR 0014 amendment 5): open to root and the API
+	// account as replication is; the actor is the caller's.
+	{"backups-list", http.MethodGet, "/backups", true, true, partBackups},
+	{"backup-create", http.MethodPost, "/backups", true, true, partBackups},
+	{"backup-restore", http.MethodPost, "/backups/restore", true, true, partBackups},
 }
 
 // EngineBackend is the task engine's drain, its maintenance mode and its

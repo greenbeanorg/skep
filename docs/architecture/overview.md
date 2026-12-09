@@ -246,6 +246,9 @@ test checks this table against the code.
 | `replica-get` | `GET /internal/v1/replicas/{id}` | yes | yes |
 | `replica-discard` | `DELETE /internal/v1/replicas/{id}` | yes | yes |
 | `replica-receive` | `GET /internal/v1/replicas/{id}/receive` | yes | yes |
+| `backups-list` | `GET /internal/v1/backups` | yes | yes |
+| `backup-create` | `POST /internal/v1/backups` | yes | yes |
+| `backup-restore` | `POST /internal/v1/backups/restore` | yes | yes |
 
 ### The drain (step 8d-1, ADR 0013 amendment 6)
 

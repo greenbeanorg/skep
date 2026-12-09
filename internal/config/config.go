@@ -106,6 +106,9 @@ type Config struct {
 	// Replication says where this node keeps the replicas it receives
 	// (ADR 0014 amendment 2). Confinement too: read from the file only.
 	Replication ReplicationConfig `json:"replication"`
+	// Backup names this node's backup directory (ADR 0014 B12, B17.9).
+	// Read from the file only.
+	Backup BackupConfig `json:"backup"`
 }
 
 // RetentionConfig says how long history is kept (ADR 0007). The fields are

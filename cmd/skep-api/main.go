@@ -357,6 +357,7 @@ func runServer(ctx context.Context, args []string, e env) error {
 		UI:             webui.Handler(),
 		Forward:        node,
 		Replication:    repl,
+		Backups:        agent,
 	}
 	handler := api.NewHandler(apiOpts)
 	// The node listener's handler shares the backends and the audit, and

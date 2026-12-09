@@ -105,6 +105,15 @@ type ReplicationConfig struct {
 	Pool string `json:"pool"`
 }
 
+// BackupConfig configures guest backups (ADR 0014 B12.2).
+type BackupConfig struct {
+	// Directory is the backup directory: an absolute, clean path, not /,
+	// not under the data directory, not a directory pool's path or inside
+	// one; at start the agent also refuses one inside a mounted dataset of
+	// storage.dataset_root. Empty refuses every backup and restore.
+	Directory string `json:"directory"`
+}
+
 // DefaultTemplatePackages is what a pkgbase template installs when
 // storage.template_packages is not set: the minimal set, and sshd, which
 // the minimal set lacks (ADR 0010 amendment g; FreeBSD-ssh has no package
@@ -266,6 +275,7 @@ func (c Config) validateConfinement() []error {
 			add("replication.pool: %q is not one of storage.pools; name a ZFS pool listed there, or remove the key to use the first one", r)
 		}
 	}
+	errs = append(errs, c.validateBackup()...)
 	paths := map[string]bool{}
 	for _, d := range c.Storage.Directories {
 		switch {
@@ -364,4 +374,36 @@ func (c Config) JailRunDir() string {
 // agent's database, in the directory only root can open.
 func (c Config) VMStateDir() string {
 	return filepath.Join(filepath.Dir(c.Database.Path), VMStateDirName)
+}
+
+// within reports whether path is dir or inside it.
+func within(path, dir string) bool {
+	return path == dir || strings.HasPrefix(path, strings.TrimSuffix(dir, "/")+"/")
+}
+
+// validateBackup checks backup.directory (step 9a-3a, D2).
+func (c Config) validateBackup() []error {
+	d := c.Backup.Directory
+	if d == "" {
+		return nil
+	}
+	var errs []error
+	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	switch {
+	case !filepath.IsAbs(d) || filepath.Clean(d) != d:
+		add("backup.directory %q must be an absolute, clean path", d)
+		return errs
+	case d == "/":
+		add("backup.directory must not be /")
+		return errs
+	}
+	if data, err := filepath.Abs(c.DataDir); err == nil && c.DataDir != "" && (within(d, data) || within(data, d)) {
+		add("backup.directory %q must not be the data directory %s, inside it, or above it", d, data)
+	}
+	for _, p := range c.Storage.Directories {
+		if within(d, p.Path) || within(p.Path, d) {
+			add("backup.directory %q must not be the directory pool %s's path %s, inside it, or above it", d, p.Name, p.Path)
+		}
+	}
+	return errs
 }

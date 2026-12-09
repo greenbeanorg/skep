@@ -43,7 +43,9 @@ func TestEveryRouteDeclaresItsQuorumRule(t *testing.T) {
 		}
 	}
 	sort.Strings(served)
-	want := "POST /auth/login, POST /auth/logout, POST /containers/{id}/actions, POST /tasks/{id}/cancel, POST /vms/{id}/actions"
+	// A guest's backup changes no shared state (step 9a-3a, D20).
+	want := "POST /auth/login, POST /auth/logout, POST /containers/{id}/actions, POST /containers/{id}/backups, POST /tasks/{id}/cancel, " +
+		"POST /vms/{id}/actions, POST /vms/{id}/backups"
 	if got := strings.Join(served, ", "); got != want {
 		t.Errorf("served without quorum: %s\nwant %s", got, want)
 	}
