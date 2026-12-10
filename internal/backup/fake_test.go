@@ -3,6 +3,7 @@ package backup
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -444,9 +445,48 @@ type rig struct {
 	cts    *database.ContainerStore
 	dir    string
 	opts   Options
+	db     *sql.DB
+	sa     *recSetAsides
+	snaps  *database.SnapshotStore
+	// running answers Active; guarded counts the guards taken and
+	// released (a restore over holds the guest as a delete does).
+	gmu               sync.Mutex
+	running           map[string]bool
+	guarded, released int
 }
 
-func newRig(t *testing.T) *rig {
+// recSetAsides is the set_aside table, its writes recorded among the host
+// calls ("intent row", "keep row", "delete row") so that the order of a
+// restore over reads in one list, and a hook can stop it there.
+type recSetAsides struct {
+	*database.SetAsideStore
+	host *fakeHost
+}
+
+func (s *recSetAsides) InsertPending(ctx context.Context, r models.SetAsideRecord) error {
+	if err := s.host.call(ctx, "intent row", true); err != nil {
+		return err
+	}
+	return s.SetAsideStore.InsertPending(ctx, r)
+}
+
+func (s *recSetAsides) Keep(ctx context.Context, id string, replace func(context.Context, *sql.Tx) error) error {
+	if err := s.host.call(ctx, "keep row", true); err != nil {
+		return err
+	}
+	return s.SetAsideStore.Keep(ctx, id, replace)
+}
+
+func (s *recSetAsides) Delete(ctx context.Context, id string) error {
+	if err := s.host.call(ctx, "delete row", true); err != nil {
+		return err
+	}
+	return s.SetAsideStore.Delete(ctx, id)
+}
+
+// newRig makes the rig; extra are task types registered beside the
+// service's, before the engine starts.
+func newRig(t *testing.T, extra ...tasks.Definition) *rig {
 	t.Helper()
 	ctx := context.Background()
 	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "agent.db"))
@@ -470,7 +510,9 @@ func newRig(t *testing.T) *rig {
 	dir := filepath.Join(top, "bk")
 	mkdirs(t, dir, 0o700)
 	r := &rig{t: t, engine: engine, host: newFakeHost(t), dir: dir, vms: database.NewVMStore(db), cts: database.NewContainerStore(db),
-		guests: fakeGuests{vms: map[string]models.VM{}, containers: map[string]models.Container{}}}
+		guests: fakeGuests{vms: map[string]models.VM{}, containers: map[string]models.Container{}}, db: db,
+		snaps: database.NewSnapshotStore(db), running: map[string]bool{}}
+	r.sa = &recSetAsides{SetAsideStore: database.NewSetAsideStore(db), host: r.host}
 	n := 0
 	r.opts = Options{Engine: engine, Ops: hostops.Ops{Conf: hostops.Confinement{Pools: []string{"tank", "zroot"},
 		DatasetRoot: "skep", Directories: []hostops.DirPool{{Name: "dirpool", Path: "/var/dirpool"}}},
@@ -480,9 +522,35 @@ func newRig(t *testing.T) *rig {
 		NewContainerID: func(context.Context) (string, error) {
 			n++
 			return fmt.Sprintf("eeeeeeee-%04d-4222-8333-444444444444", n), nil
+		},
+		SetAsides: r.sa, Snapshots: r.snaps, History: database.NewTaskStore(db),
+		Active: func(_ context.Context, _, id string) (bool, string, error) {
+			r.gmu.Lock()
+			defer r.gmu.Unlock()
+			if r.running[id] {
+				return true, "running", nil
+			}
+			return false, "stopped", nil
+		},
+		// The agent's guard, its backup half: the replication half is
+		// replication.EndReplication's, tested there.
+		Guard: func(ctx context.Context, id string, actor models.TaskActor) (func(), error) {
+			release, err := r.svc.EndBackup(ctx, id, actor)
+			if err != nil {
+				return nil, err
+			}
+			r.gmu.Lock()
+			r.guarded++
+			r.gmu.Unlock()
+			return func() {
+				release()
+				r.gmu.Lock()
+				r.released++
+				r.gmu.Unlock()
+			}, nil
 		}}
 	r.svc = New(r.opts)
-	for _, d := range r.svc.Definitions() {
+	for _, d := range append(r.svc.Definitions(), extra...) {
 		if err := engine.Register(d); err != nil {
 			t.Fatal(err)
 		}
