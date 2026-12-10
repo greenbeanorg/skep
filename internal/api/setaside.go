@@ -36,7 +36,7 @@ func (h *handler) listSetAside(w http.ResponseWriter, r *http.Request) {
 
 // discardSetAside is POST /ha/set-aside/{id}/discard: a set-aside copy
 // destroyed on an administrator's explicit request, the guest ID typed
-// back. The access audit names the copy as it was.
+// back.
 func (h *handler) discardSetAside(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !backupIDRE.MatchString(id) {
@@ -51,14 +51,9 @@ func (h *handler) discardSetAside(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, models.ErrNotFound)
 		return
 	}
+	// The agent's task audit names the copy as it was (its guest's name,
+	// dataset and reason); this entry names the request.
 	d := map[string]any{"set_aside_id": id, "guest_id": req.GuestID, "node": h.selfNodeID(r.Context())}
-	if list, err := h.backups.SetAsides(r.Context()); err == nil {
-		for _, c := range append(list.Items, list.Unfinished...) {
-			if c.ID == id {
-				d["guest_id"], d["guest_name"], d["dataset"], d["reason"] = c.GuestID, c.GuestName, c.Dataset, c.Reason
-			}
-		}
-	}
 	t, err := h.backups.DiscardSetAside(r.Context(), id, req)
 	if err == nil {
 		d["task_id"] = t.ID

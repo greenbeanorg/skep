@@ -141,7 +141,10 @@ func setAsideDiscard(ctx context.Context, args []string, e env) error {
 		if err != nil {
 			return fmt.Errorf("%w; or pass --guest-id", err)
 		}
-		*typedID = strings.TrimSpace(typed)
+		if strings.TrimSpace(typed) != c.GuestID {
+			return errors.New("the ID typed is not the copy's guest ID; nothing was sent")
+		}
+		*typedID = c.GuestID
 	}
 	t, err := n.DiscardSetAside(ctx, id, *typedID)
 	if err != nil {

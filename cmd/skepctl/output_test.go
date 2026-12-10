@@ -123,7 +123,13 @@ func TestOutputKeepsPlainText(t *testing.T) {
 					{Path: "junk.skepbak", Error: "this is not a Skep backup file"}},
 				Unfinished: []models.UnfinishedBackup{{Path: "y.skepbak.partial", SizeBytes: 3}}})
 		},
-		"backup list, none":       func(w io.Writer) error { return printBackups(w, models.BackupList{}) },
+		"backup list, none": func(w io.Writer) error { return printBackups(w, models.BackupList{}) },
+		"set-aside list": func(w io.Writer) error {
+			used := int64(7)
+			return printSetAsides(w, models.SetAsideList{Items: []models.SetAsideCopy{{ID: id, GuestID: id, GuestName: "web1", Kind: "vm",
+				Reason: "restore", SetAsideAt: at, UsedBytes: &used, Dataset: "tank/skep/setaside/x"}, {ID: id, GuestName: "gone"}},
+				Unfinished: []models.SetAsideCopy{{ID: id, GuestName: "web1"}}})
+		},
 		"backup list, empty":      func(w io.Writer) error { return printBackups(w, models.BackupList{Configured: true}) },
 		"a last line without end": func(w io.Writer) error { _, err := io.WriteString(w, "a\n  b  "); return err },
 		"nothing":                 func(io.Writer) error { return nil },
@@ -166,7 +172,7 @@ func TestOutputKeepsPlainText(t *testing.T) {
 			calls += len(regexp.MustCompile(`output\(e, `).FindAll(b, -1))
 		}
 	}
-	if calls != 35 { // three replication printers (step 9a-2b), two replica printers (step 9a-2c), three backup printers (step 9a-3a)
+	if calls != 37 { // three replication printers (step 9a-2b), two replica printers (step 9a-2c), three backup printers (step 9a-3a), two set-aside printers
 		t.Errorf("output is called %d times: add the new printer to these tests", calls)
 	}
 }

@@ -54,8 +54,11 @@ func (h *handler) auditBackup(r *http.Request, action, resourceType, id string, 
 		switch {
 		case errors.As(err, &me):
 			details["error_code"] = me.Code
+			if reason, ok := me.Details["reason"]; ok {
+				details["reason"] = reason
+			}
 			if me.Code == models.CodeBackupRefused || me.Code == models.CodeRestoreRefused || me.Code == models.CodeVMNameTaken ||
-				me.Code == models.CodeContainerNameTaken {
+				me.Code == models.CodeContainerNameTaken || me.Code == models.CodeSetAsideRefused {
 				e.Outcome = audit.Denied
 			}
 		case errors.Is(err, models.ErrNotFound):

@@ -249,6 +249,8 @@ test checks this table against the code.
 | `backups-list` | `GET /internal/v1/backups` | yes | yes |
 | `backup-create` | `POST /internal/v1/backups` | yes | yes |
 | `backup-restore` | `POST /internal/v1/backups/restore` | yes | yes |
+| `set-aside-list` | `GET /internal/v1/set-aside` | yes | yes |
+| `set-aside-discard` | `POST /internal/v1/set-aside/{id}/discard` | yes | yes |
 
 ### The drain (step 8d-1, ADR 0013 amendment 6)
 

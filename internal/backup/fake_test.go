@@ -47,13 +47,160 @@ type fakeHost struct {
 	// before the call and may fail it.
 	hooks    map[string]func(ctx context.Context) error
 	sizeOver int64
+	// Set-aside copies (amendment 6): their data by name, the guest each
+	// is of, the clones GuestClones answers by guest, a copy's clones and
+	// a foreign hold on it, and whether a jail's root is mounted.
+	setaside    map[string]map[string][]byte
+	setasideOf  map[string]string
+	guestClones map[string][]string
+	copyClones  map[string][]string
+	foreignHold map[string]string
+	mounted     map[string]bool
 }
 
 func newFakeHost(t *testing.T) *fakeHost {
 	return &fakeHost{t: t, streams: map[string]map[string][]byte{}, encrypted: map[string]bool{}, snaps: map[string]bool{},
 		restoring: map[string]map[string][]byte{}, props: map[string]string{}, placed: map[string]map[string][]byte{},
 		rsnaps: map[string]map[string]string{}, placedSnaps: map[string]map[string]string{},
-		vars: map[string][]byte{}, hooks: map[string]func(context.Context) error{}}
+		vars: map[string][]byte{}, hooks: map[string]func(context.Context) error{},
+		setaside: map[string]map[string][]byte{}, setasideOf: map[string]string{}, guestClones: map[string][]string{},
+		copyClones: map[string][]string{}, foreignHold: map[string]string{}, mounted: map[string]bool{}}
+}
+
+// present is the guest's datasets in its place: placed by a restore, or
+// as the test made them; the caller holds mu.
+func (f *fakeHost) present(id string) map[string][]byte {
+	if d, ok := f.placed[id]; ok {
+		return d
+	}
+	return f.streams[id]
+}
+
+func (f *fakeHost) ReceiveOver(ctx context.Context, pool string, o hostops.Owner, taskID, rel, kind, diskID string, r io.Reader) error {
+	f.mu.Lock()
+	there := f.present(o.ID) != nil
+	f.mu.Unlock()
+	if !there {
+		return errors.New("fake: a restore over needs the guest's datasets")
+	}
+	return f.ReceiveRestoring(ctx, pool, o, taskID, rel, kind, diskID, r)
+}
+
+func (f *fakeHost) SetAsidePlace(ctx context.Context, _ string, o hostops.Owner, name string) (bool, bool, error) {
+	if err := f.call(ctx, "set-aside place", false); err != nil {
+		return false, false, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, copyThere := f.setaside[name]
+	return f.present(o.ID) != nil, copyThere, nil
+}
+
+func (f *fakeHost) GuestClones(ctx context.Context, _ string, o hostops.Owner) ([]string, error) {
+	if err := f.call(ctx, "guest clones", false); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.guestClones[o.ID]), nil
+}
+
+func (f *fakeHost) SetAsideGuest(ctx context.Context, pool string, o hostops.Owner, name string) (string, error) {
+	if err := f.call(ctx, "set aside", true); err != nil {
+		return "", err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.setaside[name]; ok {
+		return "", errors.New("fake: the copy exists")
+	}
+	d := f.present(o.ID)
+	if d == nil {
+		return "", errors.New("fake: no guest datasets")
+	}
+	f.setaside[name], f.setasideOf[name] = d, o.ID
+	delete(f.placed, o.ID)
+	delete(f.streams, o.ID)
+	delete(f.mounted, o.ID)
+	return pool + "/skep/setaside/" + name, nil
+}
+
+func (f *fakeHost) ProtectSetAside(ctx context.Context, _ string, _ hostops.Owner, _ string) error {
+	return f.call(ctx, "protect set-aside", true)
+}
+
+func (f *fakeHost) UndoSetAside(ctx context.Context, _ string, o hostops.Owner, name string) error {
+	if err := f.call(ctx, "undo set-aside", true); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.present(o.ID) != nil {
+		return errors.New("fake: the guest's place is not empty")
+	}
+	d, ok := f.setaside[name]
+	if !ok {
+		return errors.New("fake: no copy")
+	}
+	f.streams[o.ID] = d
+	delete(f.setaside, name)
+	delete(f.setasideOf, name)
+	if o.Kind == hostops.OwnerContainer {
+		f.mounted[o.ID] = true
+	}
+	return nil
+}
+
+func (f *fakeHost) MountGuest(ctx context.Context, _ string, o hostops.Owner) error {
+	if err := f.call(ctx, "mount", true); err != nil {
+		return err
+	}
+	if o.Kind == hostops.OwnerContainer {
+		f.mu.Lock()
+		f.mounted[o.ID] = true
+		f.mu.Unlock()
+	}
+	return nil
+}
+
+func (f *fakeHost) DiscardSetAside(ctx context.Context, _ string, o hostops.Owner, name string) ([]string, error) {
+	if err := f.call(ctx, "discard", true); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.setaside[name]; !ok {
+		return nil, models.ErrNotFound
+	}
+	if f.setasideOf[name] != o.ID {
+		return nil, errors.New("fake: the copy is not the guest's")
+	}
+	if c := f.copyClones[name]; len(c) > 0 {
+		return nil, models.SetAsideRefused(models.ReasonHasClones, "clones", map[string]any{"clones": c})
+	}
+	if tag := f.foreignHold[name]; tag != "" {
+		return nil, models.SetAsideRefused(models.ReasonHeld, "held", map[string]any{"tag": tag})
+	}
+	delete(f.setaside, name)
+	delete(f.setasideOf, name)
+	return []string{}, nil
+}
+
+func (f *fakeHost) SetAsideUsed(ctx context.Context, _ string, name string) (int64, error) {
+	if err := f.call(ctx, "used", false); err != nil {
+		return 0, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	d, ok := f.setaside[name]
+	if !ok {
+		return 0, models.ErrNotFound
+	}
+	var n int64
+	for _, b := range d {
+		n += int64(len(b))
+	}
+	return n, nil
 }
 
 func (f *fakeHost) call(ctx context.Context, name string, changes bool) error {
