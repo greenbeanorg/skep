@@ -55,7 +55,8 @@ type Backup interface {
 	// gone is not an error.
 	DropBackupSnapshot(ctx context.Context, pool string, o Owner, backupID string) error
 	// SweepBackupSnapshots destroys every backup snapshot in the pool
-	// whose backup keep does not keep, and names what it destroyed.
+	// whose backup keep does not keep, and names what it destroyed; one
+	// it cannot destroy is named in the joined error and the rest go on.
 	SweepBackupSnapshots(ctx context.Context, pool string, keep func(backupID string) bool) ([]string, error)
 
 	// PrepareRestore makes the parent datasets a restored guest of the
@@ -237,11 +238,15 @@ func (h *host) SweepBackupSnapshots(ctx context.Context, pool string, keep func(
 	if err := h.zfsLoaded(); err != nil {
 		return nil, err
 	}
+	// One snapshot that cannot be destroyed (the property check refuses
+	// it, or the destroy fails) does not stop the others (review fix K2).
 	var done []string
+	var errs []error
 	for parent, kind := range parents {
 		snaps, err := h.listSnapshots(ctx, parent, true)
 		if err != nil {
-			return done, err
+			errs = append(errs, err)
+			continue
 		}
 		seen := map[string]bool{}
 		for _, s := range snaps {
@@ -253,12 +258,13 @@ func (h *host) SweepBackupSnapshots(ctx context.Context, pool string, keep func(
 			}
 			seen[guest+id] = true
 			if err := h.DropBackupSnapshot(ctx, pool, Owner{Kind: kind, ID: guest}, id); err != nil {
-				return done, err
+				errs = append(errs, fmt.Errorf("%s: %w", parent+"/"+guest+"@"+short, err))
+				continue
 			}
 			done = append(done, parent+"/"+guest+"@"+short)
 		}
 	}
-	return done, nil
+	return done, errors.Join(errs...)
 }
 
 // restoringTop is <OwnerDataset>.restoring-<task-id>.
