@@ -507,12 +507,17 @@ it:
 8. polls the agent's socket, up to 200 s, until it answers and reports the
    new build in `Skep-Agent-Version` (unless 4 did), then reports the
    agent's health. Anything but `ok` ends the upgrade here with exit 4,
-   with one exception: on a node in maintenance mode the health is
-   `degraded` by the agent's check `maintenance`, and when that check is
-   the only one that reports a problem (and is not critical) the upgrade
-   prints `agent health: degraded only by maintenance mode: accepted (the
-   node stays in maintenance)` and goes on. `degraded` by any other check,
-   alone or beside `maintenance`, or `unavailable`, is still exit 4.
+   with one exception: a health `degraded` only by the agent's checks
+   `maintenance` (a node in maintenance mode stays in it) and/or `backup`
+   (the backup directory fails its check), neither critical, is accepted.
+   The upgrade prints one line for each such check and goes on, ending
+   with exit 0: `agent health: degraded only by maintenance mode: accepted
+   (the node stays in maintenance)`, and `agent health: degraded by the
+   backup directory check: accepted; the node's backups and restores are
+   refused until it is fixed (skepctl backup list --node <this node> says
+   why)`, where `<this node>` is the host name. `degraded` by any other
+   check, alone or beside these, a critical check, or `unavailable`, is
+   still exit 4.
    Setup decides from the checks' names, never their texts. The agent serves its socket only after its start-up
    work, which includes completing any jail stop the restart interrupted
    (up to about 190 s per jail with the default timeouts; ADR 0010
