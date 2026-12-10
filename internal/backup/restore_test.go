@@ -245,3 +245,38 @@ func TestList(t *testing.T) {
 	}
 	_ = hostops.OwnerVM
 }
+
+// Review fix K1 (amendment 5): a restored guest keeps no backup snapshot:
+// a jail, and a VM with one disk.
+func TestRestoreLeavesNoBackupSnapshot(t *testing.T) {
+	r := newRig(t)
+	r.addVM(vmA, "web")
+	vm := r.guests.vms[vmA]
+	vm.Disks = vm.Disks[:1]
+	r.guests.vms[vmA] = vm
+	delete(r.host.streams[vmA], "disk2")
+	r.guests.containers[jailA] = models.Container{ID: jailA, Name: "j1", Pool: "tank", NICs: []models.ContainerNIC{}}
+	r.host.streams[jailA] = map[string][]byte{"root": []byte("root of j1")}
+	for _, g := range []struct{ kind, id, name string }{{"vm", vmA, "web-copy"}, {"container", jailA, "j1-copy"}} {
+		bk := r.backup(g.kind, g.id)
+		if bk.Status != models.TaskSucceeded {
+			t.Fatalf("%s: backup %s %s", g.kind, bk.Status, bk.ErrorMessage)
+		}
+		started, err := r.restore(models.AgentRestoreRequest{BackupID: bk.ID, Kind: g.kind, Name: g.name, Pool: "tank"})
+		if err != nil {
+			t.Fatalf("%s: %v", g.kind, err)
+		}
+		if task := r.wait(started.Task.ID); task.Status != models.TaskSucceeded {
+			t.Fatalf("%s: restore %s %s", g.kind, task.Status, task.ErrorMessage)
+		}
+		if p := r.host.placed[started.GuestID]; len(p) != map[string]int{"vm": 2, "container": 1}[g.kind] {
+			t.Fatalf("%s: placed %v", g.kind, p)
+		}
+		if s := r.host.placedSnaps[started.GuestID]; len(s) != 0 {
+			t.Errorf("%s: the restored guest keeps snapshots on %v", g.kind, s)
+		}
+	}
+	if len(r.host.rsnaps) != 0 || len(r.host.restoring) != 0 {
+		t.Errorf("left %v %v", r.host.rsnaps, r.host.restoring)
+	}
+}

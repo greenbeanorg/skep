@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -170,5 +171,45 @@ func TestRestoreRefusals(t *testing.T) {
 	}
 	if m := mutations(run.calls); len(m) != 0 {
 		t.Errorf("ran %v", m)
+	}
+}
+
+// Review fix K2 (amendment 5): a backup snapshot the sweep must refuse (no
+// skep:backup naming its guest, as a restore of an earlier build left one)
+// does not stop the sweep of another guest's, which is destroyed; the
+// refused one stays.
+func TestSweepBackupSnapshotsGoesOnPastARefusal(t *testing.T) {
+	ctx := context.Background()
+	const backupB = "bbbbbbbb-2222-4222-8333-444444444444"
+	a, b := "skeptest/skep/vm/"+vmA, "skeptest/skep/vm/"+vmB
+	snapA, snapB := a+"@skep-backup-"+backupA, b+"@skep-backup-"+backupB
+	lineA := zline(snapA, "snapshot", "createtxg", "200", "skep:vm_id", vmA, "guid", "55")
+	lineB := zline(snapB, "snapshot", "createtxg", "210", "skep:vm_id", vmB, "guid", "56")
+	snaps := "zfs list -H -p -t snapshot -o " + listCols + " -r "
+	tree := "zfs list -H -p -t filesystem,volume -o " + listCols + " -r "
+	run := &script{answers: map[string]any{
+		snaps + "skeptest/skep/vm": lineA + lineB,
+		tree + a:                   fsys(a, vmA, 10),
+		snaps + a:                  lineA,
+		tree + b:                   fsys(b, vmB, 11),
+		snaps + b:                  lineB,
+		"zfs get -H -o value skep:backup " + snapA: "-\n",
+		"zfs get -H -o value skep:backup " + snapB: vmB + "\n",
+	}}
+	h := testHost(t, run, true)
+	done, err := h.SweepBackupSnapshots(ctx, "skeptest", func(string) bool { return false })
+	if !reflect.DeepEqual(done, []string{snapB}) {
+		t.Errorf("destroyed %v, want %s", done, snapB)
+	}
+	if err == nil || !strings.Contains(err.Error(), snapA) {
+		t.Errorf("error %v, want one naming %s", err, snapA)
+	}
+	for _, c := range mutations(run.calls) {
+		if strings.HasPrefix(c, "zfs destroy") && c != "zfs destroy "+snapB {
+			t.Errorf("ran %s", c)
+		}
+	}
+	if !slices.Contains(run.calls, "zfs destroy "+snapB) {
+		t.Errorf("calls %v", run.calls)
 	}
 }
