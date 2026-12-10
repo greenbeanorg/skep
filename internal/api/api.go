@@ -257,7 +257,7 @@ func (h *handler) routes() []route {
 		{http.MethodDelete, "/users/{id}", auth.PermUserManage, nil, h.deleteUser, needsQuorum, scopeLocal, false},
 		{http.MethodGet, "/roles", auth.PermRoleRead, nil, h.listRoles, servedWithoutQuorum, scopeLocal, false},
 		{http.MethodGet, "/audit", auth.PermAuditRead, nil, h.listAudit, servedWithoutQuorum, scopeLocal, false},
-	}, append(append(append(h.vmRoutes(), h.templateRoutes()...), h.containerRoutes()...), append(append(append(h.clusterRoutes(), h.replicationRoutes()...), h.replicaRoutes()...), h.backupRoutes()...)...)...)
+	}, append(append(append(h.vmRoutes(), h.templateRoutes()...), h.containerRoutes()...), append(append(append(h.clusterRoutes(), h.replicationRoutes()...), h.replicaRoutes()...), append(h.backupRoutes(), h.setAsideRoutes()...)...)...)...)
 }
 
 // NewHandler returns the API as an http.Handler, wrapped in the request ID,

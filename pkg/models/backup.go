@@ -145,8 +145,11 @@ type RestoreRequest struct {
 type AgentRestoreRequest struct {
 	BackupID string `json:"backup_id"`
 	Kind     string `json:"kind"`
-	Name     string `json:"name"`
+	Name     string `json:"name,omitempty"`
 	Pool     string `json:"pool,omitempty"`
+	// Mode is RestoreNew (empty) or RestoreOver; over takes no name or
+	// pool: the guest is the one the backup names, in its present pool.
+	Mode string `json:"mode,omitempty"`
 }
 
 // RestoreStarted is the answer to a restore: its task and the guest it
@@ -157,6 +160,9 @@ type RestoreStarted struct {
 	Kind    string `json:"kind"`
 	Name    string `json:"name"`
 	Pool    string `json:"pool"`
+	// Mode, and for over the set-aside copy's ID (the task's).
+	Mode       string `json:"mode,omitempty"`
+	SetAsideID string `json:"set_aside_id,omitempty"`
 }
 
 // RestoreResult is guest.restore's result.
@@ -173,4 +179,10 @@ type RestoreResult struct {
 	TemplateID      string          `json:"template_id,omitempty"`
 	ClonedFrom      string          `json:"cloned_from_snapshot_id,omitempty"`
 	Seconds         float64         `json:"seconds"`
+	// Over the original: the mode, the set-aside copy, and the user
+	// snapshots that went with it (their names).
+	Mode              string   `json:"mode,omitempty"`
+	SetAsideID        string   `json:"set_aside_id,omitempty"`
+	SetAsideDataset   string   `json:"set_aside_dataset,omitempty"`
+	SnapshotsSetAside []string `json:"snapshots_set_aside,omitempty"`
 }

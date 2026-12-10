@@ -630,6 +630,9 @@ func (u *Upgrader) finish(nctx context.Context, want, dir string, agentAnswered 
 			case models.CheckBackup:
 				u.printf("  agent health: degraded by the backup directory check: accepted; the node's backups and restores "+
 					"are refused until it is fixed (skepctl backup list --node %s says why)\n", u.nodeName())
+			case models.CheckSetAside:
+				u.printf("  agent health: degraded by the set-aside check: accepted; set-aside copies wait to be discarded "+
+					"(skepctl ha set-aside list --node %s)\n", u.nodeName())
 			}
 		}
 	default:

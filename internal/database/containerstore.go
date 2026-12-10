@@ -537,6 +537,23 @@ func (s *ContainerStore) UpdateConfig(ctx context.Context, c models.Container, a
 	return tx.Commit()
 }
 
+// ReplaceTx replaces a container's rows with c's (the same ID) in tx,
+// provisioned: a restore over the original (ADR 0014 amendment 6, D6 step
+// 6). Its NICs go, and by trigger its snapshot rows; a clone of one of them
+// makes it fail.
+func (s *ContainerStore) ReplaceTx(ctx context.Context, tx *sql.Tx, nodeID string, c models.Container) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM containers WHERE id = ?`, c.ID); err != nil {
+		return fmt.Errorf("database: delete container: %w", err)
+	}
+	if err := s.InsertTx(ctx, tx, nodeID, c); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE containers SET provisioned = 1 WHERE id = ?`, c.ID); err != nil {
+		return fmt.Errorf("database: mark container provisioned: %w", err)
+	}
+	return nil
+}
+
 // Delete removes a container's row and, by trigger, its snapshot rows.
 func (s *ContainerStore) Delete(ctx context.Context, id string) error {
 	return s.exec(ctx, "delete container", id, `DELETE FROM containers WHERE id = ?`, id)

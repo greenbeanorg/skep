@@ -551,36 +551,56 @@ func (s *VMStore) Update(ctx context.Context, id string, c VMChange, at time.Tim
 // Delete removes a VM with its disks, NICs, and volume rows. A VM that is
 // already gone is not an error.
 func (s *VMStore) Delete(ctx context.Context, id string) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx,
-			`SELECT storage_volume_id FROM vm_disks WHERE vm_id = ? AND storage_volume_id IS NOT NULL`, id)
-		if err != nil {
-			return fmt.Errorf("database: read volumes: %w", err)
-		}
-		var volumes []string
-		for rows.Next() {
-			var v string
-			if err := rows.Scan(&v); err != nil {
-				rows.Close()
-				return err
-			}
-			volumes = append(volumes, v)
-		}
-		if err := closeRows(rows); err != nil {
+	return s.inTx(ctx, func(tx *sql.Tx) error { return deleteVM(ctx, tx, id) })
+}
+
+// ReplaceTx replaces a VM's rows with vm's (the same ID) in tx, provisioned:
+// a restore over the original (ADR 0014 amendment 6, D6 step 6). Its disks,
+// NICs and volume rows go, and by trigger its snapshot rows; a clone of one
+// of them makes it fail.
+func (s *VMStore) ReplaceTx(ctx context.Context, tx *sql.Tx, vm models.VM, datasetRoot string) error {
+	if err := deleteVM(ctx, tx, vm.ID); err != nil {
+		return err
+	}
+	if err := s.InsertTx(ctx, tx, vm, datasetRoot); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE virtual_machines SET provisioned = 1 WHERE id = ?`, vm.ID)
+	if err != nil {
+		return fmt.Errorf("database: mark VM provisioned: %w", err)
+	}
+	return mustAffect(res, vm.ID)
+}
+
+func deleteVM(ctx context.Context, tx *sql.Tx, id string) error {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT storage_volume_id FROM vm_disks WHERE vm_id = ? AND storage_volume_id IS NOT NULL`, id)
+	if err != nil {
+		return fmt.Errorf("database: read volumes: %w", err)
+	}
+	var volumes []string
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			rows.Close()
 			return err
 		}
-		// Disks and NICs go with the VM (ON DELETE CASCADE); the volumes
-		// they pointed at go after them.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM virtual_machines WHERE id = ?`, id); err != nil {
-			return fmt.Errorf("database: delete VM: %w", err)
+		volumes = append(volumes, v)
+	}
+	if err := closeRows(rows); err != nil {
+		return err
+	}
+	// Disks and NICs go with the VM (ON DELETE CASCADE); the volumes
+	// they pointed at go after them.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM virtual_machines WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("database: delete VM: %w", err)
+	}
+	for _, v := range volumes {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM storage_volumes WHERE id = ?`, v); err != nil {
+			return fmt.Errorf("database: delete volume: %w", err)
 		}
-		for _, v := range volumes {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM storage_volumes WHERE id = ?`, v); err != nil {
-				return fmt.Errorf("database: delete volume: %w", err)
-			}
-		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // Observation is what the agent saw of a VM on the host.

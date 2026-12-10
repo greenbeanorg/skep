@@ -264,6 +264,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		log.Info("no backup directory: this node refuses every backup and restore", "setting", "backup.directory")
 	}
 	var newContainerID func(context.Context) (string, error)
+	// A restore over the original holds the guest as a delete does (the
+	// guards below, amendment 6, D5): guards is set before any task runs.
+	var guards guestGuards
 	backups := backup.New(backup.Options{
 		Engine:         engine,
 		Ops:            host,
@@ -275,14 +278,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		NodeName:       hostname,
 		Directory:      cfg.Backup.Directory,
 		Bridges:        cfg.Network.Bridges,
-		Logger:         log,
+		SetAsides:      database.NewSetAsideStore(db),
+		Snapshots:      database.NewSnapshotStore(db),
+		Guard: func(ctx context.Context, guestID string, actor models.TaskActor) (func(), error) {
+			return guards.EndReplication(ctx, guestID, actor)
+		},
+		Active: func(ctx context.Context, kind, id string) (bool, string, error) {
+			return guestActive(ctx, engineBhyve, host, kind, id)
+		},
+		History: database.NewTaskStore(db),
+		Logger:  log,
 	})
 	for _, def := range backups.Definitions() {
 		if err := engine.Register(def); err != nil {
 			return err
 		}
 	}
-	guards := guestGuards{repl: replicas, backups: backups}
+	guards = guestGuards{repl: replicas, backups: backups}
 	vms, err := vm.New(vm.Options{
 		Console:      consoles,
 		NodeID:       nodeID,
@@ -440,6 +452,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// The backup directory's last check (amendment 5, D19, review fix
 	// J1): not critical; it never touches the file system.
 	checks[models.CheckBackup] = backups.Probe
+	checks[models.CheckSetAside] = backups.SetAsideProbe
 	svc, err := agent.NewService(agent.Options{
 		Bhyve:      vms.Capabilities,
 		Containers: containerSvc.Capabilities,
@@ -760,6 +773,27 @@ func (g guestGuards) EndReplication(ctx context.Context, guestID string, actor m
 		return nil, err
 	}
 	return func() { r2(); r1() }, nil
+}
+
+// guestActive says whether a guest runs, for a restore over the original
+// (amendment 6, D3): a VM from the hypervisor, a jail from the host's
+// running jails.
+func guestActive(ctx context.Context, hv *bhyve.Adapter, host hostops.Ops, kind, id string) (bool, string, error) {
+	if kind == hostops.OwnerVM {
+		obs, err := hv.Inspect(ctx, id)
+		return err == nil && obs.Active, obs.State, err
+	}
+	if host.Jails == nil {
+		return false, "", errors.New("jails are not available on this host")
+	}
+	running, err := host.Jails.RunningJails(ctx)
+	if err != nil {
+		return false, "", err
+	}
+	if _, ok := running[id]; ok {
+		return true, models.ContainerRunning, nil
+	}
+	return false, models.ContainerStopped, nil
 }
 
 // checkBackupDirectory refuses a backup directory inside a mounted dataset

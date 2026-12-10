@@ -178,9 +178,18 @@ func clonesOf(list []Dataset) []string {
 }
 
 func hasClones(clones []string) error {
+	msg := "a linked clone depends on the snapshot; delete the clone first"
+	for _, c := range clones {
+		// A set-aside copy keeps its origin (ADR 0014 amendment 6, D11).
+		if guest, ok := setAsideGuest(c); ok {
+			msg = "the set-aside copy " + c + " of the guest " + guest + " depends on it; it is kept until an administrator " +
+				"discards it (skepctl ha set-aside list, then skepctl ha set-aside discard)"
+			break
+		}
+	}
 	return &models.Error{
 		Code:    models.CodeSnapshotHasClones,
-		Message: "a linked clone depends on the snapshot; delete the clone first",
+		Message: msg,
 		Details: map[string]any{"clones": clones},
 	}
 }

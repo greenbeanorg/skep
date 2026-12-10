@@ -42,10 +42,11 @@ func (h AgentHealth) DegradedOnlyByAcceptedChecks() bool {
 
 // acceptedCheck reports whether a failing agent check, not critical,
 // leaves an upgrade complete: maintenance mode stays across it (D19 of
-// step 8f-2), and a backup directory that fails its check refuses only
-// the node's backups and restores (ADR 0014 amendment 5).
+// step 8f-2), a backup directory that fails its check refuses only the
+// node's backups and restores (ADR 0014 amendment 5), and set-aside
+// copies wait for an administrator's discard (amendment 6, D16).
 func acceptedCheck(name string) bool {
-	return name == models.CheckMaintenance || name == models.CheckBackup
+	return name == models.CheckMaintenance || name == models.CheckBackup || name == models.CheckSetAside
 }
 
 // Health implements Agent.

@@ -402,7 +402,7 @@ func (s *Service) dropSnapshotRow(id string) {
 // clonesError is snapshot_has_clones from the database's records.
 func clonesError(clones []models.SnapshotClone) error {
 	return &models.Error{Code: models.CodeSnapshotHasClones,
-		Message: "a linked clone depends on the snapshot; delete the clone first",
+		Message: models.SnapshotClonesMessage(clones),
 		Details: map[string]any{"clones": clones}}
 }
 

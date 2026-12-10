@@ -25,7 +25,7 @@ func sourceVM() models.VM {
 func TestFromDefinitionTwoDisksAndNIC(t *testing.T) {
 	src := sourceVM()
 	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
-	got, dropped, err := FromDefinition(src, "web-copy", "zroot", restoreNode, at)
+	got, dropped, err := FromDefinition(src, "", "web-copy", "zroot", restoreNode, at, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,17 +58,17 @@ func TestFromDefinitionTwoDisksAndNIC(t *testing.T) {
 func TestFromDefinitionDropsMedia(t *testing.T) {
 	src := sourceVM()
 	src.Disks = append(src.Disks, models.VMDisk{ID: "m", Slot: 3, Bus: "ahci-cd", ReadOnly: true, Media: "FreeBSD-15.1.iso"})
-	got, dropped, err := FromDefinition(src, "web2", "tank", restoreNode, time.Now())
+	got, dropped, err := FromDefinition(src, "", "web2", "tank", restoreNode, time.Now(), nil)
 	if err != nil || !slices.Equal(dropped, []string{"FreeBSD-15.1.iso"}) || len(got.Disks) != 2 {
 		t.Fatalf("%+v %v %v", got.Disks, dropped, err)
 	}
 	for _, bad := range []struct{ name, pool, node string }{{"", "tank", restoreNode}, {"web", "", restoreNode}, {"web", "tank", "x"}} {
-		if _, _, err := FromDefinition(src, bad.name, bad.pool, bad.node, time.Now()); err == nil {
+		if _, _, err := FromDefinition(src, "", bad.name, bad.pool, bad.node, time.Now(), nil); err == nil {
 			t.Errorf("%+v accepted", bad)
 		}
 	}
 	src.Disks[0].PoolType = "directory"
-	if _, _, err := FromDefinition(src, "web", "tank", restoreNode, time.Now()); err == nil {
+	if _, _, err := FromDefinition(src, "", "web", "tank", restoreNode, time.Now(), nil); err == nil {
 		t.Error("a directory-pool disk accepted")
 	}
 }

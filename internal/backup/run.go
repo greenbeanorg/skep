@@ -61,7 +61,7 @@ func (s *Service) runBackup(ctx context.Context, task tasks.Task, report tasks.R
 		return nil, failure(models.BackupRefused(models.ReasonInvalid, "backups are not available on this host", nil))
 	}
 	start := s.o.Now().UTC().Truncate(time.Second)
-	def, pool, err := s.backupable(ctx, p)
+	def, pool, err := s.backupable(ctx, p, refuseBackup)
 	if err != nil {
 		return nil, failure(err)
 	}

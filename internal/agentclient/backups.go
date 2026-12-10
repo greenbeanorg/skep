@@ -3,6 +3,7 @@ package agentclient
 import (
 	"context"
 	"net/http"
+	"net/url"
 
 	"github.com/greenbeanorg/skep/pkg/models"
 )
@@ -27,4 +28,18 @@ func (c *Client) Restore(ctx context.Context, req models.AgentRestoreRequest) (m
 	var r models.RestoreStarted
 	err := c.do(ctx, http.MethodPost, "/backups/restore", nil, req, &r)
 	return r, err
+}
+
+// SetAsides lists the agent's set-aside copies (ADR 0014 amendment 6).
+func (c *Client) SetAsides(ctx context.Context) (models.SetAsideList, error) {
+	var l models.SetAsideList
+	err := c.do(ctx, http.MethodGet, "/set-aside", nil, nil, &l)
+	return l, err
+}
+
+// DiscardSetAside submits guest.set_aside.discard of one copy.
+func (c *Client) DiscardSetAside(ctx context.Context, id string, req models.SetAsideDiscardRequest) (models.Task, error) {
+	var t models.Task
+	err := c.do(ctx, http.MethodPost, "/set-aside/"+url.PathEscape(id)+"/discard", nil, req, &t)
+	return t, err
 }
