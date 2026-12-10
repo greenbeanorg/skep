@@ -254,6 +254,9 @@ func (s *Service) restore(ctx context.Context, task tasks.Task, report tasks.Rep
 		return models.RestoreResult{}, received, err
 	}
 	report.Progress("moving the guest into place", nil)
+	if err := s.o.Ops.Backup.DropRestoringSnapshots(ctx, p.Pool, owner, task.ID, h.BackupID); err != nil {
+		return models.RestoreResult{}, received, s.step("destroy the received backup snapshots", err)
+	}
 	if _, err := s.o.Ops.Backup.FinishRestore(ctx, p.Pool, owner, task.ID); err != nil {
 		return models.RestoreResult{}, received, s.step("move the guest into place", err)
 	}

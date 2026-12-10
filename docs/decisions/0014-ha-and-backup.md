@@ -3051,7 +3051,8 @@ backups by hand, from the step's fixed decisions D1 to D27 (the review
 chat's choices, which Andy approved by sending the step's prompt), then
 reviewed: the review's fixes J1 and J2 are worked in (section 9) and
 marked "review fix J<n>" where they change a passage; J3 answers section
-8. The facts it rests on are in
+8. The fixes K1 and K2 of the lab's finding after the merge are in
+section 9 too, marked "review fix K<n>". The facts it rests on are in
 [9a3a-facts-20261209.md](0014-evidence/9a3a-facts-20261209.md) (section
 13: the review's facts R1 to R4); where a fact contradicted a decision,
 section 6 says so and what was built instead.
@@ -3102,7 +3103,8 @@ section 6 says so and what was built instead.
   into `<name>.partial`, fsynced, renamed, the snapshot destroyed; on any
   failure the `.partial` and the snapshot removed. The agent's start
   destroys `@skep-backup-` snapshots and `.restoring-` datasets whose task
-  is not running (temporaries, never a guest's only copy). At most two
+  is not running (temporaries, never a guest's only copy); a snapshot it
+  cannot destroy is logged and the others still go (review fix K2). At most two
   backups and one restore unfinished per agent. A delete, rollback or
   disk change of the guest ends a running backup first, as it ends a
   running replication (R10). User snapshot listings never show
@@ -3121,8 +3123,9 @@ section 6 says so and what was built instead.
   task's outcome. `guest.restore` reads the whole file and checks every
   checksum before anything is received, then receives each part into
   `<dataset>.restoring-<task-id>` with B7.3's property rules as the
-  replication receiver applies them and the guest's own, renames them
-  into place, and writes the rows from the definition with B7.6's rules
+  replication receiver applies them and the guest's own, destroys the
+  `@skep-backup-<backup ID>` snapshot each receive made (review fix K1),
+  renames them into place, and writes the rows from the definition with B7.6's rules
   (new ID, new name, the chosen pool, new MACs, media dropped, template
   and clone source empty, UEFI variables written as a create writes
   them), stopped. The rows are made by `vm.FromDefinition` and
@@ -3196,7 +3199,9 @@ The agent runs as root. New root-run code: `internal/backup` (the
 directory, the format, the backup, the list, the restore),
 `internal/hostops/backup.go` (snapshots, sends, receives, renames and
 destroys, every dataset name through the confinement, `@skep-backup-`
-snapshots destroyed only after `zfs get skep:backup` names the guest),
+snapshots destroyed only after `zfs get skep:backup` names the guest, or,
+on a restore's temporary tree, each by its full name under that tree:
+review fix K1),
 `vm.FromDefinition`, `containers.FromDefinition`, the internal API's
 three operations. Changed: `internal/hostops/replication.go` (the receive
 arguments and the send size parsing moved into shared functions, with
@@ -3294,3 +3299,34 @@ prompt of the review fix and merge run.
   (R4); a backup-name clash answers before a missing pool, so `restore`
   without `--name` onto a node without the backup's pool shows only the
   name.
+
+**After the lab (2026-12-10).** On the lab, a restored jail kept the
+snapshot `@skep-backup-<backup ID>` that the full stream brought, and the
+agent's start sweep does not remove it, because a stream carries no
+`skep:backup` property and the sweep refuses a snapshot without it (facts
+section 14, R1 to R4). The review chat's fixes, approved by Andy with the
+prompt of the finish run:
+
+- **K1. A restore leaves no backup snapshot** (review fix K1). After every
+  dataset of the file is received and before the rename, the restore
+  destroys, on each dataset under its `.restoring-<task ID>` tree, the one
+  snapshot `@skep-backup-<the header's backup ID>`: children first, each by
+  its own full name, never `-r`, `-R` or `-f`, and only a name under this
+  task's tree (`DropRestoringSnapshots`). A snapshot that is gone is
+  success; any other snapshot in the tree, or any other failure, fails the
+  restore, and the restore's undo destroys what was received. A stop
+  between this and the rename leaves a `.restoring-` tree, which the start
+  sweep destroys.
+- **K2. One refused snapshot does not end the sweep** (review fix K2).
+  `SweepBackupSnapshots` goes on to the other guests and the other parent
+  when a drop is refused or fails, and returns what it destroyed with the
+  errors joined, each naming its snapshot; the agent logs them in its one
+  line "backup: could not sweep backup snapshots". The property check is
+  unchanged: a `skep-backup-` snapshot whose `skep:backup` does not name
+  its guest is never destroyed by a sweep.
+- **K3.** Nothing removes the snapshots that restores of earlier builds
+  left (none was released); they go with the guest. Until then each agent
+  start logs them, and a disk of such a VM cannot be removed (facts
+  section 14, R5).
+- **K4.** The upgrade's backup line names the node by its host name, as
+  built (J2); a member's name can differ (R6): a backlog row.

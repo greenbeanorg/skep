@@ -91,6 +91,20 @@ func TestClusterAudit(t *testing.T) {
 		t.Fatalf("join: %+v", o)
 	}
 	h.joined(star, 60*time.Second)
+	// joinStep drops the join state (what h.joined waits for) before it
+	// writes node.join.finished: wait for the event before reading.
+	h.eventually("star's audit has "+audit.EventJoined, 10*time.Second, func() bool {
+		recs, err := audit.ReadAll(audit.Dir(star.dir))
+		if err != nil {
+			return false
+		}
+		for _, r := range recs {
+			if r.Kind == audit.EventJoined {
+				return true
+			}
+		}
+		return false
+	})
 	recs := records(t, star)
 	var kinds []string
 	for _, r := range recs {

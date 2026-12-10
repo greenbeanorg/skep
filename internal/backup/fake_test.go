@@ -34,8 +34,13 @@ type fakeHost struct {
 	restoring map[string]map[string][]byte
 	props     map[string]string // restoring task/role -> disk ID
 	placed    map[string]map[string][]byte
-	vars      map[string][]byte
-	calls     []string
+	// rsnaps are the snapshots each receive made, by restoring task and
+	// role, as a full stream brings its snapshot; placedSnaps are those
+	// the rename took into place, by guest and role.
+	rsnaps      map[string]map[string]string
+	placedSnaps map[string]map[string]string
+	vars        map[string][]byte
+	calls       []string
 	// forbid fails the test at any call that changes something.
 	forbid bool
 	// hooks, by call name ("send disk0", "receive disk0", ...), run
@@ -47,6 +52,7 @@ type fakeHost struct {
 func newFakeHost(t *testing.T) *fakeHost {
 	return &fakeHost{t: t, streams: map[string]map[string][]byte{}, encrypted: map[string]bool{}, snaps: map[string]bool{},
 		restoring: map[string]map[string][]byte{}, props: map[string]string{}, placed: map[string]map[string][]byte{},
+		rsnaps: map[string]map[string]string{}, placedSnaps: map[string]map[string]string{},
 		vars: map[string][]byte{}, hooks: map[string]func(context.Context) error{}}
 }
 
@@ -176,6 +182,20 @@ func (f *fakeHost) ReceiveRestoring(ctx context.Context, _ string, o hostops.Own
 	}
 	f.restoring[taskID][RoleOf(rel)] = b
 	f.props[taskID+"/"+RoleOf(rel)] = o.ID + " " + kind + " " + diskID
+	if f.rsnaps[taskID] == nil {
+		f.rsnaps[taskID] = map[string]string{}
+	}
+	f.rsnaps[taskID][RoleOf(rel)] = "received"
+	return nil
+}
+
+func (f *fakeHost) DropRestoringSnapshots(ctx context.Context, _ string, _ hostops.Owner, taskID, backupID string) error {
+	if err := f.call(ctx, "drop restoring snapshots "+backupID, true); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	delete(f.rsnaps, taskID)
+	f.mu.Unlock()
 	return nil
 }
 
@@ -187,6 +207,10 @@ func (f *fakeHost) FinishRestore(ctx context.Context, _ string, o hostops.Owner,
 	defer f.mu.Unlock()
 	f.placed[o.ID] = f.restoring[taskID]
 	delete(f.restoring, taskID)
+	if len(f.rsnaps[taskID]) > 0 {
+		f.placedSnaps[o.ID] = f.rsnaps[taskID]
+	}
+	delete(f.rsnaps, taskID)
 	return nil, nil
 }
 
@@ -196,6 +220,7 @@ func (f *fakeHost) DestroyRestoring(ctx context.Context, _ string, _ hostops.Own
 	}
 	f.mu.Lock()
 	delete(f.restoring, taskID)
+	delete(f.rsnaps, taskID)
 	f.mu.Unlock()
 	return nil
 }

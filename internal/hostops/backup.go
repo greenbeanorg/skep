@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/greenbeanorg/skep/pkg/models"
@@ -23,7 +24,8 @@ import (
 //   - A restore receives only into <OwnerDataset>.restoring-<task-id> and
 //     its disk<slot> children, with B7.3's properties (receiveArgsWith)
 //     and the new guest's owner properties, then sets the guest's own
-//     properties and renames it into place. Nothing else is received.
+//     properties, destroys the backup snapshot each receive made, and
+//     renames it into place. Nothing else is received.
 //   - Never zfs receive -F or -s, never zfs send -R, -p, -c or -i, never
 //     zfs destroy -R, never zfs promote.
 
@@ -54,7 +56,8 @@ type Backup interface {
 	// gone is not an error.
 	DropBackupSnapshot(ctx context.Context, pool string, o Owner, backupID string) error
 	// SweepBackupSnapshots destroys every backup snapshot in the pool
-	// whose backup keep does not keep, and names what it destroyed.
+	// whose backup keep does not keep, and names what it destroyed; one
+	// it cannot destroy is named in the joined error and the rest go on.
 	SweepBackupSnapshots(ctx context.Context, pool string, keep func(backupID string) bool) ([]string, error)
 
 	// PrepareRestore makes the parent datasets a restored guest of the
@@ -64,6 +67,10 @@ type Backup interface {
 	// temporary tree (rel "" or "disk<slot>"; kind "filesystem" or
 	// "volume"; diskID for a volume).
 	ReceiveRestoring(ctx context.Context, pool string, o Owner, taskID, rel, kind, diskID string, r io.Reader) error
+	// DropRestoringSnapshots destroys the backup snapshot each receive
+	// made on the restore's temporary tree, children first, each by its
+	// own name; one that is gone is not an error (review fix K1).
+	DropRestoringSnapshots(ctx context.Context, pool string, o Owner, taskID, backupID string) error
 	// FinishRestore sets the guest's own properties on the temporary tree
 	// and renames it into place; a jail is mounted.
 	FinishRestore(ctx context.Context, pool string, o Owner, taskID string) ([]Dataset, error)
@@ -232,11 +239,15 @@ func (h *host) SweepBackupSnapshots(ctx context.Context, pool string, keep func(
 	if err := h.zfsLoaded(); err != nil {
 		return nil, err
 	}
+	// One snapshot that cannot be destroyed (the property check refuses
+	// it, or the destroy fails) does not stop the others (review fix K2).
 	var done []string
+	var errs []error
 	for parent, kind := range parents {
 		snaps, err := h.listSnapshots(ctx, parent, true)
 		if err != nil {
-			return done, err
+			errs = append(errs, err)
+			continue
 		}
 		seen := map[string]bool{}
 		for _, s := range snaps {
@@ -248,12 +259,13 @@ func (h *host) SweepBackupSnapshots(ctx context.Context, pool string, keep func(
 			}
 			seen[guest+id] = true
 			if err := h.DropBackupSnapshot(ctx, pool, Owner{Kind: kind, ID: guest}, id); err != nil {
-				return done, err
+				errs = append(errs, fmt.Errorf("%s: %w", parent+"/"+guest+"@"+short, err))
+				continue
 			}
 			done = append(done, parent+"/"+guest+"@"+short)
 		}
 	}
-	return done, nil
+	return done, errors.Join(errs...)
 }
 
 // restoringTop is <OwnerDataset>.restoring-<task-id>.
@@ -366,6 +378,63 @@ func (h *host) restoringTree(ctx context.Context, top string, o Owner, complete 
 	}
 	parentsFirst(list)
 	return list, nil
+}
+
+// restoringSnapshot checks that name is the snapshot @short of top or of
+// a dataset a guest of the kind has under it: nothing outside the
+// restore's temporary tree is destroyed.
+func restoringSnapshot(top, kind, name, short string) error {
+	ds, got, ok := strings.Cut(name, "@")
+	rel, under := strings.CutPrefix(ds, top+"/")
+	if ds == top {
+		rel, under = "", true
+	}
+	if _, err := childName(top, kind, rel); !ok || !under || got != short || err != nil {
+		return fmt.Errorf("hostops: refusing %s: it is not the snapshot @%s of a dataset under %s", printable(name), short, top)
+	}
+	return nil
+}
+
+func datasetOf(name string) string {
+	ds, _, _ := strings.Cut(name, "@")
+	return ds
+}
+
+// DropRestoringSnapshots implements Backup: a full stream brings its
+// snapshot, which the restored guest must not keep. Never -r, -R or -f.
+func (h *host) DropRestoringSnapshots(ctx context.Context, pool string, o Owner, taskID, backupID string) error {
+	short, err := BackupSnapshotName(backupID)
+	if err != nil {
+		return err
+	}
+	top, _, err := h.restoringTop(pool, o, taskID)
+	if err != nil {
+		return err
+	}
+	if err := h.zfsLoaded(); err != nil {
+		return err
+	}
+	if _, err := h.restoringTree(ctx, top, o, false); err != nil {
+		return err
+	}
+	snaps, err := h.listSnapshots(ctx, top, true)
+	if err != nil {
+		return err
+	}
+	for _, sn := range snaps {
+		if err := restoringSnapshot(top, o.Kind, sn.Name, short); err != nil {
+			return err
+		}
+	}
+	// Children first: by dataset name, the parent sorts before its
+	// children ("@" sorts after "/" in the snapshot's full name).
+	sort.SliceStable(snaps, func(i, j int) bool { return datasetOf(snaps[i].Name) > datasetOf(snaps[j].Name) })
+	for i := range snaps {
+		if _, err := h.run.Run(ctx, zfsBinary, "destroy", snaps[i].Name); err != nil && !stderrContains(err, "could not find any snapshots") {
+			return err
+		}
+	}
+	return nil
 }
 
 // FinishRestore implements Backup: B7.3's properties give way to the
