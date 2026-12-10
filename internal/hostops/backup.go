@@ -24,7 +24,8 @@ import (
 //   - A restore receives only into <OwnerDataset>.restoring-<task-id> and
 //     its disk<slot> children, with B7.3's properties (receiveArgsWith)
 //     and the new guest's owner properties, then sets the guest's own
-//     properties and renames it into place. Nothing else is received.
+//     properties, destroys the backup snapshot each receive made, and
+//     renames it into place. Nothing else is received.
 //   - Never zfs receive -F or -s, never zfs send -R, -p, -c or -i, never
 //     zfs destroy -R, never zfs promote.
 
