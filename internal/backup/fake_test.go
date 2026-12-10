@@ -40,7 +40,7 @@ type fakeHost struct {
 	rsnaps      map[string]map[string]string
 	placedSnaps map[string]map[string]string
 	vars        map[string][]byte
-	calls     []string
+	calls       []string
 	// forbid fails the test at any call that changes something.
 	forbid bool
 	// hooks, by call name ("send disk0", "receive disk0", ...), run
@@ -186,6 +186,16 @@ func (f *fakeHost) ReceiveRestoring(ctx context.Context, _ string, o hostops.Own
 		f.rsnaps[taskID] = map[string]string{}
 	}
 	f.rsnaps[taskID][RoleOf(rel)] = "received"
+	return nil
+}
+
+func (f *fakeHost) DropRestoringSnapshots(ctx context.Context, _ string, _ hostops.Owner, taskID, backupID string) error {
+	if err := f.call(ctx, "drop restoring snapshots "+backupID, true); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	delete(f.rsnaps, taskID)
+	f.mu.Unlock()
 	return nil
 }
 

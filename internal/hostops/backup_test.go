@@ -2,6 +2,8 @@ package hostops
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"slices"
@@ -211,5 +213,84 @@ func TestSweepBackupSnapshotsGoesOnPastARefusal(t *testing.T) {
 	}
 	if !slices.Contains(run.calls, "zfs destroy "+snapB) {
 		t.Errorf("calls %v", run.calls)
+	}
+}
+
+// Review fix K1: a restore destroys the snapshot each receive made, under
+// its own temporary tree only, children first, each by its full name.
+func TestDropRestoringSnapshots(t *testing.T) {
+	ctx := context.Background()
+	o := Owner{Kind: OwnerVM, ID: vmA}
+	top := "skeptest/skep/vm/" + vmA + ".restoring-" + taskR
+	snap := "@skep-backup-" + backupA
+	tree := "zfs list -H -p -t filesystem,volume -o " + listCols + " -r " + top
+	snaps := "zfs list -H -p -t snapshot -o " + listCols + " -r " + top
+	setup := func(lines string) (*host, *script) {
+		run := &script{answers: map[string]any{
+			tree:  fsys(top, vmA, 10) + vol(top+"/disk0", vmA, diskA, 11) + vol(top+"/disk1", vmA, diskA1, 12),
+			snaps: lines,
+		}}
+		return testHost(t, run, true), run
+	}
+	line := func(ds, short string, txg int) string {
+		return zline(ds+"@"+short, "snapshot", "createtxg", fmt.Sprint(txg), "skep:vm_id", vmA)
+	}
+	all := line(top, "skep-backup-"+backupA, 20) + line(top+"/disk0", "skep-backup-"+backupA, 21) + line(top+"/disk1", "skep-backup-"+backupA, 22)
+	h, run := setup(all)
+	run.answers["zfs destroy "+top+"/disk0"+snap] = &CommandError{Name: "zfs", ExitCode: 1,
+		Stderr: "could not find any snapshots to destroy; check snapshot names.", Err: errors.New("exit status 1")}
+	if err := h.DropRestoringSnapshots(ctx, "skeptest", o, taskR, backupA); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"zfs destroy " + top + "/disk1" + snap, "zfs destroy " + top + "/disk0" + snap, "zfs destroy " + top + snap}
+	if m := mutations(run.calls); !reflect.DeepEqual(m, want) {
+		t.Errorf("commands =\n%s\nwant\n%s", strings.Join(m, "\n"), strings.Join(want, "\n"))
+	}
+
+	// Another snapshot in the tree: refused before anything is destroyed.
+	h, run = setup(all + line(top+"/disk0", "skep-"+snap1, 23))
+	if err := h.DropRestoringSnapshots(ctx, "skeptest", o, taskR, backupA); err == nil {
+		t.Error("a tree holding another snapshot was accepted")
+	}
+	// A destroy that fails fails the call.
+	h2, run2 := setup(all)
+	run2.answers["zfs destroy "+top+"/disk1"+snap] = errors.New("dataset is busy")
+	if err := h2.DropRestoringSnapshots(ctx, "skeptest", o, taskR, backupA); err == nil {
+		t.Error("a failed destroy was not reported")
+	}
+	if err := h.DropRestoringSnapshots(ctx, "skeptest", o, "x", backupA); err == nil {
+		t.Error("a bad task ID was accepted")
+	}
+	if m := mutations(run.calls); len(m) != 0 {
+		t.Errorf("ran %v", m)
+	}
+
+	// Only the backup's snapshot of a dataset under this task's tree.
+	short := "skep-backup-" + backupA
+	for _, c := range []struct {
+		name string
+		ok   bool
+	}{
+		{top + "@" + short, true},
+		{top + "/disk0@" + short, true},
+		{top + "/disk12@" + short, true},
+		{"skeptest/skep/vm/" + vmA + "@" + short, false},
+		{"skeptest/skep/vm/" + vmA + ".restoring-" + backupA + "@" + short, false},
+		{top + "x@" + short, false},
+		{top + "/disk0/x@" + short, false},
+		{top + "/../" + vmB + "@" + short, false},
+		{top + "/root@" + short, false},
+		{top + "@skep-" + snap1, false},
+		{top + "@" + short + "x", false},
+		{top, false},
+		{top + "/disk0", false},
+	} {
+		if err := restoringSnapshot(top, OwnerVM, c.name, short); (err == nil) != c.ok {
+			t.Errorf("%s: %v, want ok %v", c.name, err, c.ok)
+		}
+	}
+	jtop := "skeptest/skep/jail/" + vmA + ".restoring-" + taskR
+	if restoringSnapshot(jtop, OwnerContainer, jtop+"/disk0@"+short, short) == nil || restoringSnapshot(jtop, OwnerContainer, jtop+"@"+short, short) != nil {
+		t.Error("a jail's tree is its top dataset alone")
 	}
 }

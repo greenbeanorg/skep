@@ -275,8 +275,38 @@ func TestRestoreLeavesNoBackupSnapshot(t *testing.T) {
 		if s := r.host.placedSnaps[started.GuestID]; len(s) != 0 {
 			t.Errorf("%s: the restored guest keeps snapshots on %v", g.kind, s)
 		}
+		// After the last receive, before the rename, with the file's backup ID.
+		calls := r.host.took()
+		drop := slices.Index(calls, "drop restoring snapshots "+bk.ID)
+		if drop < 0 || drop < slices.Index(calls, "receive root") || drop > slices.Index(calls, "finish") {
+			t.Errorf("%s: calls %v", g.kind, calls)
+		}
+		r.host.calls = nil
 	}
 	if len(r.host.rsnaps) != 0 || len(r.host.restoring) != 0 {
 		t.Errorf("left %v %v", r.host.rsnaps, r.host.restoring)
+	}
+}
+
+// Review fix K1: a failure to destroy the received snapshots fails the
+// restore; the temporary tree is destroyed and the rows dropped.
+func TestRestoreFailsWhenTheSnapshotsStay(t *testing.T) {
+	r := newRig(t)
+	id, _ := r.backedUp(vmA, "web")
+	r.host.hooks["drop restoring snapshots "+id] = func(context.Context) error { return os.ErrPermission }
+	started, err := r.restore(models.AgentRestoreRequest{BackupID: id, Kind: "vm", Name: "copy", Pool: "tank"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := r.wait(started.Task.ID)
+	if task.Status != models.TaskFailed || !strings.Contains(task.ErrorMessage, "destroy the received backup snapshots") {
+		t.Fatalf("%s %s", task.Status, task.ErrorMessage)
+	}
+	if len(r.host.restoring) != 0 || len(r.host.rsnaps) != 0 || r.host.placed[started.GuestID] != nil ||
+		!slices.Contains(r.host.took(), "destroy restoring") || slices.Contains(r.host.took(), "finish") {
+		t.Errorf("left %v %v", r.host.restoring, r.host.took())
+	}
+	if _, err := r.vms.Get(context.Background(), started.GuestID); err == nil {
+		t.Error("the rows stayed")
 	}
 }
