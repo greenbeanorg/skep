@@ -3130,7 +3130,7 @@ paths:
     post:
       tags: [backups]
       operationId: restoreBackup
-      summary: Restore a backup as a new guest
+      summary: Restore a backup as a new guest, or over the original
       x-skep-permission: backup:manage
       description: |
         Needs quorum, `backup:manage`, and `vm:write` or `container:write`
@@ -3141,14 +3141,33 @@ paths:
         are dropped and the template and clone fields are empty. The name
         is reserved in the cluster as a create's is. The whole file is
         read and every checksum checked before anything is received.
-        `mode` `over` is 409 `restore_refused` with `details.reason`
-        `not_built` in this build. Other refusals are 409
-        `restore_refused` with `details.reason`: `not_configured`,
-        `directory_unsafe`, `duplicate`, `kind`, `no_pool`,
-        `directory_pool`, `missing_bridges`, `no_space`, `busy`; the task
-        fails with `checksum`, `truncated`, `invalid` or `format` (naming
-        the part) for a damaged file. No file with the ID is 404. Audited
-        as `backup.restore`. Takes `node`.
+
+        `mode` `over` restores the backup over the guest it was made from
+        (the file's `guest_id`), which must be stopped, on the node that
+        owns it, in the guest's present pool: the guest keeps its ID, its
+        name and its MAC addresses (by NIC position; a NIC it does not
+        have today gets a new one); install media are dropped; its user
+        snapshots' rows are deleted. Its present datasets, with their
+        snapshots, are renamed to a set-aside copy and not destroyed (see
+        `/ha/set-aside`); the next replication copy of the guest is a full
+        copy. `name` or `pool` with `over` is 400. Nothing is reserved and
+        the cluster's inventory is not written. Before the agent is asked,
+        409 `restore_refused` with `details.reason` `not_found` (the guest
+        no longer exists: restore it as a new guest), `not_owner` (another
+        node owns it: `details.owner` and `details.owner_name`; ask with
+        that node) or `kind`. The agent refuses, before any change,
+        `running`, `has_clones` (with `details.clones`), `encrypted`,
+        `several_pools`, `no_zfs_disk`, `directory_pool`, and `busy` (a
+        backup, restore or replication copy of the guest unfinished).
+
+        Other refusals are 409 `restore_refused` with `details.reason`:
+        `not_configured`, `directory_unsafe`, `duplicate`, `kind`,
+        `no_pool`, `directory_pool`, `missing_bridges`, `no_space`,
+        `busy`; the task fails with `checksum`, `truncated`, `invalid` or
+        `format` (naming the part) for a damaged file. No file with the ID
+        is 404. Audited as `backup.restore`, with the mode, and for `over`
+        the guest's ID and name, the node and the set-aside copy's ID.
+        Takes `node`.
       parameters:
         - $ref: "#/components/parameters/Node"
       requestBody:
@@ -3179,6 +3198,95 @@ paths:
           $ref: "#/components/responses/RestoreRefused"
         "503":
           $ref: "#/components/responses/Unavailable"
+  /ha/set-aside:
+    get:
+      tags: [backups]
+      operationId: listSetAside
+      summary: The set-aside copies a node holds
+      x-skep-permission: system:read
+      description: |
+        The guests' datasets a restore over the original set aside on this
+        node, each with its guest, the reason (`restore`), the backup it
+        was restored from, when, its dataset and, when ZFS answers in
+        time, `used_bytes`. A copy is kept until an administrator discards
+        it; the guest's delete does not take it. `unfinished` lists a
+        restore over the original that has not settled. Served without
+        quorum. Takes `node`.
+      parameters:
+        - $ref: "#/components/parameters/Node"
+      responses:
+        "200":
+          description: The set-aside copies.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SetAsideList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /ha/set-aside/{id}/discard:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: "^[0-9a-f-]{36}$"
+    post:
+      tags: [backups]
+      operationId: discardSetAside
+      summary: Discard a set-aside copy
+      x-skep-permission: ha:manage
+      description: |
+        Needs quorum. Destroys one set-aside copy on an administrator's
+        explicit request, `guest_id` typed back (another guest's ID is
+        400): Skep's replication holds on its snapshots are released, then
+        the copy's one dataset is destroyed with its children and
+        snapshots. A copy whose restore has not settled is 409
+        `set_aside_refused` with `details.reason` `busy`; the task fails
+        with `set_aside_refused` `has_clones` (a clone depends on one of
+        its snapshots: delete it first) or `held` (a hold Skep did not
+        take). A failure part way leaves the copy listed; a second discard
+        finishes. No copy with the ID is 404. Answers 202 with the
+        `guest.set_aside.discard` task, whose audit names the copy, its
+        guest, its dataset and the reason. Audited as
+        `ha.set_aside.discard`. Takes `node`.
+      parameters:
+        - $ref: "#/components/parameters/Node"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetAsideDiscardRequest"
+      responses:
+        "202":
+          description: The discard task.
+          headers:
+            Skep-Node:
+              $ref: "#/components/headers/SkepNode"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/SetAsideRefused"
+        "503":
+          $ref: "#/components/responses/ClusterNoQuorum"
   /containers/{id}/replication:
     parameters:
       - name: id
@@ -3440,6 +3548,14 @@ components:
       description: |
         The restore was refused before anything was received
         (`restore_refused`); `details.reason` says why.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    SetAsideRefused:
+      description: |
+        The discard was refused before anything changed
+        (`set_aside_refused`); `details.reason` says why.
       content:
         application/json:
           schema:
@@ -3864,6 +3980,9 @@ components:
       properties:
         id: { type: string }
         name: { type: string }
+        set_aside:
+          type: boolean
+          description: The clone is a set-aside copy (its ID is the copy's); discard it to free the snapshot.
     Snapshot:
       type: object
       required: [id, resource_kind, resource_id, name, description, consistency, provisioned, created_at, clones]
@@ -5206,6 +5325,13 @@ components:
           type: string
         pool:
           type: string
+        mode:
+          type: string
+          enum: [over]
+          description: Present for a restore over the original.
+        set_aside_id:
+          type: string
+          description: For a restore over the original, the set-aside copy's ID (the task's ID).
     RestoreResult:
       type: object
       description: The result of a `guest.restore` task.
@@ -5240,6 +5366,91 @@ components:
           type: string
         seconds:
           type: number
+        mode:
+          type: string
+          enum: [over]
+        set_aside_id:
+          type: string
+        set_aside_dataset:
+          type: string
+        snapshots_set_aside:
+          type: array
+          description: The guest's user snapshots, now in the set-aside copy; their rows were deleted.
+          items:
+            type: string
+    SetAsideCopy:
+      type: object
+      required: [id, guest_id, guest_name, kind, reason, task_id, set_aside_at, pool, dataset, guest_exists]
+      properties:
+        id:
+          type: string
+        guest_id:
+          type: string
+        guest_name:
+          type: string
+        kind:
+          type: string
+          enum: [vm, container]
+        reason:
+          type: string
+          enum: [restore]
+        backup_id:
+          type: string
+        task_id:
+          type: string
+        set_aside_at:
+          type: string
+          format: date-time
+        pool:
+          type: string
+        dataset:
+          type: string
+        used_bytes:
+          type: integer
+          format: int64
+        guest_exists:
+          type: boolean
+    SetAsideList:
+      type: object
+      required: [items, unfinished]
+      properties:
+        node_id:
+          type: string
+        node_name:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SetAsideCopy"
+        unfinished:
+          type: array
+          items:
+            $ref: "#/components/schemas/SetAsideCopy"
+    SetAsideDiscardRequest:
+      type: object
+      required: [guest_id]
+      properties:
+        guest_id:
+          type: string
+    SetAsideDiscardResult:
+      type: object
+      description: The result of a `guest.set_aside.discard` task.
+      required: [id, guest_id, guest_name, dataset, reason, released]
+      properties:
+        id:
+          type: string
+        guest_id:
+          type: string
+        guest_name:
+          type: string
+        dataset:
+          type: string
+        reason:
+          type: string
+        released:
+          type: array
+          items:
+            type: string
     NodeReplicaList:
       type: object
       required: [node_id, items]
