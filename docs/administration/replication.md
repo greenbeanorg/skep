@@ -144,9 +144,11 @@ served without quorum while the node's copy of the cluster state is
 current. When the target cannot be asked, `replica` is null and
 `replica_error` says why.
 
-**After a rollback.** When the guest's node no longer holds the snapshot
-the replica is at (after a rollback of the guest to a user snapshot, for
-one), the next copy is a full copy, and `show` says so:
+**After a rollback or a restore over the original.** When the guest's node
+no longer holds the snapshot the replica is at (after a rollback of the
+guest to a user snapshot, for one, or after a restore of a backup over the
+guest, which sets its snapshots aside), the next copy is a full copy, and
+`show` says so:
 
 ```
 the next copy will be a full copy: this node no longer holds the snapshot the replica is at (after a rollback of the guest, for one); until then the replica can hold newer data than the guest. A full copy needs room for two copies on the target.

@@ -604,6 +604,36 @@ owner's skep-agent                               target's skep-agent
   installs the copy). A VM is replicated only when its disks are all in
   one ZFS pool (`several_pools`, `no_zfs_disk`).
 
+## Restore over the original: set-aside copies
+
+[ADR 0014](../decisions/0014-ha-and-backup.md) amendment 6. `guest.restore`
+with `mode` `over` runs on the guest's own task resource (`vm` or
+`container`, its ID), so no other task of the guest runs beside it, and it
+holds the agent's guard of the guest (a replication copy or backup of it is
+ended first and new ones are refused), as a delete does.
+
+```
+verify the whole file          receive into <top>.restoring-<task>
+intent row (set_aside, pending) ── zfs rename <top> → <pool>/<root>/setaside/<guest-id>-<UTC>
+                                   a replica's protection on the copy
+FinishRestore (rename into place, the guest's properties, a jail mounted)
+UEFI variables; one transaction: the guest's rows replaced, the row kept
+```
+
+- **The crash rules** run at the agent's start, before it accepts a task,
+  from what is on disk: the guest in place and no copy → drop (the
+  temporary tree destroyed, the row deleted); only the copy → undo (the
+  copy renamed back); both → finish. None destroys a dataset in a guest's
+  place or under `setaside`; a row that fits none is left and named by the
+  health check `set_aside`.
+- **Only `guest.set_aside.discard` destroys a copy**: one dataset, named by
+  the agent's own row, checked under `<root>/setaside`, its name parsed,
+  its owner property the guest's; Skep's `skep-repl` holds released first,
+  any other hold refused; `zfs destroy -r`, never `-R` or `-f`.
+- The agent's table `set_aside` (migration `agent/0008`) holds each copy's
+  guest, dataset, definition as it was, the backup's ID and its state
+  (`pending` or `kept`).
+
 ## FreeBSD validation status
 
 Validated means it ran on FreeBSD 15.1-RELEASE amd64 on a lab virtual

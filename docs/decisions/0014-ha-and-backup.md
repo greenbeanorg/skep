@@ -64,6 +64,13 @@
   the degraded level, and an upgrade completes on a health degraded by
   it); step 9a-3 is split into 9a-3a and 9a-3b. The passages it changes
   are marked "Amended (amendment 5)".
+- **Amendment 6 (2026-12-10)** is **Proposed**: step 9a-3b as built,
+  restore over the original with its set-aside copy (`mode` `over`, the
+  table `set_aside`, the start sweep's crash rules, `GET /ha/set-aside`,
+  `POST /ha/set-aside/{id}/discard`, the health check `set_aside`, the
+  upgrade's acceptance of it, `skepctl`), from the step's fixed decisions
+  D1 to D26; step 9a-3 is now three steps, the third (9a-3c) the daily
+  job. The passages it changes are marked "Amended (amendment 6)".
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
   (code, documents, library; cited "probe facts X.n"),
@@ -839,6 +846,13 @@ directory it is in.
   named by health until discarded, as a set-aside copy) and the restored
   ones into place; the definition is replaced except the guest ID, name
   and MACs. Replication of that guest restarts with a full copy.
+  **Amended (amendment 6):** the original's datasets are renamed to
+  `<pool>/<root>/setaside/<guest-id>-<UTC>`, the name B6 gives a returning
+  node's copy, recorded in the table `set_aside` and discarded the same
+  way; "not moving" and "HA does not hold it meant-to-run" are checked
+  from 9b-1 and 9c on (nothing in 0.3's 9a can move a guest or hold it
+  under HA); amendment 6, section 2, gives the order and section 4 the
+  crash rules.
 - Restore of a guest whose backup has a directory-pool disk or an
   encrypted dataset cannot arise (they were never backed up, A5).
 
@@ -1736,7 +1750,7 @@ and restore transforms (B13). Snapshot format 10 (B9).
 | `POST /vms/{id}/move`, `POST /containers/{id}/move` | `ha:manage` | yes | B11; a task ID |
 | `GET /ha` | read of guests | no | Cluster HA status: pause, leases per node (as seen by the leader), stranded guests, set-aside copies |
 | `POST /ha/resume` | `ha:manage` | yes | B13 |
-| `GET /ha/set-aside`, `POST /ha/set-aside/{id}/discard` | read / `ha:manage` | no / yes | A13 |
+| `GET /ha/set-aside`, `POST /ha/set-aside/{id}/discard` | read / `ha:manage` | no / yes | A13. **Amended (amendment 6):** built in 9a-3b, node scope with `?node=`; the list takes `system:read`; the discard's body is `guest_id`, typed back |
 | `GET /replicas?node=` | read (**Amended (amendment 4):** `system:read`) | no | The replicas a node holds, with their role; **Amended (amendment 4):** with `DELETE /replicas/{guest_id}?node=`, `ha:manage`, quorum, to discard a left-over replica |
 | `GET /backups?node=` | read (**Amended (amendment 5):** `system:read`) | no | The backup files in a node's directory (headers only) |
 | `POST /vms/{id}/backups`, `POST /containers/{id}/backups` | `backup:manage` | no | A backup by hand; a task ID |
@@ -1762,6 +1776,7 @@ Every route takes `?node=` as every guest route does (ADR 0013 amendment
 | `move_refused` | 409 | B11 |
 | `backup_refused` | 409 | A5's refusals, a directory that fails B12.2's check |
 | `restore_refused` | 409 | B12.4's refusals; a file whose checksums fail |
+| `set_aside_refused` | 409 | **Amended (amendment 6):** a discard refused: `busy`, `has_clones`, `held` |
 | `activation_refused` | 409 | B7.6 (MAC, firmware) |
 | `ha_no_lease` | 503 | B4: an HA start without the lease |
 | `ha_not_owner` | 409 | B4: an HA start of a guest the lease does not list |
@@ -1784,7 +1799,7 @@ reasons.
 | `guest.leave`, `guest.leave.cancel` | API account | B11 M3; the cancel only in B11.1's abort order (review fix F1) |
 | `guest.activate` | API account | B11 M7, B6 |
 | `guest.to_replica` | API account | B11 M10 |
-| `guest.set_aside`, `guest.set_aside.discard` | API account | A13 |
+| `guest.set_aside`, `guest.set_aside.discard` | API account | A13. **Amended (amendment 6):** `guest.set_aside.discard` built in 9a-3b, through the agent's operation `set-aside-discard`, open to root and the API account as the backup operations are; the set-aside of a restore over is `guest.restore`'s own step |
 | `guest.ha.set` | API account | B4: `pending` (with the lease and watchdog checks), `on` with its index, `off` (review fix F2) |
 | `guest.backup`, `guest.restore` | API account | B12 |
 | `GET /internal/v1/ha` | API account, root | Lease deadline, watchdog state, boot time, set-aside copies, replicas with their base |
@@ -1833,7 +1848,7 @@ The lease's numbers (B3) are constants, not settings (A11).
 |---|---|---|
 | `ha_watchdog` | agent | ok; degraded with the A10 exception; critical when HA guests are owned and the watchdog cannot be armed |
 | `ha_lease` | agent | ok; warning while no lease is held and HA guests are owned; critical while ending, and from the first missed answer while HA guests run, with B4's text that they will be fenced and failed over (review fix F3) |
-| `set_aside` | agent | warning, naming each set-aside or before-restore copy |
+| `set_aside` | agent | warning, naming each set-aside or before-restore copy. **Amended (amendment 6):** not critical (the node's health is degraded, never unavailable); it reads the table only; at most five copies named, and any restore over the original left unsettled; `skep-setup upgrade` completes on a health degraded by it |
 | `replication` | agent of the owner (**Amended (amendment 4):** `skep-api` of the owner) | warning for a guest whose replica is older than three intervals; **Amended (amendment 4):** also for three failed runs in a row and for missing bridges, with a cause |
 | `backup` | agent | **Amended (amendment 5):** degraded, not critical, when `backup.directory` fails its check (and, from step 9a-3b, when the last daily backup failed); reads the last check only (review fix J1, amendment 5 section 6). Was: critical when `backup.directory` fails its check; warning when a daily job failed |
 | `ha_paused` | `skep-cluster` | warning, naming the dropped hosts |
@@ -1862,7 +1877,10 @@ it does today.
 fix F2, B4) and `ha_state` (`activating`, `leaving` or NULL) on
 `virtual_machines` and `containers`; tables `replicas` (guest ID, kind,
 dataset, base snapshot and GUID, definition JSON, received at) and
-`set_aside` (guest ID, dataset, definition JSON, set aside at, reason).
+`set_aside` (guest ID, dataset, definition JSON, set aside at, reason;
+**Amended (amendment 6):** as built by `agent/0008_set_aside`, also the
+copy's ID, kind, guest name, pool, the rows a restore writes, the backup's
+and task's IDs and a state, `pending` or `kept`).
 No change to existing columns.
 
 **Amended (amendment 2):** `replicas` as built (migration 0007): guest ID,
@@ -3330,3 +3348,238 @@ prompt of the finish run:
   section 14, R5).
 - **K4.** The upgrade's backup line names the node by its host name, as
   built (J2); a member's name can differ (R6): a backlog row.
+
+## Amendment 6 (2026-12-10, Proposed)
+
+**Status: Proposed.** Written with the build of step 9a-3b, restore over
+the original and set-aside copies, from the step's fixed decisions D1 to
+D26 (the review chat's choices, which Andy approved by sending the step's
+prompt). The facts it rests on are in
+[9a3b-facts-20261210.md](0014-evidence/9a3b-facts-20261210.md) (R1 to R10
+and the lab facts for the crash rules). Nothing here is lab-checked until
+the step's lab results are recorded; FreeBSD behaviour is pending
+validation until then.
+
+### 1. Step 9a-3 in three steps
+
+- **9a-3a** (amendment 5): backups by hand and restore as a new guest.
+- **9a-3b** (this amendment): restore over the original with its
+  set-aside copy, the set-aside list and discard, the health check
+  `set_aside`.
+- **9a-3c**: the daily job `guest.backup_job` with keep N, Skep's own
+  state copied, `PUT …/backup-job`, the daily part of health `backup`.
+
+### 2. What step 9a-3b builds
+
+- **D1. `mode` `over`** on `POST /backups/restore`: the same route,
+  permissions (`backup:manage` and `vm:write` or `container:write`), node
+  scope, `?node=`, needs quorum. `name` and `pool` with `over` are 400
+  `invalid`. The guest is the backup header's `guest_id`. No name is
+  reserved and the cluster's inventory is not written. 202 with the task;
+  the access audit carries the backup's ID, the guest's ID and name,
+  `over`, the node and the set-aside copy's ID.
+- **D2.** `skep-api` refuses, before asking the agent, 409
+  `restore_refused` with `details.reason` `not_found` ("the guest this
+  backup was made from no longer exists; restore it as a new guest"),
+  `not_owner` (with `owner` and `owner_name`: "restore over the original
+  runs on the node that owns the guest; ask with --node <owner>") and
+  `kind`, from the cluster's inventory.
+- **D3.** The agent refuses before any change: every refusal restore as
+  new has that applies (`not_configured`, `directory_unsafe`,
+  `duplicate`, `checksum`, `truncated`, `format`, `missing_bridges`,
+  `no_space` against the file's bytes), `running`, the guest as it is now
+  could not be backed up (`directory_pool`, `encrypted`, `several_pools`,
+  `no_zfs_disk`), `has_clones` (naming the clones, from the rows and from
+  ZFS: "delete them first") and `busy` (a backup, restore or replication
+  copy of the guest unfinished, or a set-aside copy of it made in the same
+  second). **"Moving" and "HA holds it meant to run" come with 9b-1 and
+  9c; nothing checks them today**, because nothing in 9a can move a guest
+  or put it under HA.
+- **D4.** The pool is the guest's present pool.
+- **D5.** The restore holds the guest the way a delete does: its task is
+  on the guest's own resource (`vm` or `container`, its ID), so the task
+  store refuses every other task on the guest (start, stop, delete,
+  snapshot, rollback, a disk change) `resource_busy` while it runs, and
+  it takes the agent's guard of the guest for its whole run (the guard a
+  delete takes, `guestGuards.EndReplication`: a running replication copy
+  or backup of the guest is ended first, new ones are refused `busy`).
+- **D6. The order**, with nothing between the steps but what is written:
+  1. D3's checks; the whole file verified.
+  2. Each part received into `<top>.restoring-<task>` with new disk IDs;
+     the backup snapshots the streams brought destroyed
+     (`DropRestoringSnapshots`).
+  3. The intent row in `set_aside`, state `pending`, in one transaction:
+     the task's ID as the copy's ID, the guest's ID, kind and name, the
+     pool, the set-aside dataset, the present definition, the new rows,
+     the backup's ID, the time.
+  4. A jail's root unmounted (a leftover devfs first, as the jail's
+     delete does); the top dataset renamed to
+     `<pool>/<root>/setaside/<guest-id>-<UTC as 20261210T160000Z>`; a
+     replica's protection set on each dataset (`canmount=off`,
+     `readonly=on`, `exec=off`, `setuid=off`, `devices=off`; a volume
+     `readonly=on`, `volmode=none`); the owner properties stay and
+     `skep:replica_of` is not set. The container `<pool>/<root>/setaside`
+     is made the first time (`canmount=off`, `mountpoint=none`).
+  5. `FinishRestore` as restore as new does it (the guest's own
+     properties, the rename into place, a jail mounted).
+  6. The UEFI variables written first; then one transaction: the guest's
+     rows replaced by the new ones (the triggers delete its snapshot
+     rows), the intent row set to `kept`.
+
+  The result carries the guest's ID and name, the copy's ID and dataset,
+  the names of the user snapshots that went with the copy, the media
+  dropped, the datasets and bytes, and the seconds.
+- **D7. The crash rules** (section 4), applied by the agent's start
+  before it accepts a task, first in the backups' sweep; the task's own
+  failure paths use the same functions.
+- **D8.** The new rows come from the backup's definition through
+  `vm.FromDefinition` and `containers.FromDefinition`, which gained the
+  guest's ID and the MACs to keep: the guest keeps its ID, its name and
+  its MAC addresses by NIC position; a NIC beyond the ones it has today
+  gets a new MAC; media are dropped; the template and clone-source fields
+  are empty; the disks get new IDs.
+- **D9.** The guest's user-snapshot rows are deleted; the snapshots stay
+  in the set-aside copy.
+- **D10.** No cluster write. The next replication copy is full, because
+  the guest's datasets no longer hold the base snapshot
+  (`internal/replication` unchanged: its plan already gives `full` when
+  the base is not among the tree's snapshots, facts R7).
+- **D11.** A copy of a clone keeps its origin. A snapshot delete that
+  decides from rows also reads `set_aside` (the snapshot's clones list the
+  copy, `set_aside: true`) and names the copy, its guest and
+  `skepctl ha set-aside discard`; one that decides from ZFS (and the
+  template's delete) says in plain words that a set-aside copy depends on
+  it.
+- **D12.** Migration `agent/0008_set_aside`: `id`, `guest_id`, `kind`,
+  `guest_name`, `pool`, `dataset` (unique), `definition`, `new_rows`,
+  `reason` (`restore`), `backup_id`, `task_id`, `state` (`pending` or
+  `kept`), `set_aside_at`.
+- **D13.** The agent's operation `set-aside-list` (`GET
+  /internal/v1/set-aside`) lists the copies, the unsettled ones apart,
+  with `used_bytes` when ZFS answers within five seconds.
+- **D14.** `GET /ha/set-aside`: `system:read`, node scope, `?node=`,
+  served without quorum.
+- **D15.** The health check `set_aside`, not critical: "N set-aside
+  copies wait to be discarded", at most five named, and any unsettled
+  restore; it reads the table only.
+- **D16.** `skep-setup upgrade` accepts a health degraded by `set_aside`
+  (alone, or with `backup` and maintenance), printing "agent health:
+  degraded by the set-aside check: accepted; set-aside copies wait to be
+  discarded (skepctl ha set-aside list --node <this node>)", and ends 0.
+- **D17.** `POST /ha/set-aside/{id}/discard`: `ha:manage`, node scope,
+  `?node=`, needs quorum, body `guest_id`. The agent's task
+  `guest.set_aside.discard` refuses an unsettled copy (`busy`), an unknown
+  ID (404), a guest ID that is not the copy's (400), `has_clones`; it
+  releases Skep's `skep-repl` holds and refuses any other tag (`held`);
+  it runs `zfs destroy -r` of the one dataset the row names, checked to
+  be under `<root>/setaside`, its name parsed and its owner property the
+  guest's, never `-R` or `-f`; then it deletes the row. A failure part
+  way leaves the row, and a second discard finishes. Its audit names the
+  copy's ID, the guest's ID and name, the dataset and the reason.
+- **D18.** Nothing else destroys a copy: not the guest's delete, not a
+  sweep, not a restore, not `skep-setup`. A second restore over the same
+  guest makes a second copy.
+- **D19.** `skepctl backup restore BACKUP_ID --node N --over` prints what
+  will happen and asks "Type the guest's name to confirm: " (or takes
+  `--guest-name`); `--over` with `--name` or `--pool` is refused before
+  anything is sent. `skepctl ha set-aside list [--node N]`;
+  `skepctl ha set-aside discard ID --node N` asks "Type the guest ID to
+  confirm: " (or takes `--guest-id`).
+
+### 3. Differences from Part B, and why
+
+- **The copy's name** is B6's `<pool>/<root>/setaside/<guest-id>-<UTC>`,
+  not B12.4's `<…>.before-restore-<UTC>`: one place, one table, one
+  discard for both kinds of copy, and a name the confinement can parse
+  and check before it destroys anything. **Amended (amendment 6)** at
+  B12.4.
+- **The set-aside of a restore is a step of `guest.restore`**, not the
+  task `guest.set_aside` (B17.7): the restore's crash rules need its
+  intent row and its rename in one task. `guest.set_aside` stays for B6's
+  returning node.
+- **"Not moving" and "HA does not hold it"** (B12.4) are not checked:
+  nothing can move a guest or hold it under HA before 9b-1 and 9c, which
+  add the checks.
+- **The health check is not critical** and reads the table only (B17.10
+  said "warning"); an upgrade completes on it. **Amended (amendment 6)**
+  at B17.10.
+- **The discard takes the guest's ID** typed back in its body, so a
+  discard needs both IDs; and a copy whose restore has not settled cannot
+  be discarded.
+- **`GET /ha/set-aside` takes `system:read`** (B17.4 said "read"), as
+  `GET /replicas` and `GET /backups` do. **Amended (amendment 6)** at
+  B17.4.
+
+### 4. What is true if the agent stops between two steps
+
+In B11.2's form. "The guest" is its datasets in its place
+(`<pool>/<root>/vm/<id>` or `jail/<id>`); "the copy" is the set-aside
+dataset the intent row names. The agent's start decides from what is on
+disk, row by row, for each `pending` row whose task is not running; every
+rule is idempotent (each was run twice in the tests) and none destroys a
+dataset in the guest's place or under `setaside`: the only destroy is of
+the temporary `.restoring-` tree.
+
+| Between | On disk | Rows | Recovery at the agent's start | A step whose outcome is unknown |
+|---|---|---|---|---|
+| before step 3 (the intent row) | the guest unchanged; a `.restoring-` tree | no `set_aside` row; the guest's rows unchanged | the backups' sweep destroys the `.restoring-` tree (amendment 5) | the receive: its tree is destroyed and the task failed |
+| steps 3–4 (before the rename) | the guest in place, perhaps unmounted; no copy | `pending` | **drop**: the `.restoring-` tree destroyed, a jail's root mounted, the row deleted | the unmount: the mount is checked and made again |
+| steps 4–5 (between the renames) | no guest in place; the copy | `pending` | **undo**: the guest's own properties on the copy, the copy renamed back, a jail mounted, the `.restoring-` tree destroyed, the row deleted | the rename: whether it happened is read from the datasets (facts section 3: a rename happens whole or not at all, B18 L15) |
+| steps 5–6 (after the rename into place) | the restored guest in place; the copy | `pending`, the guest's old rows | **finish**: the copy's protection set again, a jail mounted, the UEFI variables written, the step 6 transaction | the transaction: the row's state says whether it committed |
+| after step 6 | the restored guest; the copy | `kept`, the new rows | – | – |
+| a row no rule fits (neither the guest nor the copy is there) | – | `pending` | none: logged as an error and left; the health check names it | – |
+
+### 5. What a compromised `skep-api` gains
+
+Amendment 5, section 4, as the facts file quotes it (section 4), still
+holds:
+
+> Amendment 3, section 4, as the facts file quotes it (section 11), still
+> holds. Beyond it:
+>
+> - On its own node it can ask its agent, as the API account, to back up
+>   any guest its node owns into the backup directory, as often as two at
+>   a time allow, **filling the directory** …
+> - It can ask its agent to **restore any file the directory holds as a new
+>   guest**, on that node, in a pool the node has, with a name the cluster
+>   reservation accepts: a new guest with copies of that backup's disk
+>   contents, stopped.
+> - It **cannot** name a path outside the directory …, change the directory
+>   …, or make the agent delete a file …
+
+Beyond it:
+
+- It can ask its agent to **restore any file the directory holds over the
+  guest the file names, when that guest is stopped**, on that node: the
+  guest's disks are replaced by the backup's, and its present disks and
+  snapshots are **set aside, not destroyed** (they stay until an
+  administrator discards them, and health names them).
+- It can **discard a set-aside copy whose ID and guest ID it knows**: a
+  destruction it can ask for, as a guest's delete is today. Both IDs are
+  in the list it can read.
+- It cannot make the agent destroy anything else through these routes:
+  the discard destroys only the one dataset a row of the agent's own
+  table names, after the agent checks the name, the place and the owner
+  property; the restore destroys only its own temporary tree.
+
+### 6. Root-run code changed
+
+New: `internal/backup/setaside.go` (the restore over, the crash rules,
+the list, the probe, the discard), `internal/hostops/setaside.go` (the
+set-aside rename, the protection, the undo, the mount, the discard, every
+name through the confinement), `internal/database/setasidestore.go`, the
+agent's two operations. Changed: `internal/hostops/backup.go` (the receive
+over an existing guest; `FinishRestore`'s property set and mount moved
+into shared functions, its behaviour unchanged), `internal/hostops/snapshot.go`
+(the plain set-aside text), `vm.FromDefinition` and
+`containers.FromDefinition` (the ID and MACs to keep), the stores'
+`ReplaceTx`, `SnapshotStore.ClonesOf` (it reads `set_aside`).
+
+### 7. Not built
+
+The daily job and keep N, Skep's own state copied, `PUT …/backup-job` and
+the daily part of health `backup` (9a-3c); B6's returning node and its
+`guest.set_aside` (9c); the checks for "moving" and "HA holds it" (9b-1,
+9c); the web pages (9a-4). A jail restored over the original, as one
+restored as new, gets no `refquota` (backlog). The storage inventory lists
+`<root>/setaside` as unowned (backlog).

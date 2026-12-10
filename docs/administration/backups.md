@@ -3,7 +3,9 @@
 A **backup** of a guest (a VM or a jail) is one file that holds every one of
 the guest's disks in full, with the guest's definition. It is written into a
 directory you name on each node. You can restore it **as a new guest** on any
-node whose backup directory holds the file.
+node whose backup directory holds the file, or **over the original guest** on
+the node that owns it; the guest's disks as they were are then kept aside
+until you discard them.
 
 A backup is a file, not a snapshot: the snapshot Skep takes to write it is
 destroyed when the file is complete.
@@ -166,8 +168,84 @@ the whole file first. A changed byte fails with `checksum`, a short file with
 `truncated`, naming the part. A file from a newer Skep is refused with "this
 backup's format N is newer than this build reads (1)".
 
-Restoring over the original guest is not in this version: `--over` is
-refused with `restore_refused` reason `not_built`.
+## Restoring over the original guest
+
+```
+skepctl backup restore 7c1e… --node smith --over
+```
+
+This puts the backup's disks and settings back on the guest the backup was
+made from. `--node` must be the node that owns the guest and holds the file
+(copy the file there first if it is elsewhere). The guest must be **stopped**.
+skepctl prints what will happen and asks you to type the guest's name back
+(`--guest-name NAME` instead, without a terminal). It needs quorum,
+`backup:manage`, and `vm:write` or `container:write`.
+
+- The guest **keeps its ID, its name and its MAC addresses**: the MAC of each
+  network interface it has today is kept by position; an interface the backup
+  has beyond those gets a new MAC. Its pool is the one it is in today.
+  `--name` and `--pool` are refused with `--over`.
+- Its CPU, memory, disks, interfaces and other settings become the backup's;
+  install media are dropped and the template and clone-source fields are
+  empty, as for a restore as new.
+- **Its present disks and snapshots are set aside, not destroyed.** They are
+  renamed under `<pool>/<root>/setaside/<guest-id>-<time>`, protected
+  read-only, and listed until you discard them (below). The guest's
+  snapshots go with them: its snapshot list is empty afterwards, and the
+  task's result names the snapshots that went.
+- If the guest is replicated, its **next replication copy is a full copy**,
+  because the snapshot the replica was at went with the set-aside copy.
+- The guest's entry in the cluster is not changed.
+
+**What is refused, before anything changes** (`restore_refused`, with the
+reason): the guest no longer exists (`not_found`: restore it as a new guest
+instead); another node owns it (`not_owner`, naming the node: ask with
+`--node` that node); the backup is of another kind (`kind`); the guest is
+running (`running`); a clone was made from one of its snapshots
+(`has_clones`, naming the clones: delete them first); the guest as it is now
+could not be backed up (`encrypted`, `directory_pool`, `several_pools`,
+`no_zfs_disk`); a backup, restore or replication copy of it has not finished
+(`busy`); and every refusal of a restore as new that applies
+(`missing_bridges`, `no_space`, a damaged file, the directory's check).
+
+While the restore runs, the guest takes no other task: a start, stop,
+delete, snapshot, rollback or settings change is refused `resource_busy`,
+and a backup or replication copy of it is refused `busy`.
+
+**If the agent stops part way** (a crash or a power cut), its next start
+settles the restore before it accepts anything: before the guest's datasets
+were set aside, the guest is left as it was; after they were set aside but
+before the restored ones were moved in, the guest is put back as it was;
+after that, the restore is finished. It never destroys the guest's datasets
+or a set-aside copy. If what it finds fits none of these, it leaves
+everything as it is, logs it, and the health check `set_aside` names it.
+
+## Set-aside copies
+
+A set-aside copy is a guest's disks and snapshots as they were before a
+restore over the original. Skep keeps it until you discard it: nothing else
+destroys it, not the guest's delete, not a later restore (a second restore
+makes a second copy), not an upgrade.
+
+```
+skepctl ha set-aside list --node smith
+skepctl ha set-aside discard 3f9c… --node smith
+```
+
+The list shows each copy's ID, its guest, when it was set aside, the backup
+it was replaced from, its size and its dataset. `discard` destroys the copy
+and its snapshots; it asks you to type the copy's guest ID back
+(`--guest-id ID` instead). It needs quorum and `ha:manage`. It is refused if
+a clone was made from one of the copy's snapshots (`has_clones`: delete it
+first) or if one of its snapshots has a hold Skep did not take (`held`).
+A discard that fails part way leaves the copy listed; discard it again.
+
+To get data back from a copy before you discard it, ask an administrator
+of the host: the copy's datasets are read-only and not mounted.
+
+A snapshot or template that a set-aside copy was cloned from cannot be
+deleted until the copy is discarded; the refusal names the copy and the
+discard command.
 
 ## Health
 
@@ -201,8 +279,14 @@ it every 10 minutes; the health check is `ok` again from the next check
 that passes. The last check is also shown at the top of `skepctl backup
 list` (and in `GET /api/v1/backups`) and in the agent's log.
 
+The agent's health check `set_aside` is **not critical** either: it is
+`degraded` while the node holds set-aside copies ("N set-aside copies wait to
+be discarded", naming at most five) or a restore over the original that did
+not settle. It reads the agent's table only. Discard the copies to clear it.
+
 **An upgrade still completes** on a node whose backup directory fails its
-check: `skep-setup upgrade` accepts an agent health degraded by the
-`backup` check (alone or beside `maintenance`), prints
-`agent health: degraded by the backup directory check: accepted; …`, and
-exits 0. See [Upgrading](../installation/upgrading.md).
+check, or that holds set-aside copies: `skep-setup upgrade` accepts an agent health degraded by the
+`backup` or `set_aside` check (alone, together, or beside `maintenance`),
+prints one line for each (`agent health: degraded by the backup directory
+check: accepted; …`, `agent health: degraded by the set-aside check:
+accepted; …`), and exits 0. See [Upgrading](../installation/upgrading.md).

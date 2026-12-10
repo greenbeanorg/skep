@@ -91,6 +91,13 @@ dataset under a replica that the replica's base does not name is
 destroyed by the agent and logged; do not keep anything of your own under
 `<root>/replica`.
 
+`<root>/setaside` (also `mountpoint=none`) holds the **set-aside copies** a
+restore over the original leaves: a guest's datasets as they were, read-only
+and not mounted, until an administrator discards them (see
+[Backups](backups.md#set-aside-copies)). In this version the Datasets list
+shows them as `unowned`; `skepctl ha set-aside list` names each copy and its
+guest. Do not keep anything of your own under `<root>/setaside`.
+
 A guest's replication snapshots (`@skep-repl-<n>`, with the property
 `skep:replication` naming the guest) are listed with the guest as its
 owner. They are not user snapshots: the snapshot lists, the rollback and
