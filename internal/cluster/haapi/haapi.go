@@ -2,7 +2,7 @@
 // socket operations for feature level 2 (ADR 0014 B17.3; step 9a-2b, D1 to
 // D3): ha-read, the level-2 settings of the guests this node owns or is
 // the replication target of, and ha-write, which writes guest.replication
-// and guest.replica_ready. skep-api imports it without the rest of
+// and guest.replica_ready and, since step 9a-3c, guest.backup_job. skep-api imports it without the rest of
 // skep-cluster.
 package haapi
 
@@ -47,6 +47,10 @@ type Guest struct {
 	Replication *clusterstate.Replication `json:"replication"`
 	// ReplicaReady is what each target last said of its replica.
 	ReplicaReady []clusterstate.ReplicaReady `json:"replica_ready"`
+	// BackupJob is the daily backup job, nil when off (step 9a-3c, D5).
+	// A skep-api of an earlier build ignores it (the client decodes
+	// leniently).
+	BackupJob *clusterstate.BackupJob `json:"backup_job"`
 }
 
 // Ready returns what target last said of its replica, and whether it said
@@ -102,6 +106,14 @@ type ReadyData struct {
 	MissingBridges []string `json:"missing_bridges"`
 }
 
+// BackupJobData is the data of a guest.backup_job write (step 9a-3c, D4):
+// enabled with keep 1 to 365, or off with keep 0.
+type BackupJobData struct {
+	GuestID string `json:"guest_id"`
+	Enabled bool   `json:"enabled"`
+	Keep    int64  `json:"keep"`
+}
+
 // WriteRequest is ha-write's body (D2). It names no origin and no time.
 type WriteRequest struct {
 	Type      string          `json:"type"`
@@ -139,10 +151,11 @@ var (
 )
 
 // ValidActor is D3's rule: user:NAME for guest.replication and
-// skep:replication for guest.replica_ready, nothing else.
+// guest.backup_job (step 9a-3c, D4), skep:replication for
+// guest.replica_ready, nothing else.
 func ValidActor(typ, actor string) bool {
 	switch typ {
-	case clusterstate.TypeGuestReplication:
+	case clusterstate.TypeGuestReplication, clusterstate.TypeGuestBackupJob:
 		return userActorRE.MatchString(actor)
 	case clusterstate.TypeGuestReplicaReady:
 		return actor == ActorReplication
@@ -184,6 +197,12 @@ func Entry(typ string, data json.RawMessage, node string) (any, error) {
 			d.MissingBridges = []string{}
 		}
 		return clusterstate.GuestReplicaReady{GuestID: d.GuestID, Target: node, Ready: d.Ready, Base: d.Base, MissingBridges: d.MissingBridges}, nil
+	case clusterstate.TypeGuestBackupJob:
+		var d BackupJobData
+		if err := strict(data, &d); err != nil {
+			return nil, err
+		}
+		return clusterstate.GuestBackupJob{GuestID: d.GuestID, Enabled: d.Enabled, Keep: d.Keep}, nil
 	}
 	return nil, errors.New("not a level-2 guest entry type")
 }

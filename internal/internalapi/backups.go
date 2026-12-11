@@ -17,11 +17,13 @@ type BackupBackend interface {
 	Restore(ctx context.Context, who backup.Caller, req models.AgentRestoreRequest) (models.RestoreStarted, error)
 	SetAsides(ctx context.Context) (models.SetAsideList, error)
 	DiscardSetAside(ctx context.Context, who backup.Caller, id string, req models.SetAsideDiscardRequest) (tasks.Task, error)
+	Status(ctx context.Context, req models.BackupStatusRequest) (models.BackupStatus, error)
 }
 
 func (h *handler) registerBackups(add func(string, http.HandlerFunc)) {
 	add("/backups", h.backupsRoute)
 	add("/backups/restore", h.backupRestore)
+	add("/backups/status", h.backupStatus)
 	add("/set-aside", h.setAsideList)
 	add("/set-aside/{id}/discard", h.setAsideDiscard)
 }
@@ -81,4 +83,19 @@ func (h *handler) backupRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpkit.WriteJSON(w, r, http.StatusAccepted, res)
+}
+
+// backupStatus is the status read of a guest (step 9a-3c, D9): it changes
+// nothing.
+func (h *handler) backupStatus(w http.ResponseWriter, r *http.Request) {
+	var req models.BackupStatusRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	st, err := h.backups.Status(r.Context(), req)
+	if err != nil {
+		httpkit.Fail(h.log, w, r, err)
+		return
+	}
+	httpkit.WriteJSON(w, r, http.StatusOK, st)
 }

@@ -420,9 +420,11 @@ without VLAN filtering). See
 [Guest-port anti-spoofing](../administration/guest-port-filtering.md).
 
 The agent's check `backup` is non-critical too: it is `degraded` while the
-node's backup directory (`backup.directory`) fails its check, with the
-check's text, and `ok` when no directory is set or the last check passed.
-See [Backups](../administration/backups.md#health).
+node's backup directory (`backup.directory`) fails its check, or while the
+last daily copy of Skep's own state failed ("the last copy of Skep's own
+state failed: <part>"), with the text of each, and `ok` otherwise.
+`skep-api`'s check `backup_jobs`, also non-critical, names the guests whose
+last daily backup failed. See [Backups](../administration/backups.md#health).
 
 ## Kernel modules and bridges for guests
 

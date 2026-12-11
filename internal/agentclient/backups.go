@@ -43,3 +43,10 @@ func (c *Client) DiscardSetAside(ctx context.Context, id string, req models.SetA
 	err := c.do(ctx, http.MethodPost, "/set-aside/"+url.PathEscape(id)+"/discard", nil, req, &t)
 	return t, err
 }
+
+// BackupStatus is the agent's status read of a guest (step 9a-3c, D9).
+func (c *Client) BackupStatus(ctx context.Context, req models.BackupStatusRequest) (models.BackupStatus, error) {
+	var st models.BackupStatus
+	err := c.do(ctx, http.MethodPost, "/backups/status", nil, req, &st)
+	return st, err
+}

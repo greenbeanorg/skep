@@ -14,12 +14,21 @@ import (
 
 const guestBackupUsage = `usage:
   skepctl %[1]s backup create %[2]s [--wait] [--json]
+  skepctl %[1]s backup job show %[2]s [--json]
+  skepctl %[1]s backup job set %[2]s [--keep N] [--json]
+  skepctl %[1]s backup job off %[2]s [--json]
 
 create backs the %[3]s up now into its node's backup directory: one file that
 holds every disk's contents in full. A running %[3]s is backed up as it is at
 one instant (crash-consistent). --wait follows the task and prints the file's
-name and size. The command takes --server, and --node NODE: the node, by ID or
-name, on which %[2]s's name is looked up.`
+name and size, and what keep N removed.
+
+job set gives the %[3]s a daily backup at its node's backup.daily_hour (UTC),
+keeping the newest N of its backup files (--keep, 1 to 365, default 7): after
+every backup of the %[3]s, by hand too, older files of it are removed. job off
+ends the daily backup and removes no file. job show prints the job, the hour,
+the last daily backup and the next. Every command takes --server, and --node
+NODE: the node, by ID or name, on which %[2]s's name is looked up.`
 
 const backupUsage = `usage: skepctl backup <command>
 
@@ -50,6 +59,9 @@ func cmdGuestBackup(ctx context.Context, args []string, e env, k replicationKind
 		arg = "JAIL"
 	}
 	usage := fmt.Sprintf(guestBackupUsage, k.cmd, arg, k.noun)
+	if len(args) > 0 && args[0] == "job" {
+		return cmdGuestBackupJob(ctx, args[1:], e, k, usage)
+	}
 	if len(args) == 0 || args[0] != "create" {
 		fmt.Fprintln(e.stderr, usage)
 		if len(args) == 0 {
@@ -73,26 +85,162 @@ func cmdGuestBackup(ctx context.Context, args []string, e env, k replicationKind
 	if err != nil {
 		return s.explain(err)
 	}
-	t, err := s.client.BackupGuest(ctx, k.apiKind, g.ID)
+	started, err := s.client.BackupGuest(ctx, k.apiKind, g.ID)
 	if err != nil {
 		return s.explain(err)
 	}
+	t := started.Task
 	if *wait {
 		if t, err = waitTask(ctx, s, t); err != nil {
 			return err
 		}
 	}
-	if err := output(e, *f.json, t, func(w io.Writer) error {
+	var doc any = t
+	if *f.json && !*wait {
+		doc = started
+	}
+	if err := output(e, *f.json, doc, func(w io.Writer) error {
 		fmt.Fprintf(w, "backing up %s: task %s is %s\n", clean(g.Name), t.ID, t.Status)
 		var res models.BackupResult
 		if t.Status == models.TaskSucceeded && decodeResult(t.Result, &res) == nil && res.File != "" {
 			fmt.Fprintf(w, "file %s, %d bytes\n", clean(res.File), res.SizeBytes)
+			printKeep(w, res.Keep)
+		}
+		if started.KeepNotApplied != "" {
+			fmt.Fprintln(w, clean(started.KeepNotApplied))
 		}
 		return nil
 	}); err != nil {
 		return err
 	}
 	return taskFailure(t)
+}
+
+// printKeep prints what keep N did (step 9a-3c, D25).
+func printKeep(w io.Writer, k *models.BackupKeep) {
+	if k == nil {
+		return
+	}
+	switch {
+	case k.Problem != "":
+		fmt.Fprintf(w, "keep %d: %s\n", k.Keep, clean(k.Problem))
+	case len(k.Removed) == 0:
+		fmt.Fprintf(w, "keep %d: nothing removed\n", k.Keep)
+	default:
+		fmt.Fprintf(w, "keep %d: removed %d older backup file(s):\n", k.Keep, len(k.Removed))
+		for _, r := range k.Removed {
+			fmt.Fprintf(w, "  %s (backup %s, %d bytes)\n", clean(r.File), r.BackupID, r.Bytes)
+		}
+	}
+	if k.LeftAlone > 0 {
+		fmt.Fprintf(w, "left alone: %d entr(ies) of the guest's subdirectory that are not its backup files as Skep names them\n", k.LeftAlone)
+	}
+	for _, n := range k.NotRemoved {
+		fmt.Fprintf(w, "not removed: %s: %s\n", clean(n.File), clean(n.Error))
+	}
+}
+
+// cmdGuestBackupJob is "skepctl vm|jail backup job show|set|off" (step
+// 9a-3c, D25).
+func cmdGuestBackupJob(ctx context.Context, args []string, e env, k replicationKind, usage string) error {
+	if len(args) == 0 {
+		fmt.Fprintln(e.stderr, usage)
+		return fmt.Errorf("missing %s backup job command", k.cmd)
+	}
+	sub := args[0]
+	f := newReadFlags("skepctl "+k.cmd+" backup job "+sub, e)
+	node := f.nodeFlag(k.lookup)
+	var keep *int
+	switch sub {
+	case "show", "off":
+	case "set":
+		keep = f.set.Int("keep", models.DefaultBackupKeep, "how many of the guest's backup files to keep, 1 to 365")
+	default:
+		fmt.Fprintln(e.stderr, usage)
+		return fmt.Errorf("unknown %s backup job command %q", k.cmd, sub)
+	}
+	pos, err := f.parse(args[1:], 1)
+	if err != nil {
+		return err
+	}
+	if keep != nil && (*keep < models.MinBackupKeep || *keep > models.MaxBackupKeep) {
+		return fmt.Errorf("skepctl %s backup job set: --keep must be from 1 to 365", k.cmd)
+	}
+	s, err := connect(e, *f.server)
+	if err != nil {
+		return err
+	}
+	defer s.client.Close()
+	g, err := k.resolve(ctx, s.client, *node, pos[0])
+	if err != nil {
+		return s.explain(err)
+	}
+	var v models.BackupJobView
+	switch sub {
+	case "show":
+		v, err = s.client.BackupJob(ctx, k.apiKind, g.ID)
+	case "set":
+		v, err = s.client.SetBackupJob(ctx, k.apiKind, g.ID, models.BackupJobSetRequest{Enabled: boolPtr(true), Keep: keep})
+	case "off":
+		v, err = s.client.SetBackupJob(ctx, k.apiKind, g.ID, models.BackupJobSetRequest{Enabled: boolPtr(false)})
+	}
+	if err != nil {
+		return s.explain(err)
+	}
+	return output(e, *f.json, v, func(w io.Writer) error { return printBackupJob(w, g, v, sub, time.Now()) })
+}
+
+func boolPtr(b bool) *bool { return &b }
+
+func printBackupJob(w io.Writer, g guest, v models.BackupJobView, sub string, now time.Time) error {
+	if v.Outcome == "unchanged" {
+		fmt.Fprintln(w, "unchanged")
+	}
+	if v.Job == nil {
+		fmt.Fprintf(w, "%s has no daily backup job\n", clean(g.Name))
+		if sub == "off" {
+			fmt.Fprintln(w, "no backup file was removed")
+		}
+	} else {
+		fmt.Fprintf(w, "%s is backed up daily at %02d:00 UTC, keeping its newest %d backup files\n", clean(g.Name), v.DailyHour, v.Job.Keep)
+	}
+	sc := v.Schedule
+	if sc == nil {
+		return nil
+	}
+	if l := sc.LastDaily; l != nil {
+		at := ""
+		if l.StartedAt != nil {
+			at = " started " + l.StartedAt.UTC().Format(time.RFC3339)
+		}
+		fmt.Fprintf(w, "last daily backup: task %s%s, %s", l.TaskID, at, l.Status)
+		if l.Status != models.TaskSucceeded && (l.Reason != "" || l.ErrorCode != "") {
+			fmt.Fprintf(w, " (%s)", clean(firstOf(l.Reason, l.ErrorCode)))
+		}
+		fmt.Fprintln(w)
+	} else if v.Job != nil {
+		fmt.Fprintln(w, "last daily backup: none yet")
+	}
+	if sc.FailuresInARow > 0 {
+		fmt.Fprintf(w, "failures in a row: %d\n", sc.FailuresInARow)
+	}
+	switch {
+	case v.Job == nil:
+	case sc.Waiting != "":
+		fmt.Fprintf(w, "next daily backup: waiting (%s): %s\n", sc.Waiting, clean(sc.WaitingMessage))
+	case sc.NextRunAt != nil:
+		fmt.Fprintf(w, "next daily backup: %s\n", sc.NextRunAt.UTC().Format(time.RFC3339))
+	default:
+		fmt.Fprintln(w, "next daily backup: after the backup that runs now")
+	}
+	return nil
+}
+
+func firstOf(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 
 // decodeResult reads a task's result into v.

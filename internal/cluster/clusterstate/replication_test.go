@@ -76,7 +76,7 @@ func TestLevelTwoTypesBeforeTheRaise(t *testing.T) {
 	if _, ok := m.GuestSettings(guest1); ok {
 		t.Fatal("a setting was stored at level 1")
 	}
-	if len(Levels[1]) != len(Levels[0])+2 {
+	if len(Levels[1]) != len(Levels[0])+3 {
 		t.Fatalf("level 2 has %d types, level 1 %d", len(Levels[1]), len(Levels[0]))
 	}
 	for typ, v := range Levels[0] {

@@ -1718,9 +1718,63 @@ export interface paths {
          *     `encrypted`, `no_zfs_disk`, `several_pools` or `busy`; the task
          *     fails with `no_space` (with `details.needed_bytes` and
          *     `details.free_bytes`) when the directory lacks the room. Audited
-         *     as `backup.create` with the guest's ID and name.
+         *     as `backup.create` with the guest's ID and name. Keep N: when the
+         *     guest has a daily backup job and this node's copy of the cluster
+         *     state is current with quorum, the backup also removes the guest's
+         *     older backup files so that the job's newest N stay (`keep`, and
+         *     the result's `keep`); otherwise `keep_not_applied` says why, in
+         *     words.
          */
         post: operations["backupVM"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/vms/{id}/backup-job": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["VMID"];
+            };
+            cookie?: never;
+        };
+        /**
+         * The VM's daily backup job
+         * @description Served by the guest's owner (forwarded there) and without quorum.
+         *     The job (`{"keep": N}`, or null), the owner's
+         *     `backup.daily_hour` (UTC, read from its agent), and the schedule:
+         *     the last daily backup (a `guest.backup` whose actor is
+         *     `skep:backup`), the next run (null while one runs or the guest
+         *     waits), why it waits, in words, and the daily backups failed in a
+         *     row. While this node's copy of the cluster state is not current
+         *     it answers 503 `no_quorum`, as `GET …/replication` does. Takes no
+         *     `node` parameter.
+         */
+        get: operations["getVMBackupJob"];
+        /**
+         * Set or turn off the VM's daily backup job
+         * @description Needs quorum. `{"enabled": true, "keep": N}` (N from 1 to 365)
+         *     gives the guest a daily backup at its node's `backup.daily_hour`
+         *     (UTC) and keep N: after every successful backup of the guest, by
+         *     hand too, its older backup files are removed so that the newest N
+         *     stay. `{"enabled": false}` (no `keep`) ends it and removes no
+         *     file. Refused before anything is written: below feature level 2
+         *     (409 `backup_refused`, `level`); with `enabled` true, a node
+         *     without a backup directory (`not_configured`) or a guest its
+         *     agent would not back up (`directory_pool`, `encrypted`,
+         *     `several_pools`, `no_zfs_disk`); a guest this node does not own
+         *     (`not_owner`). A directory whose last check failed does not
+         *     refuse it. One `guest.backup_job` entry, repeated with the same
+         *     operation ID while its outcome is unknown; an equal job answers
+         *     `unchanged` and writes nothing. Audited as `backup.job.set` with
+         *     the guest's ID and name, `enabled`, `keep` and the node. Any
+         *     other body is 400.
+         */
+        put: operations["setVMBackupJob"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2021,9 +2075,63 @@ export interface paths {
          *     `encrypted`, `no_zfs_disk`, `several_pools` or `busy`; the task
          *     fails with `no_space` (with `details.needed_bytes` and
          *     `details.free_bytes`) when the directory lacks the room. Audited
-         *     as `backup.create` with the guest's ID and name.
+         *     as `backup.create` with the guest's ID and name. Keep N: when the
+         *     guest has a daily backup job and this node's copy of the cluster
+         *     state is current with quorum, the backup also removes the guest's
+         *     older backup files so that the job's newest N stay (`keep`, and
+         *     the result's `keep`); otherwise `keep_not_applied` says why, in
+         *     words.
          */
         post: operations["backupContainer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/containers/{id}/backup-job": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * The jail's daily backup job
+         * @description Served by the guest's owner (forwarded there) and without quorum.
+         *     The job (`{"keep": N}`, or null), the owner's
+         *     `backup.daily_hour` (UTC, read from its agent), and the schedule:
+         *     the last daily backup (a `guest.backup` whose actor is
+         *     `skep:backup`), the next run (null while one runs or the guest
+         *     waits), why it waits, in words, and the daily backups failed in a
+         *     row. While this node's copy of the cluster state is not current
+         *     it answers 503 `no_quorum`, as `GET …/replication` does. Takes no
+         *     `node` parameter.
+         */
+        get: operations["getContainerBackupJob"];
+        /**
+         * Set or turn off the jail's daily backup job
+         * @description Needs quorum. `{"enabled": true, "keep": N}` (N from 1 to 365)
+         *     gives the guest a daily backup at its node's `backup.daily_hour`
+         *     (UTC) and keep N: after every successful backup of the guest, by
+         *     hand too, its older backup files are removed so that the newest N
+         *     stay. `{"enabled": false}` (no `keep`) ends it and removes no
+         *     file. Refused before anything is written: below feature level 2
+         *     (409 `backup_refused`, `level`); with `enabled` true, a node
+         *     without a backup directory (`not_configured`) or a guest its
+         *     agent would not back up (`directory_pool`, `encrypted`,
+         *     `several_pools`, `no_zfs_disk`); a guest this node does not own
+         *     (`not_owner`). A directory whose last check failed does not
+         *     refuse it. One `guest.backup_job` entry, repeated with the same
+         *     operation ID while its outcome is unknown; an equal job answers
+         *     `unchanged` and writes nothing. Audited as `backup.job.set` with
+         *     the guest's ID and name, `enabled`, `keep` and the node. Any
+         *     other body is 400.
+         */
+        put: operations["setContainerBackupJob"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3067,6 +3175,94 @@ export interface components {
             /** Format: int64 */
             size_bytes: number;
             datasets: components["schemas"]["BackupDataset"][];
+            seconds: number;
+            keep?: components["schemas"]["BackupKeep"];
+        };
+        /**
+         * @description What keep N did after a backup. Only the guest's backup files are
+         *     counted or removed: regular files directly in the guest's
+         *     subdirectory, named `*.skepbak`, whose header names the guest and
+         *     whose name is exactly the one Skep gave them. The file just
+         *     written always stays.
+         */
+        BackupKeep: {
+            keep: number;
+            removed: {
+                file: string;
+                backup_id: string;
+                /** Format: int64 */
+                bytes: number;
+            }[];
+            /** @description Entries of the guest's subdirectory that are not its backup files. */
+            left_alone: number;
+            not_removed?: {
+                file: string;
+                error: string;
+            }[];
+            /** @description Set when the subdirectory could not be listed; nothing was removed. */
+            problem?: string;
+        };
+        /** @description A backup's task, with keep N as asked of the agent or why it was not applied. */
+        BackupStarted: components["schemas"]["Task"] & {
+            keep?: number;
+            keep_not_applied?: string;
+        };
+        BackupRun: {
+            task_id: string;
+            status: string;
+            /** Format: date-time */
+            started_at?: string;
+            /** Format: date-time */
+            finished_at?: string;
+            error_code?: string;
+            reason?: string;
+        };
+        BackupJobView: {
+            guest_id: string;
+            job: {
+                keep: number;
+            } | null;
+            /** @description The owner's backup.daily_hour, UTC. */
+            daily_hour: number;
+            schedule: {
+                last_daily: components["schemas"]["BackupRun"] | null;
+                /** Format: date-time */
+                next_run_at: string | null;
+                /** @description `busy`, `node_draining`, `maintenance`, `agent_unreachable`, or empty. */
+                waiting: string;
+                waiting_message: string;
+                failures_in_a_row: number;
+            } | null;
+            /** @enum {string} */
+            outcome?: "applied" | "unchanged";
+        };
+        BackupJobSetRequest: {
+            enabled: boolean;
+            keep?: number;
+        };
+        /**
+         * @description The result of the agent's own `node.state_backup` task: the daily
+         *     copy of Skep's own state into `<backup.directory>/skep-state/<UTC>/`.
+         *     A set with a part missing is not a copy: it is written to
+         *     `skep-state/<UTC>.incomplete/` without the marker, `incomplete` is
+         *     true, and the task fails with these fields in its error details.
+         */
+        StateBackupResult: {
+            source: string;
+            copy: string;
+            files: {
+                name: string;
+                /** Format: int64 */
+                bytes: number;
+            }[];
+            missing: {
+                part: string;
+                reason: string;
+            }[];
+            removed: string[];
+            no_cluster?: boolean;
+            /** @description `copy` is a `<UTC>.incomplete` set; only the newest is kept. */
+            incomplete?: boolean;
             seconds: number;
         };
         DirectoryCheck: {
@@ -6537,15 +6733,74 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The backup's task; its result is a BackupResult. */
+            /** @description The backup's task, with keep N; its result is a BackupResult. */
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Task"];
+                    "application/json": components["schemas"]["BackupStarted"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["BackupRefused"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getVMBackupJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["VMID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The guest's daily backup job. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupJobView"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["BackupRefused"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    setVMBackupJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["VMID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupJobSetRequest"];
+            };
+        };
+        responses: {
+            /** @description The job as it is now, with the outcome. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupJobView"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -6935,15 +7190,74 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The backup's task; its result is a BackupResult. */
+            /** @description The backup's task, with keep N; its result is a BackupResult. */
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Task"];
+                    "application/json": components["schemas"]["BackupStarted"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["BackupRefused"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getContainerBackupJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The guest's daily backup job. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupJobView"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["BackupRefused"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    setContainerBackupJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupJobSetRequest"];
+            };
+        };
+        responses: {
+            /** @description The job as it is now, with the outcome. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupJobView"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];

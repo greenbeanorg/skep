@@ -56,6 +56,9 @@ func refusedError(code, reason, message string, details map[string]any) *Error {
 type BackupRequest struct {
 	Kind    string `json:"kind"`
 	GuestID string `json:"guest_id"`
+	// Keep, 1 to 365, applies keep N after the backup (step 9a-3c, D7);
+	// 0 or absent applies none.
+	Keep int `json:"keep,omitempty"`
 }
 
 // BackupDataset is one dataset of a backup: its role ("root" or
@@ -76,6 +79,8 @@ type BackupResult struct {
 	SizeBytes int64           `json:"size_bytes"`
 	Datasets  []BackupDataset `json:"datasets"`
 	Seconds   float64         `json:"seconds"`
+	// Keep is what keep N did, when it was asked (step 9a-3c, D8).
+	Keep *BackupKeep `json:"keep,omitempty"`
 }
 
 // DirectoryCheck is the outcome of the backup directory's last check.

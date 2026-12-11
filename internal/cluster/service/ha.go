@@ -80,13 +80,14 @@ func (s *Service) HARead(ctx context.Context, after uint64, wait time.Duration) 
 	}
 	for _, g := range ha.Guests {
 		a.Guests = append(a.Guests, haapi.Guest{ID: g.Guest.ID, Kind: g.Guest.Kind, Name: g.Guest.Name, Owner: g.Guest.Owner,
-			Replication: g.Settings.Replication, ReplicaReady: g.Settings.ReplicaReady})
+			Replication: g.Settings.Replication, ReplicaReady: g.Settings.ReplicaReady, BackupJob: g.Settings.BackupJob})
 	}
 	return a, nil
 }
 
-// HAWrite implements localapi.Backend (D2): one guest.replication or
-// guest.replica_ready entry whose origin is this node. On the leader it is
+// HAWrite implements localapi.Backend (D2): one guest.replication,
+// guest.replica_ready or guest.backup_job (step 9a-3c, D4) entry whose
+// origin is this node. On the leader it is
 // built here; on a member it is passed to the leader with the peer
 // operation ha-write, and the leader takes the origin from the calling key.
 func (s *Service) HAWrite(ctx context.Context, req haapi.WriteRequest) (haapi.WriteResult, error) {
@@ -114,13 +115,14 @@ func (s *Service) HAWrite(ctx context.Context, req haapi.WriteRequest) (haapi.Wr
 	return res, err
 }
 
-// checkHAWrite is D2's and D3's form: one of the two types, an operation
-// ID, the actor its type allows, data.
+// checkHAWrite is D2's and D3's form: one of the three types, an
+// operation ID, the actor its type allows, data.
 func checkHAWrite(req haapi.WriteRequest) error {
-	if (req.Type != clusterstate.TypeGuestReplication && req.Type != clusterstate.TypeGuestReplicaReady) ||
+	if (req.Type != clusterstate.TypeGuestReplication && req.Type != clusterstate.TypeGuestReplicaReady &&
+		req.Type != clusterstate.TypeGuestBackupJob) ||
 		!haapi.ValidOpID(req.OpID) || !haapi.ValidActor(req.Type, req.Actor) || len(req.RequestID) > 128 || len(req.Data) == 0 {
 		return &localapi.OpError{HTTPStatus: http.StatusBadRequest, Code: raftnet.CodeInvalidRequest,
-			Message: "ha-write needs guest.replication (actor user:NAME) or guest.replica_ready (actor skep:replication), an operation ID and data; nothing was written"}
+			Message: "ha-write needs guest.replication or guest.backup_job (actor user:NAME) or guest.replica_ready (actor skep:replication), an operation ID and data; nothing was written"}
 	}
 	return nil
 }

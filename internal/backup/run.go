@@ -114,8 +114,15 @@ func (s *Service) runBackup(ctx context.Context, task tasks.Task, report tasks.R
 		return nil, err
 	}
 	s.log.Info("guest backed up", "guest_id", p.GuestID, "file", name, "bytes", size)
-	return models.BackupResult{BackupID: task.ID, GuestID: p.GuestID, File: p.GuestID + "/" + name, SizeBytes: size,
-		Datasets: written, Seconds: s.o.Now().Sub(start).Seconds()}, nil
+	res := models.BackupResult{BackupID: task.ID, GuestID: p.GuestID, File: p.GuestID + "/" + name, SizeBytes: size,
+		Datasets: written, Seconds: s.o.Now().Sub(start).Seconds()}
+	if p.Keep > 0 {
+		// Keep N (step 9a-3c, D8): after the file is in place and the
+		// directory synced; whatever it does, the backup has succeeded.
+		report.Progress("keep N", map[string]any{"keep": p.Keep})
+		res.Keep = s.applyKeep(g, p.GuestID, name, p.Keep)
+	}
+	return res, nil
 }
 
 // write writes the file as <name>.partial, makes it durable and renames
