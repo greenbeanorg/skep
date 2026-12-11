@@ -29,10 +29,16 @@ import (
 // <backup.directory>/skep-state/<UTC>/, keeping 14 such copies. It needs
 // no cluster, no quorum and no skep-api.
 //
+// The cluster store is taken first, and skep_cluster waited for (the
+// review's F2). Only a set with every part is a copy: <UTC>, marked
+// .skep-state. A set with a part missing is <UTC>.incomplete, unmarked,
+// and only the newest of those is kept (F3).
+//
 // The agent removes only its own directories here: a <UTC> directory
-// marked .skep-state beyond the newest 14, and a <UTC>.partial a crash
-// left, each only when it holds nothing but regular files, each file
-// unlinked relative to the directory's descriptor, never through a link.
+// marked .skep-state beyond the newest 14, a <UTC>.incomplete older than
+// the newest, and a <UTC>.partial a crash left, each only when it holds
+// nothing but regular files, each file unlinked relative to the
+// directory's descriptor, never through a link.
 
 // StateDirName is the subdirectory of the backup directory that holds the
 // copies.
@@ -44,8 +50,25 @@ const stateMarker = ".skep-state"
 // ResourceState is node.state_backup's resource type, by node ID.
 const ResourceState = "node"
 
-// stateRetry is how long after a failed copy ended the next is tried.
-const stateRetry = time.Hour
+// A failed copy is tried again stateRetry after it ended, doubled by each
+// failed copy of the UTC day, at most stateRetryCap (the review's F4).
+const (
+	stateRetry    = time.Hour
+	stateRetryCap = 8 * time.Hour
+	// stateDayTasks bounds the tasks read to count the day's failures.
+	stateDayTasks = 64
+)
+
+// skep-cluster's "db backup" exit 3 (not now) and 4 (not running) are
+// tried again every clusterWaitEvery for clusterWait (F2): both write
+// nothing.
+const (
+	clusterWait      = 5 * time.Minute
+	clusterWaitEvery = 15 * time.Second
+)
+
+// IncompleteSuffix names a set with a part missing (F3).
+const IncompleteSuffix = ".incomplete"
 
 // stateMissingPrefix starts a failed copy's message; what follows names
 // the parts.
@@ -56,7 +79,14 @@ const stampLayout = "20060102T150405Z"
 var (
 	stateNameRE    = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z$`)
 	statePartialRE = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z` + regexp.QuoteMeta(PartialSuffix) + `$`)
+	incompleteRE   = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z` + regexp.QuoteMeta(IncompleteSuffix) + `$`)
 )
+
+// stateDirName says whether name has one of the three forms the agent
+// makes in skep-state.
+func stateDirName(name string) bool {
+	return stateNameRE.MatchString(name) || statePartialRE.MatchString(name) || incompleteRE.MatchString(name)
+}
 
 // StateEngine is what the copier needs of the task engine.
 type StateEngine interface {
@@ -163,7 +193,8 @@ func (c *StateCopier) Rebuild(ctx context.Context) error {
 		return err
 	}
 	for _, t := range list {
-		if !t.Status.Terminal() {
+		// An interrupted copy neither sets nor clears the text (F5).
+		if !t.Status.Terminal() || t.Status == models.TaskInterrupted {
 			continue
 		}
 		if t.Status == models.TaskFailed {
@@ -176,7 +207,8 @@ func (c *StateCopier) Rebuild(ctx context.Context) error {
 	return nil
 }
 
-// Loop looks once per interval whether a copy is due (D11).
+// Loop looks once per interval whether a copy is due (D11), the first
+// time one interval after its start, never at once (the review's F1).
 func (c *StateCopier) Loop(ctx context.Context, interval time.Duration) {
 	if c.o.Directory == "" {
 		return
@@ -184,18 +216,18 @@ func (c *StateCopier) Loop(ctx context.Context, interval time.Duration) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
-		c.Pass(ctx)
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
+		c.Pass(ctx)
 	}
 }
 
 // Pass submits node.state_backup when one is due: a directory is named,
 // the UTC hour is at or after daily_hour, none has started this UTC day
-// (a failed one is tried again an hour after it ended), and the node is
+// (a failed one is tried again as due says), and the node is
 // neither draining nor in maintenance.
 func (c *StateCopier) Pass(ctx context.Context) {
 	now := c.o.Now().UTC()
@@ -224,22 +256,37 @@ func (c *StateCopier) Pass(ctx context.Context) {
 }
 
 func (c *StateCopier) due(ctx context.Context, now time.Time) (bool, error) {
-	list, err := c.o.History.ResourceTasks(ctx, ResourceState, c.o.NodeID, models.TaskNodeStateBackup, 1)
+	list, err := c.o.History.ResourceTasks(ctx, ResourceState, c.o.NodeID, models.TaskNodeStateBackup, stateDayTasks)
 	if err != nil || len(list) == 0 {
 		return err == nil, err
 	}
 	t := list[0]
-	y, m, d := t.CreatedAt.UTC().Date()
-	ny, nm, nd := now.Date()
 	switch {
-	case y != ny || m != nm || d != nd:
+	case !sameUTCDay(t.CreatedAt, now):
 		return true, nil
 	case !t.Status.Terminal() || t.Status == models.TaskSucceeded:
 		return false, nil
+	case t.Status == models.TaskInterrupted:
+		return true, nil // F5: due at the next look
 	case t.FinishedAt == nil:
 		return false, nil
 	}
-	return !now.Before(t.FinishedAt.Add(stateRetry)), nil
+	// A failed or cancelled copy: 1 h after it ended, doubled by the
+	// day's failed copies (F4).
+	failed := 0
+	for _, x := range list {
+		if sameUTCDay(x.CreatedAt, now) && (x.Status == models.TaskFailed || x.Status == models.TaskCancelled) {
+			failed++
+		}
+	}
+	wait := min(stateRetry<<min(max(failed-1, 0), 3), stateRetryCap)
+	return !now.Before(t.FinishedAt.Add(wait)), nil
+}
+
+func sameUTCDay(a, b time.Time) bool {
+	ay, am, ad := a.UTC().Date()
+	by, bm, bd := b.UTC().Date()
+	return ay == by && am == bm && ad == bd
 }
 
 // run is node.state_backup (D12).
@@ -283,16 +330,11 @@ func (c *StateCopier) copyState(ctx context.Context, report tasks.Reporter) (mod
 		return res, failure(models.BackupRefused(models.ReasonDirectoryUnsafe, "the backup directory is not safe: "+err.Error(), nil))
 	}
 	defer top.Close()
-	// 2, 3. The three programs.
+	// 2. The cluster store first, skep_cluster waited for (F2); 3. the
+	// agent's and the API's databases.
 	missing := func(part string, err error) {
 		res.Missing = append(res.Missing, models.StateBackupPart{Part: part, Reason: describe(err)})
 		c.log.Warn("backup: a part of Skep's own state was not backed up", "part", part, "error", err)
-	}
-	for _, part := range []string{hostops.StatePartAgent, hostops.StatePartAPI} {
-		report.Progress("db backup", map[string]any{"part": part})
-		if _, err := c.o.DB.DBBackup(ctx, part, name); err != nil {
-			missing(part, err)
-		}
 	}
 	switch initialised, err := c.o.DB.ClusterInitialised(ctx); {
 	case err != nil:
@@ -300,9 +342,17 @@ func (c *StateCopier) copyState(ctx context.Context, report tasks.Reporter) (mod
 	case !initialised:
 		res.NoCluster = true
 	default:
-		report.Progress("db backup", map[string]any{"part": hostops.StatePartCluster})
-		if _, err := c.o.DB.DBBackup(ctx, hostops.StatePartCluster, name); err != nil {
+		if err := c.clusterBackup(ctx, name, report); err != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return res, cerr
+			}
 			missing(hostops.StatePartCluster, err)
+		}
+	}
+	for _, part := range []string{hostops.StatePartAgent, hostops.StatePartAPI} {
+		report.Progress("db backup", map[string]any{"part": part})
+		if _, err := c.o.DB.DBBackup(ctx, part, name); err != nil {
+			missing(part, err)
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -311,15 +361,17 @@ func (c *StateCopier) copyState(ctx context.Context, report tasks.Reporter) (mod
 	// 4. A copy a crash left part way, then the copy.
 	res.Removed = append(res.Removed, c.removeStale(top, func(n string) bool { return statePartialRE.MatchString(n) })...)
 	report.Progress("copy", nil)
-	if err := c.copyInto(top, &res, stamp); err != nil {
+	if err := c.copyInto(top, &res, stamp, len(res.Missing) == 0); err != nil {
 		var me *models.Error
 		if errors.As(err, &me) {
 			return res, failure(me)
 		}
 		missing("copy", err)
 	}
-	// 5. Keep the newest StateBackupKeep copies.
+	// 5. Keep the newest StateBackupKeep copies and the newest incomplete
+	// set.
 	res.Removed = append(res.Removed, c.pruneCopies(top)...)
+	res.Removed = append(res.Removed, c.pruneIncomplete(top)...)
 	res.Seconds = c.o.Now().Sub(start).Seconds()
 	if len(res.Missing) > 0 {
 		parts := make([]string, 0, len(res.Missing))
@@ -327,10 +379,33 @@ func (c *StateCopier) copyState(ctx context.Context, report tasks.Reporter) (mod
 			parts = append(parts, m.Part+" ("+m.Reason+")")
 		}
 		return res, &tasks.Failure{Code: tasks.CodeFailed, Message: stateMissingPrefix + strings.Join(parts, "; "),
-			Details: map[string]any{"copy": res.Copy, "files": res.Files, "missing": res.Missing, "removed": res.Removed}}
+			Details: map[string]any{"copy": res.Copy, "incomplete": res.Incomplete, "files": res.Files, "missing": res.Missing, "removed": res.Removed}}
 	}
 	c.log.Info("backup: Skep's own state copied", "copy", res.Copy, "files", len(res.Files), "no_cluster", res.NoCluster)
 	return res, nil
+}
+
+// clusterBackup is skep-cluster's db backup, run again every 15 s for up
+// to 5 minutes while it exits 3 or 4 (F2); a cancelled task ends the wait
+// at once. It returns the last error.
+func (c *StateCopier) clusterBackup(ctx context.Context, name string, report tasks.Reporter) error {
+	report.Progress("db backup", map[string]any{"part": hostops.StatePartCluster})
+	deadline := c.o.Now().Add(clusterWait)
+	waiting := false
+	for {
+		_, err := c.o.DB.DBBackup(ctx, hostops.StatePartCluster, name)
+		var ce *hostops.CommandError
+		if err == nil || !errors.As(err, &ce) || (ce.ExitCode != 3 && ce.ExitCode != 4) || !c.o.Now().Before(deadline) {
+			return err
+		}
+		if !waiting {
+			waiting = true
+			report.Progress("waiting for skep_cluster", map[string]any{"exit_code": ce.ExitCode, "until": deadline.UTC()})
+		}
+		if serr := c.o.Sleep(ctx, clusterWaitEvery); serr != nil {
+			return serr
+		}
+	}
 }
 
 // describe is a part's reason: a command's exit code and first line of
@@ -348,8 +423,10 @@ func describe(err error) string {
 }
 
 // copyInto copies the source directory's regular files into
-// skep-state/<stamp>.partial, marks it, renames it to <stamp> and syncs.
-func (c *StateCopier) copyInto(top *Dir, res *models.StateBackupResult, stamp string) error {
+// skep-state/<stamp>.partial; a complete set is marked and renamed to
+// <stamp>, an incomplete one renamed to <stamp>.incomplete unmarked (F3);
+// then it syncs.
+func (c *StateCopier) copyInto(top *Dir, res *models.StateBackupResult, stamp string, complete bool) error {
 	src, err := c.o.Source.Open(res.Source)
 	if err != nil {
 		return fmt.Errorf("the programs' directory cannot be opened: %w", err)
@@ -388,23 +465,29 @@ func (c *StateCopier) copyInto(top *Dir, res *models.StateBackupResult, stamp st
 		}
 		res.Files = append(res.Files, models.StateBackupFile{Name: e.Name, Bytes: n})
 	}
-	m, err := dst.Create(stateMarker)
-	if err != nil {
-		return err
-	}
-	if err := errors.Join(m.Sync(), m.Close()); err != nil {
-		return err
+	final := stamp
+	if complete {
+		m, err := dst.Create(stateMarker)
+		if err != nil {
+			return err
+		}
+		if err := errors.Join(m.Sync(), m.Close()); err != nil {
+			return err
+		}
+	} else {
+		final = stamp + IncompleteSuffix
 	}
 	if err := dst.Sync(); err != nil {
 		return err
 	}
-	if err := top.Rename(partial, stamp); err != nil {
+	if err := top.Rename(partial, final); err != nil {
 		return err
 	}
 	if err := top.Sync(); err != nil {
 		return err
 	}
-	res.Copy = filepath.Join(top.Path(), stamp)
+	res.Copy = filepath.Join(top.Path(), final)
+	res.Incomplete = !complete
 	return nil
 }
 
@@ -460,6 +543,22 @@ func (c *StateCopier) pruneCopies(top *Dir) []string {
 	return c.removeStale(top, func(n string) bool { return old[n] })
 }
 
+// pruneIncomplete removes the <UTC>.incomplete sets but the newest (F3).
+func (c *StateCopier) pruneIncomplete(top *Dir) []string {
+	ents, err := top.Entries()
+	if err != nil {
+		c.log.Warn("backup: skep-state cannot be listed; no incomplete set was removed", "error", err)
+		return nil
+	}
+	newest := ""
+	for _, e := range ents {
+		if e.Dir && incompleteRE.MatchString(e.Name) && e.Name > newest {
+			newest = e.Name
+		}
+	}
+	return c.removeStale(top, func(n string) bool { return incompleteRE.MatchString(n) && n != newest })
+}
+
 // marked says whether skep-state/<name> holds the marker, a regular file.
 func (d *Dir) marked(name string) bool {
 	sub, err := d.Sub(name)
@@ -472,7 +571,7 @@ func (d *Dir) marked(name string) bool {
 }
 
 // removeStale removes each directory of skep-state that pick names and
-// whose name has one of the two forms, when it holds nothing but regular
+// whose name has one of the three forms, when it holds nothing but regular
 // files; any other is left and logged.
 func (c *StateCopier) removeStale(top *Dir, pick func(string) bool) []string {
 	ents, err := top.Entries()
@@ -482,7 +581,7 @@ func (c *StateCopier) removeStale(top *Dir, pick func(string) bool) []string {
 	}
 	var out []string
 	for _, e := range ents {
-		if !e.Dir || !pick(e.Name) || !(stateNameRE.MatchString(e.Name) || statePartialRE.MatchString(e.Name)) {
+		if !e.Dir || !pick(e.Name) || !stateDirName(e.Name) {
 			continue
 		}
 		if err := top.removeStateDir(e.Name); err != nil {
@@ -498,7 +597,7 @@ func (c *StateCopier) removeStale(top *Dir, pick func(string) bool) []string {
 // to its descriptor, then the directory. Anything that is not a regular
 // file leaves the directory in place.
 func (d *Dir) removeStateDir(name string) error {
-	if !stateNameRE.MatchString(name) && !statePartialRE.MatchString(name) {
+	if !stateDirName(name) {
 		return fmt.Errorf("refusing to remove %s: not a copy's name", name)
 	}
 	sub, err := d.Sub(name)

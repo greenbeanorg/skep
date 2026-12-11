@@ -3243,6 +3243,9 @@ export interface components {
         /**
          * @description The result of the agent's own `node.state_backup` task: the daily
          *     copy of Skep's own state into `<backup.directory>/skep-state/<UTC>/`.
+         *     A set with a part missing is not a copy: it is written to
+         *     `skep-state/<UTC>.incomplete/` without the marker, `incomplete` is
+         *     true, and the task fails with these fields in its error details.
          */
         StateBackupResult: {
             source: string;
@@ -3258,6 +3261,8 @@ export interface components {
             }[];
             removed: string[];
             no_cluster?: boolean;
+            /** @description `copy` is a `<UTC>.incomplete` set; only the newest is kept. */
+            incomplete?: boolean;
             seconds: number;
         };
         DirectoryCheck: {

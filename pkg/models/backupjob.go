@@ -161,7 +161,8 @@ type StateBackupPart struct {
 
 // StateBackupResult is node.state_backup's result (D12): the source
 // directory, the copy's path, its files, the parts missing and why, the
-// copies removed by keep 14, and a note when this host has no cluster.
+// copies removed by keep 14 and the older incomplete sets, a note when this
+// host has no cluster, and whether the copy is incomplete.
 type StateBackupResult struct {
 	Source    string            `json:"source"`
 	Copy      string            `json:"copy"`
@@ -169,5 +170,8 @@ type StateBackupResult struct {
 	Missing   []StateBackupPart `json:"missing"`
 	Removed   []string          `json:"removed"`
 	NoCluster bool              `json:"no_cluster,omitempty"`
-	Seconds   float64           `json:"seconds"`
+	// Incomplete says Copy is a <UTC>.incomplete set: a part is missing
+	// and the set is not one of the 14 copies (the review's F3).
+	Incomplete bool    `json:"incomplete,omitempty"`
+	Seconds    float64 `json:"seconds"`
 }

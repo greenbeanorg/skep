@@ -70,9 +70,10 @@ func Daily(out *models.BackupStatus, list []tasks.Task) {
 				out.RunningTaskID = t.ID
 			}
 			continue
-		case t.Actor.ID != audit.ActorBackup, t.Status == models.TaskCancelled:
-			// A backup by hand is not a daily one, and a cancelled daily
-			// backup is not counted (V4): the next pass may start another.
+		case t.Actor.ID != audit.ActorBackup, t.Status == models.TaskCancelled, t.Status == models.TaskInterrupted:
+			// A backup by hand is not a daily one, and a cancelled or
+			// interrupted daily backup is not counted (V4, the review's
+			// F6): the next pass may start another.
 			continue
 		case out.LastDaily == nil:
 			out.LastDaily = runOf(t)

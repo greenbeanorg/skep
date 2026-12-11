@@ -276,7 +276,8 @@ func TestStateCopyInterrupted(t *testing.T) {
 	if err := fresh.Rebuild(context.Background()); err != nil || fresh.Problem() != want {
 		t.Fatalf("after the restart the text is %q, want %q (%v)", fresh.Problem(), want, err)
 	}
-	r.c = fresh
+	// The engine runs the copier registered at the rig's start (in the
+	// agent the same one that rebuilt): r.c stays the one that looks.
 	r.set(r.clock().Add(time.Minute))
 	delete(r.db.fail, hostops.StatePartAgent)
 	if task, ran := r.pass(); !ran || task.Status != models.TaskSucceeded || r.c.Problem() != "" {
@@ -290,7 +291,6 @@ func TestStateCopyInterrupted(t *testing.T) {
 	if err := fresh.Rebuild(context.Background()); err != nil || fresh.Problem() != "" {
 		t.Fatalf("rebuilt %q %v", fresh.Problem(), err)
 	}
-	r.c = fresh
 	r.set(r.clock().Add(time.Minute))
 	if task, ran := r.pass(); !ran || task.Status != models.TaskSucceeded {
 		t.Fatalf("after the second interruption: %v %s", ran, task.Status)
