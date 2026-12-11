@@ -282,6 +282,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		NodeID:         nodeID,
 		NodeName:       hostname,
 		Directory:      cfg.Backup.Directory,
+		DailyHour:      cfg.Backup.DailyHourOrDefault(),
 		Bridges:        cfg.Network.Bridges,
 		SetAsides:      database.NewSetAsideStore(db),
 		Snapshots:      database.NewSnapshotStore(db),

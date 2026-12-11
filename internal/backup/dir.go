@@ -215,6 +215,34 @@ func (d *Dir) RemovePartial(name string) error {
 	return nil
 }
 
+// RemoveBackup removes one backup file keep N chose (step 9a-3c, D8),
+// made as RemovePartial is: the name must be a backup file's, the entry is
+// stat'ed without following a link and must be a regular file, and it is
+// unlinked relative to the directory's descriptor. A file already gone is
+// success.
+func (d *Dir) RemoveBackup(name string) error {
+	if err := plainName(name); err != nil {
+		return err
+	}
+	if !fileRE.MatchString(name) {
+		return fmt.Errorf("backup: refusing to remove %s: not a backup file's name", name)
+	}
+	var st unix.Stat_t
+	if err := unix.Fstatat(d.fd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		return err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return fmt.Errorf("backup: refusing to remove %s: not a regular file", name)
+	}
+	if err := unix.Unlinkat(d.fd, name, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+		return err
+	}
+	return nil
+}
+
 // Entry is one entry of the directory.
 type Entry struct {
 	Name     string
@@ -288,6 +316,9 @@ func plainName(name string) error {
 }
 
 var partialRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*-[0-9]{8}T[0-9]{6}Z-[0-9a-f-]{36}` + regexp.QuoteMeta(FileSuffix+PartialSuffix) + `$`)
+
+// fileRE is a backup file's name as FileName makes it.
+var fileRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*-[0-9]{8}T[0-9]{6}Z-[0-9a-f-]{36}` + regexp.QuoteMeta(FileSuffix) + `$`)
 
 // FileName is D6's name: <guest-name>-<UTC time>-<backup-id>.skepbak.
 func FileName(name string, at time.Time, backupID string) string {

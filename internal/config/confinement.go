@@ -112,6 +112,21 @@ type BackupConfig struct {
 	// one; at start the agent also refuses one inside a mounted dataset of
 	// storage.dataset_root. Empty refuses every backup and restore.
 	Directory string `json:"directory"`
+	// DailyHour is the UTC hour, 0 to 23, from which a guest's daily
+	// backup and the copy of Skep's own state are due each day (ADR 0014
+	// B12.3; step 9a-3c, D6). Absent is DefaultDailyHour.
+	DailyHour *int `json:"daily_hour,omitempty"`
+}
+
+// DefaultDailyHour is backup.daily_hour when it is not set (UTC).
+const DefaultDailyHour = 2
+
+// DailyHourOrDefault is backup.daily_hour, or DefaultDailyHour.
+func (b BackupConfig) DailyHourOrDefault() int {
+	if b.DailyHour == nil {
+		return DefaultDailyHour
+	}
+	return *b.DailyHour
 }
 
 // DefaultTemplatePackages is what a pkgbase template installs when
@@ -383,12 +398,15 @@ func within(path, dir string) bool {
 
 // validateBackup checks backup.directory (step 9a-3a, D2).
 func (c Config) validateBackup() []error {
-	d := c.Backup.Directory
-	if d == "" {
-		return nil
-	}
 	var errs []error
 	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	if h := c.Backup.DailyHour; h != nil && (*h < 0 || *h > 23) {
+		add("backup.daily_hour %d must be an hour from 0 to 23 (UTC)", *h)
+	}
+	d := c.Backup.Directory
+	if d == "" {
+		return errs
+	}
 	switch {
 	case !filepath.IsAbs(d) || filepath.Clean(d) != d:
 		add("backup.directory %q must be an absolute, clean path", d)

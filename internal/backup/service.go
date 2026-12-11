@@ -69,6 +69,9 @@ type Options struct {
 	Directory string
 	// Bridges is network.bridges, for missing_bridges.
 	Bridges []string
+	// DailyHour is backup.daily_hour, reported by the status read (step
+	// 9a-3c, D9).
+	DailyHour int
 	// Checker checks the directory; the zero value is HostChecker.
 	Checker Checker
 	// Restore over the original (amendment 6). SetAsides is the set_aside
@@ -150,6 +153,9 @@ func checkBackup(p models.BackupRequest) error {
 	}
 	if !hostops.ValidID(p.GuestID) {
 		return errors.New("invalid guest ID")
+	}
+	if p.Keep != 0 && (p.Keep < models.MinBackupKeep || p.Keep > models.MaxBackupKeep) {
+		return fmt.Errorf("keep must be from %d to %d, or absent", models.MinBackupKeep, models.MaxBackupKeep)
 	}
 	return nil
 }
