@@ -1820,7 +1820,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Restore a backup as a new guest
+         * Restore a backup as a new guest, or over the original
          * @description Needs quorum, `backup:manage`, and `vm:write` or `container:write`
          *     by the backup's kind. `mode` `new` restores the backup the node's
          *     directory holds as a new guest with a new ID and new MAC
@@ -1829,16 +1829,95 @@ export interface paths {
          *     are dropped and the template and clone fields are empty. The name
          *     is reserved in the cluster as a create's is. The whole file is
          *     read and every checksum checked before anything is received.
-         *     `mode` `over` is 409 `restore_refused` with `details.reason`
-         *     `not_built` in this build. Other refusals are 409
-         *     `restore_refused` with `details.reason`: `not_configured`,
-         *     `directory_unsafe`, `duplicate`, `kind`, `no_pool`,
-         *     `directory_pool`, `missing_bridges`, `no_space`, `busy`; the task
-         *     fails with `checksum`, `truncated`, `invalid` or `format` (naming
-         *     the part) for a damaged file. No file with the ID is 404. Audited
-         *     as `backup.restore`. Takes `node`.
+         *
+         *     `mode` `over` restores the backup over the guest it was made from
+         *     (the file's `guest_id`), which must be stopped, on the node that
+         *     owns it, in the guest's present pool: the guest keeps its ID, its
+         *     name and its MAC addresses (by NIC position; a NIC it does not
+         *     have today gets a new one); install media are dropped; its user
+         *     snapshots' rows are deleted. Its present datasets, with their
+         *     snapshots, are renamed to a set-aside copy and not destroyed (see
+         *     `/ha/set-aside`); the next replication copy of the guest is a full
+         *     copy. `name` or `pool` with `over` is 400. Nothing is reserved and
+         *     the cluster's inventory is not written. Before the agent is asked,
+         *     409 `restore_refused` with `details.reason` `not_found` (the guest
+         *     no longer exists: restore it as a new guest), `not_owner` (another
+         *     node owns it: `details.owner` and `details.owner_name`; ask with
+         *     that node) or `kind`. The agent refuses, before any change,
+         *     `running`, `has_clones` (with `details.clones`), `encrypted`,
+         *     `several_pools`, `no_zfs_disk`, `directory_pool`, and `busy` (a
+         *     backup, restore or replication copy of the guest unfinished).
+         *
+         *     Other refusals are 409 `restore_refused` with `details.reason`:
+         *     `not_configured`, `directory_unsafe`, `duplicate`, `kind`,
+         *     `no_pool`, `directory_pool`, `missing_bridges`, `no_space`,
+         *     `busy`; the task fails with `checksum`, `truncated`, `invalid` or
+         *     `format` (naming the part) for a damaged file. No file with the ID
+         *     is 404. Audited as `backup.restore`, with the mode, and for `over`
+         *     the guest's ID and name, the node and the set-aside copy's ID.
+         *     Takes `node`.
          */
         post: operations["restoreBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ha/set-aside": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The set-aside copies a node holds
+         * @description The guests' datasets a restore over the original set aside on this
+         *     node, each with its guest, the reason (`restore`), the backup it
+         *     was restored from, when, its dataset and, when ZFS answers in
+         *     time, `used_bytes`. A copy is kept until an administrator discards
+         *     it; the guest's delete does not take it. `unfinished` lists a
+         *     restore over the original that has not settled. Served without
+         *     quorum. Takes `node`.
+         */
+        get: operations["listSetAside"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ha/set-aside/{id}/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Discard a set-aside copy
+         * @description Needs quorum. Destroys one set-aside copy on an administrator's
+         *     explicit request, `guest_id` typed back (another guest's ID is
+         *     400): Skep's replication holds on its snapshots are released, then
+         *     the copy's one dataset is destroyed with its children and
+         *     snapshots. A copy whose restore has not settled is 409
+         *     `set_aside_refused` with `details.reason` `busy`; the task fails
+         *     with `set_aside_refused` `has_clones` (a clone depends on one of
+         *     its snapshots: delete it first) or `held` (a hold Skep did not
+         *     take). A failure part way leaves the copy listed; a second discard
+         *     finishes. No copy with the ID is 404. Answers 202 with the
+         *     `guest.set_aside.discard` task, whose audit names the copy, its
+         *     guest, its dataset and the reason. Audited as
+         *     `ha.set_aside.discard`. Takes `node`.
+         */
+        post: operations["discardSetAside"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2127,6 +2206,8 @@ export interface components {
         SnapshotClone: {
             id: string;
             name: string;
+            /** @description The clone is a set-aside copy (its ID is the copy's); discard it to free the snapshot. */
+            set_aside?: boolean;
         };
         Snapshot: {
             id: string;
@@ -3046,6 +3127,13 @@ export interface components {
             kind: "vm" | "container";
             name: string;
             pool: string;
+            /**
+             * @description Present for a restore over the original.
+             * @enum {string}
+             */
+            mode?: "over";
+            /** @description For a restore over the original, the set-aside copy's ID (the task's ID). */
+            set_aside_id?: string;
         };
         /** @description The result of a `guest.restore` task. */
         RestoreResult: {
@@ -3062,6 +3150,48 @@ export interface components {
             template_id?: string;
             cloned_from_snapshot_id?: string;
             seconds: number;
+            /** @enum {string} */
+            mode?: "over";
+            set_aside_id?: string;
+            set_aside_dataset?: string;
+            /** @description The guest's user snapshots, now in the set-aside copy; their rows were deleted. */
+            snapshots_set_aside?: string[];
+        };
+        SetAsideCopy: {
+            id: string;
+            guest_id: string;
+            guest_name: string;
+            /** @enum {string} */
+            kind: "vm" | "container";
+            /** @enum {string} */
+            reason: "restore";
+            backup_id?: string;
+            task_id: string;
+            /** Format: date-time */
+            set_aside_at: string;
+            pool: string;
+            dataset: string;
+            /** Format: int64 */
+            used_bytes?: number;
+            guest_exists: boolean;
+        };
+        SetAsideList: {
+            node_id?: string;
+            node_name?: string;
+            items: components["schemas"]["SetAsideCopy"][];
+            unfinished: components["schemas"]["SetAsideCopy"][];
+        };
+        SetAsideDiscardRequest: {
+            guest_id: string;
+        };
+        /** @description The result of a `guest.set_aside.discard` task. */
+        SetAsideDiscardResult: {
+            id: string;
+            guest_id: string;
+            guest_name: string;
+            dataset: string;
+            reason: string;
+            released: string[];
         };
         NodeReplicaList: {
             node_id: string;
@@ -3553,6 +3683,18 @@ export interface components {
          *     (`restore_refused`); `details.reason` says why.
          */
         RestoreRefused: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /**
+         * @description The discard was refused before anything changed
+         *     (`set_aside_refused`); `details.reason` says why.
+         */
+        SetAsideRefused: {
             headers: {
                 [name: string]: unknown;
             };
@@ -6597,6 +6739,103 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["RestoreRefused"];
             503: components["responses"]["Unavailable"];
+        };
+    };
+    listSetAside: {
+        parameters: {
+            query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The set-aside copies. */
+            200: {
+                headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetAsideList"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    discardSetAside: {
+        parameters: {
+            query?: {
+                /**
+                 * @description The node the request is about, by node ID or name (for a task, its
+                 *     `node_id`). This node's own ID or name, or no parameter, serves the
+                 *     request here; another member's forwards it (`Skep-Node` names it);
+                 *     a name or ID no member has is `404 not_found` with
+                 *     `details.reason` `unknown_node` and `details.node` the parameter
+                 *     as it was given (a client tests the reason, not the message); a
+                 *     member that cannot be forwarded to is `503 node_unreachable`.
+                 *     Every route about a node takes it but `/nodes/{id}/hardware`,
+                 *     whose path names the node. A
+                 *     create is handed over whole: the named node reserves the name and
+                 *     owns the guest. A route that names a guest takes none (the guest's
+                 *     owner serves it), nor does one that is never forwarded: `400
+                 *     invalid_request`. It is given at most once: given twice, it is
+                 *     `400 invalid_request` on every route, and so is a query string
+                 *     that cannot be parsed (such as `%zz`, or a `;` between
+                 *     parameters), whatever parameter it is in.
+                 */
+                node?: components["parameters"]["Node"];
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetAsideDiscardRequest"];
+            };
+        };
+        responses: {
+            /** @description The discard task. */
+            202: {
+                headers: {
+                    "Skep-Node": components["headers"]["SkepNode"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["SetAsideRefused"];
+            503: components["responses"]["ClusterNoQuorum"];
         };
     };
     getContainerReplication: {

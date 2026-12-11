@@ -41,7 +41,12 @@ type Options struct {
 	// MaintenanceStore before New (maintenance.go).
 	Maintenance      Maintenance
 	MaintenanceStore MaintenanceStore
-	Logger           *slog.Logger
+	// Gate, when set, may refuse a request before it is accepted, for a
+	// rule another service keeps: the backup service refuses a change to a
+	// guest whose restore over has not settled (ADR 0014 amendment 6,
+	// review fix G2). A *models.Error is audited as a denial.
+	Gate   func(ctx context.Context, req Request) error
+	Logger *slog.Logger
 	// Now defaults to time.Now. Tests replace it.
 	Now func() time.Time
 }
@@ -94,6 +99,8 @@ type Engine struct {
 	// held during the store's write. Lock order: setMaintenanceMu, then
 	// mu; never the other way round.
 	setMaintenanceMu sync.Mutex
+	// gate is Options.Gate.
+	gate func(ctx context.Context, req Request) error
 	// dequeued, when set (tests only, before Start), runs in a worker
 	// between taking a task off the queue and running it.
 	dequeued func(id string)
@@ -136,6 +143,7 @@ func New(opts Options) (*Engine, error) {
 
 		maintenance:      opts.Maintenance,
 		maintenanceStore: opts.MaintenanceStore,
+		gate:             opts.Gate,
 	}, nil
 }
 
@@ -245,6 +253,15 @@ func (e *Engine) Submit(ctx context.Context, req Request) (task Task, created bo
 	if verr != nil {
 		e.refuse(ctx, req, audit.Failure, verr)
 		return Task{}, false, verr
+	}
+	if e.gate != nil {
+		if err := e.gate(ctx, req); err != nil {
+			var me *models.Error
+			if errors.As(err, &me) {
+				e.refuse(ctx, req, audit.Denied, me)
+			}
+			return Task{}, false, err
+		}
 	}
 	id, err := ids.NewUUID()
 	if err != nil {

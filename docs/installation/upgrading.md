@@ -121,6 +121,21 @@ backups first (keep them: `-keep 50`).
   `@skep-repl-<n>`, held with the tag `skep-repl`. Remove them with
   `zfs release` and `zfs destroy` if they are not wanted.
 
+## To a 0.3 development build with restore over the original: `agent.db` migration 0008
+
+The agent adds the `set_aside` table to `agent.db` (migration 0008) at its
+first start on the new build. `skep-setup upgrade` takes the database
+backups first (keep them: `-keep 50`).
+
+- **Going back** to a build without it needs the `agent.db` backup taken
+  before the upgrade: an older agent refuses a database at a version it
+  does not know ("migrations: database is at version 8 (set_aside) but
+  this binary only knows 7; refusing to run against a newer schema").
+- Set-aside copies a host holds stay on its pools after going back; they
+  are under `<pool>/<dataset_root>/setaside`, and an older build neither
+  lists nor discards them. Discard them before going back
+  (`skepctl ha set-aside discard`), or remove them by hand afterwards.
+
 ## To a 0.3 development build with backups: `backup.directory`
 
 Nothing changes until you set `backup.directory` in `agent.json`; see
@@ -139,6 +154,14 @@ Nothing changes until you set `backup.directory` in `agent.json`; see
   check: accepted; the node's backups and restores are refused until it
   is fixed (skepctl backup list --node <this node> says why)"), and exits
   0. Fix the directory afterwards ([Backups](../administration/backups.md#health)).
+- **Set-aside copies do not stop an upgrade either.** The agent's health
+  check `set_aside` is `degraded` (not critical) while the node holds
+  copies a restore over the original set aside. `skep-setup upgrade`
+  accepts it like `backup`, alone or beside `backup` and `maintenance`,
+  prints "agent health: degraded by the set-aside check: accepted;
+  set-aside copies wait to be discarded (skepctl ha set-aside list --node
+  <this node>)", and exits 0. The upgrade never discards a copy
+  ([Set-aside copies](../administration/backups.md#set-aside-copies)).
 
 ## To step 8f-1 or later: the drain and the cluster-store backup
 
@@ -255,8 +278,9 @@ upgrade` again is safe. Meanwhile, without `skep_cluster`, an enabled
 administrator can still log in with a degraded session of at most an
 hour; everyone else gets `503 no_quorum`. After the agent's restart its
 health must be `ok`, or `degraded` only by the checks `maintenance` (a node
-in maintenance mode stays in it) and/or `backup` (the backup directory
-fails its check), none critical: upgrade prints one line for each such
+in maintenance mode stays in it), `backup` (the backup directory fails its
+check) and/or `set_aside` (set-aside copies wait to be discarded), none
+critical: upgrade prints one line for each such
 check and goes on. Any other failing check, or a critical one, is exit 4.
 Two outcomes do not stop the
 upgrade but end it with exit 4 after every step has run: a status that

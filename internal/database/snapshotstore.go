@@ -161,11 +161,17 @@ func (s *SnapshotStore) ClonesOf(ctx context.Context, snapshotIDs []string) (map
 	for _, id := range snapshotIDs {
 		args = append(args, id)
 	}
-	args = append(args, args...)
+	args = append(args, append(args, args...)...)
+	// A set-aside copy of a clone keeps its origin until it is discarded
+	// (ADR 0014 amendment 6, D11): its row names the snapshot in the
+	// definition it keeps.
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT cloned_from_snapshot_id, id, name FROM virtual_machines WHERE cloned_from_snapshot_id IN (`+marks+`)
+		SELECT cloned_from_snapshot_id, id, name, 0 FROM virtual_machines WHERE cloned_from_snapshot_id IN (`+marks+`)
 		UNION ALL
-		SELECT cloned_from_snapshot_id, id, name FROM containers WHERE cloned_from_snapshot_id IN (`+marks+`)
+		SELECT cloned_from_snapshot_id, id, name, 0 FROM containers WHERE cloned_from_snapshot_id IN (`+marks+`)
+		UNION ALL
+		SELECT json_extract(definition, '$.cloned_from_snapshot_id'), id, guest_name, 1 FROM set_aside
+			WHERE json_extract(definition, '$.cloned_from_snapshot_id') IN (`+marks+`)
 		ORDER BY 1, 3`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("database: read clones: %w", err)
@@ -173,7 +179,7 @@ func (s *SnapshotStore) ClonesOf(ctx context.Context, snapshotIDs []string) (map
 	for rows.Next() {
 		var snap string
 		var c models.SnapshotClone
-		if err := rows.Scan(&snap, &c.ID, &c.Name); err != nil {
+		if err := rows.Scan(&snap, &c.ID, &c.Name, &c.SetAside); err != nil {
 			rows.Close()
 			return nil, err
 		}

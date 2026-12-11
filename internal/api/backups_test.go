@@ -11,7 +11,7 @@ import (
 
 // V10 (D13, D14, D20): a viewer lists a node's backup files and can back
 // up or restore nothing; an operator can back up or restore nothing; an
-// administrator can; restore over the original is refused not_built.
+// administrator can. Restore over the original is setaside_test.go's.
 func TestBackupRoutesByRole(t *testing.T) {
 	e := shared(t)
 	agent := newRecAgent(fwSelf)
@@ -42,7 +42,6 @@ func TestBackupRoutesByRole(t *testing.T) {
 		}
 	}
 	for body, want := range map[string]string{
-		`{"backup_id":"` + fwBackup + `","mode":"over"}`:                    `"reason":"not_built"`,
 		`{"backup_id":"` + fwBackup + `","mode":"sideways"}`:                models.CodeInvalidRequest,
 		`{"backup_id":"x","mode":"new"}`:                                    models.CodeInvalidRequest,
 		`{"backup_id":"cccccccc-0000-4000-8000-00000000000c","mode":"new"}`: "not_found",

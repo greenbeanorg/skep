@@ -18,6 +18,8 @@ type BackupBackend interface {
 	Backups(ctx context.Context) (models.BackupList, error)
 	Backup(ctx context.Context, req models.BackupRequest) (models.Task, error)
 	Restore(ctx context.Context, req models.AgentRestoreRequest) (models.RestoreStarted, error)
+	SetAsides(ctx context.Context) (models.SetAsideList, error)
+	DiscardSetAside(ctx context.Context, id string, req models.SetAsideDiscardRequest) (models.Task, error)
 }
 
 // backupIDRE is a backup's ID: a UUID as Skep generates it.
@@ -52,8 +54,11 @@ func (h *handler) auditBackup(r *http.Request, action, resourceType, id string, 
 		switch {
 		case errors.As(err, &me):
 			details["error_code"] = me.Code
+			if reason, ok := me.Details["reason"]; ok {
+				details["reason"] = reason
+			}
 			if me.Code == models.CodeBackupRefused || me.Code == models.CodeRestoreRefused || me.Code == models.CodeVMNameTaken ||
-				me.Code == models.CodeContainerNameTaken {
+				me.Code == models.CodeContainerNameTaken || me.Code == models.CodeSetAsideRefused {
 				e.Outcome = audit.Denied
 			}
 		case errors.Is(err, models.ErrNotFound):
@@ -140,10 +145,10 @@ func (h *handler) restoreBackup(w http.ResponseWriter, r *http.Request) {
 	case !backupIDRE.MatchString(req.BackupID):
 		fail(models.Invalid("backup_id must be a backup's ID"))
 		return
-	case req.Mode == models.RestoreOver:
-		fail(models.RestoreRefused(models.ReasonNotBuilt, "restore over the original comes with a later build", nil))
+	case req.Mode == models.RestoreOver && (req.Name != "" || req.Pool != ""):
+		fail(models.Invalid("a restore over the original takes no name or pool: the guest is the one the backup was made from, in its pool"))
 		return
-	case req.Mode != models.RestoreNew:
+	case req.Mode != models.RestoreNew && req.Mode != models.RestoreOver:
 		fail(models.Invalid(`mode must be "new" or "over"`))
 		return
 	case h.backups == nil:
@@ -179,6 +184,10 @@ func (h *handler) restoreBackup(w http.ResponseWriter, r *http.Request) {
 		perm = auth.PermContainerWrite
 	}
 	if !h.requireAlso(w, r, http.MethodPost, "/backups/restore", perm) {
+		return
+	}
+	if req.Mode == models.RestoreOver {
+		h.restoreOver(w, r, req, *item, d, fail)
 		return
 	}
 	name := req.Name

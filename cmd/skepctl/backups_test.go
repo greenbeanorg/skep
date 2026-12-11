@@ -25,7 +25,7 @@ func TestBackupCommandsParse(t *testing.T) {
 		}
 	}
 	out.Reset()
-	if err := run(context.Background(), []string{"backup", "help"}, e); err != nil || !strings.Contains(out.String(), "--over is\nrefused") {
+	if err := run(context.Background(), []string{"backup", "help"}, e); err != nil || !strings.Contains(out.String(), "not destroyed") {
 		t.Errorf("help: %v %q", err, out.String())
 	}
 }

@@ -71,6 +71,9 @@ type Backup interface {
 	// made on the restore's temporary tree, children first, each by its
 	// own name; one that is gone is not an error (review fix K1).
 	DropRestoringSnapshots(ctx context.Context, pool string, o Owner, taskID, backupID string) error
+	// ReceiveOver is ReceiveRestoring for a restore over the original: the
+	// guest's own dataset must exist beside the temporary tree.
+	ReceiveOver(ctx context.Context, pool string, o Owner, taskID, rel, kind, diskID string, r io.Reader) error
 	// FinishRestore sets the guest's own properties on the temporary tree
 	// and renames it into place; a jail is mounted.
 	FinishRestore(ctx context.Context, pool string, o Owner, taskID string) ([]Dataset, error)
@@ -85,6 +88,27 @@ type Backup interface {
 	// RootMounts lists the mount points of every mounted dataset under
 	// each allow-listed pool's <root>.
 	RootMounts(ctx context.Context) ([]string, error)
+
+	// Set-aside copies (amendment 6, setaside.go). SetAsidePlace says
+	// whether the guest's place and the copy name each hold a dataset.
+	SetAsidePlace(ctx context.Context, pool string, o Owner, name string) (guest, copy bool, err error)
+	// GuestClones names every clone of a snapshot of the guest's datasets.
+	GuestClones(ctx context.Context, pool string, o Owner) ([]string, error)
+	// SetAsideGuest renames the stopped guest's tree to the copy's name
+	// (a jail unmounted first) and protects it; it returns the dataset.
+	SetAsideGuest(ctx context.Context, pool string, o Owner, name string) (string, error)
+	// ProtectSetAside sets a replica's protection on the copy again.
+	ProtectSetAside(ctx context.Context, pool string, o Owner, name string) error
+	// UndoSetAside gives the copy the guest's own properties and renames
+	// it back into the guest's empty place; a jail is mounted.
+	UndoSetAside(ctx context.Context, pool string, o Owner, name string) error
+	// MountGuest mounts a jail's root where it belongs.
+	MountGuest(ctx context.Context, pool string, o Owner) error
+	// DiscardSetAside destroys the copy: Skep's holds released first,
+	// another hold refused (held), a clone refused (has_clones).
+	DiscardSetAside(ctx context.Context, pool string, o Owner, name string) ([]string, error)
+	// SetAsideUsed is the copy's used, in bytes.
+	SetAsideUsed(ctx context.Context, pool, name string) (int64, error)
 }
 
 // BackupSnapshotName is skep-backup-<id>.
@@ -316,6 +340,18 @@ func (h *host) PrepareRestore(ctx context.Context, pool, kind string) error {
 
 // ReceiveRestoring implements Backup.
 func (h *host) ReceiveRestoring(ctx context.Context, pool string, o Owner, taskID, rel, kind, diskID string, r io.Reader) error {
+	return h.receiveRestoring(ctx, pool, o, taskID, rel, kind, diskID, r, false)
+}
+
+// ReceiveOver implements Backup.
+func (h *host) ReceiveOver(ctx context.Context, pool string, o Owner, taskID, rel, kind, diskID string, r io.Reader) error {
+	return h.receiveRestoring(ctx, pool, o, taskID, rel, kind, diskID, r, true)
+}
+
+// receiveRestoring receives one part into the temporary tree; over says
+// that the guest's own dataset must exist (a restore over the original),
+// else it must not.
+func (h *host) receiveRestoring(ctx context.Context, pool string, o Owner, taskID, rel, kind, diskID string, r io.Reader, over bool) error {
 	sr, err := h.stream()
 	if err != nil {
 		return err
@@ -342,12 +378,17 @@ func (h *host) ReceiveRestoring(ctx context.Context, pool string, o Owner, taskI
 	if err := h.zfsLoaded(); err != nil {
 		return err
 	}
-	for _, name := range []string{final, ds} {
-		if list, err := h.listDatasets(ctx, name, false); err != nil {
-			return err
-		} else if len(list) > 0 {
-			return fmt.Errorf("hostops: refusing to receive into %s: %s exists", ds, name)
-		}
+	if list, err := h.listDatasets(ctx, final, false); err != nil {
+		return err
+	} else if over && len(list) == 0 {
+		return fmt.Errorf("hostops: refusing to receive into %s: the guest's %s does not exist", ds, final)
+	} else if !over && len(list) > 0 {
+		return fmt.Errorf("hostops: refusing to receive into %s: %s exists", ds, final)
+	}
+	if list, err := h.listDatasets(ctx, ds, false); err != nil {
+		return err
+	} else if len(list) > 0 {
+		return fmt.Errorf("hostops: refusing to receive into %s: %s exists", ds, ds)
 	}
 	if rel != "" {
 		if _, err := h.restoringTree(ctx, top, o, false); err != nil {
@@ -451,21 +492,8 @@ func (h *host) FinishRestore(ctx context.Context, pool string, o Owner, taskID s
 	if err != nil {
 		return nil, err
 	}
-	for _, d := range list {
-		var cmds [][]string
-		switch {
-		case d.Type == "volume":
-			cmds = [][]string{{"set", "volmode=dev"}, {"inherit", "readonly"}}
-		case o.Kind == OwnerContainer:
-			cmds = [][]string{{"inherit", "exec"}, {"inherit", "setuid"}, {"inherit", "devices"}, {"set", "readonly=off"}, {"set", "canmount=on"}}
-		default:
-			cmds = [][]string{{"inherit", "exec"}, {"inherit", "setuid"}, {"inherit", "devices"}, {"inherit", "readonly"}}
-		}
-		for _, c := range cmds {
-			if _, err := h.run.Run(ctx, zfsBinary, append(c, d.Name)...); err != nil {
-				return nil, err
-			}
-		}
+	if err := h.guestProps(ctx, o.Kind, list); err != nil {
+		return nil, err
 	}
 	if existing, err := h.listDatasets(ctx, final, false); err != nil {
 		return nil, err
@@ -475,24 +503,8 @@ func (h *host) FinishRestore(ctx context.Context, pool string, o Owner, taskID s
 	if _, err := h.run.Run(ctx, zfsBinary, "rename", top, final); err != nil {
 		return nil, err
 	}
-	if o.Kind == OwnerContainer {
-		mp, err := h.jailsMount(ctx, pool)
-		if err != nil {
-			return nil, err
-		}
-		mounted, got, err := h.mountInfo(ctx, final)
-		if err == nil && !mounted {
-			_, err = h.run.Run(ctx, zfsBinary, "mount", final)
-			if err == nil {
-				mounted, got, err = h.mountInfo(ctx, final)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-		if want := filepath.Join(mp, o.ID); !mounted || got != want {
-			return nil, storageUnavailable("the jail dataset " + final + " is not mounted at " + want)
-		}
+	if err := h.MountGuest(ctx, pool, o); err != nil {
+		return nil, err
 	}
 	return h.listDatasets(ctx, final, true)
 }

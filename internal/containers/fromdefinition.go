@@ -19,8 +19,12 @@ import (
 // this node), started_once kept (the tree may have run code), and the jail
 // stopped and not provisioned. The hostname is the definition's: it is in
 // the tree.
-// The ID comes from NewContainerID: its interface prefix must be free.
-func FromDefinition(src models.Container, id, name, pool string, now time.Time) (models.Container, error) {
+// The ID comes from NewContainerID: its interface prefix must be free. A
+// restore over the original (ADR 0014 amendment 6, D8) passes the jail's
+// own ID and its present NICs' MAC addresses, in slot order, as keep: the
+// definition's NIC in the same position takes that address; a NIC beyond
+// them gets a new one. A new guest passes no keep.
+func FromDefinition(src models.Container, id, name, pool string, now time.Time, keep []string) (models.Container, error) {
 	if !models.ValidGuestName(name) || pool == "" || !hostops.ValidID(id) {
 		return models.Container{}, errors.New("containers: a definition needs a valid ID, name and pool")
 	}
@@ -29,12 +33,15 @@ func FromDefinition(src models.Container, id, name, pool string, now time.Time) 
 		DesiredState: models.ContainerStopped, State: models.ContainerUnknown, NICs: []models.ContainerNIC{},
 		CreatedAt: now.UTC(), UpdatedAt: now.UTC()}
 	var err error
-	for _, n := range src.NICs {
+	for i, n := range src.NICs {
 		nic := models.ContainerNIC{Slot: n.Slot, Bridge: n.Bridge, Interface: n.Interface, IPv4: n.IPv4}
 		if nic.ID, err = ids.NewUUID(); err != nil {
 			return models.Container{}, err
 		}
-		for nic.MACAddress == "" || nic.MACAddress == n.MACAddress {
+		if i < len(keep) {
+			nic.MACAddress = keep[i]
+		}
+		for nic.MACAddress == "" || (i >= len(keep) && nic.MACAddress == n.MACAddress) {
 			if nic.MACAddress, err = newMAC(); err != nil {
 				return models.Container{}, err
 			}

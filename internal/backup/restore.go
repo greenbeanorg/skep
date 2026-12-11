@@ -31,6 +31,10 @@ type restorePayload struct {
 	// DiskIDs are the new disks' IDs by role.
 	DiskIDs map[string]string `json:"disk_ids,omitempty"`
 	Dropped []string          `json:"media_dropped,omitempty"`
+	// Mode is RestoreOver for a restore over the original (amendment 6),
+	// whose NewRows are the rows it writes (overRows).
+	Mode    string          `json:"mode,omitempty"`
+	NewRows json.RawMessage `json:"new_rows,omitempty"`
 }
 
 func validateRestore(raw json.RawMessage) error {
@@ -80,10 +84,14 @@ func (s *Service) Restore(ctx context.Context, who Caller, req models.AgentResto
 		return refuse(models.Invalid("invalid backup ID"))
 	case req.Kind != hostops.OwnerVM && req.Kind != hostops.OwnerContainer:
 		return refuse(models.Invalid("kind must be vm or container"))
-	case !models.ValidGuestName(req.Name):
-		return refuse(models.Invalid("the name is not a valid guest name"))
+	case req.Mode != "" && req.Mode != models.RestoreNew && req.Mode != models.RestoreOver:
+		return refuse(models.Invalid(`mode must be "new" or "over"`))
 	case s.o.Ops.Backup == nil:
 		return refuse(refusedRestore(models.ReasonInvalid, "restores are not available on this host", nil))
+	case req.Mode == models.RestoreOver:
+		return s.restoreOver(ctx, treq, refuse, req)
+	case !models.ValidGuestName(req.Name):
+		return refuse(models.Invalid("the name is not a valid guest name"))
 	}
 	d, err := s.open()
 	if err != nil {
@@ -130,7 +138,7 @@ func (s *Service) Restore(ctx context.Context, who Caller, req models.AgentResto
 	now := s.o.Now().UTC()
 	switch h.Kind {
 	case hostops.OwnerVM:
-		row, dropped, err := vm.FromDefinition(*def.VM, req.Name, pool, s.o.NodeID, now)
+		row, dropped, err := vm.FromDefinition(*def.VM, "", req.Name, pool, s.o.NodeID, now, nil)
 		if err != nil {
 			return refuse(err)
 		}
@@ -146,7 +154,7 @@ func (s *Service) Restore(ctx context.Context, who Caller, req models.AgentResto
 		if err != nil {
 			return refuse(err)
 		}
-		row, err := containers.FromDefinition(*def.Container, id, req.Name, pool, now)
+		row, err := containers.FromDefinition(*def.Container, id, req.Name, pool, now, nil)
 		if err != nil {
 			return refuse(err)
 		}
@@ -205,6 +213,9 @@ func (s *Service) runRestore(ctx context.Context, task tasks.Task, report tasks.
 	var p restorePayload
 	if err := json.Unmarshal(task.Payload, &p); err != nil {
 		return nil, err
+	}
+	if p.Mode == models.RestoreOver {
+		return s.runOver(ctx, task, report, p)
 	}
 	sess, err := s.register(p.GuestID, task.ID, refusedRestore)
 	if err != nil {
@@ -351,6 +362,14 @@ func (s *Service) verify(ctx context.Context, d *Dir, p restorePayload) (Header,
 // receive reads the file again and receives each part into the
 // temporary tree; the reader checks every checksum again.
 func (s *Service) receive(ctx context.Context, d *Dir, p restorePayload, owner hostops.Owner, taskID string, report tasks.Reporter) ([]models.BackupDataset, error) {
+	return s.receiveWith(ctx, d, p, owner, taskID, report, s.o.Ops.Backup.ReceiveRestoring)
+}
+
+// receiveFunc is ReceiveRestoring or ReceiveOver.
+type receiveFunc func(ctx context.Context, pool string, o hostops.Owner, taskID, rel, kind, diskID string, r io.Reader) error
+
+func (s *Service) receiveWith(ctx context.Context, d *Dir, p restorePayload, owner hostops.Owner, taskID string, report tasks.Reporter,
+	recv receiveFunc) ([]models.BackupDataset, error) {
 	r, closeAll, err := openBackup(d, p)
 	if err != nil {
 		return nil, failure(err)
@@ -373,7 +392,7 @@ func (s *Service) receive(ctx context.Context, d *Dir, p restorePayload, owner h
 		}
 		report.Progress("receiving "+ph.Role, map[string]any{"part": i + 1, "parts": len(r.Header().Datasets)})
 		cr := &countReader{r: ctxReader{ctx, part}}
-		if err := s.o.Ops.Backup.ReceiveRestoring(ctx, p.Pool, owner, taskID, RelOf(ph.Role), ph.Type, diskID, cr); err != nil {
+		if err := recv(ctx, p.Pool, owner, taskID, RelOf(ph.Role), ph.Type, diskID, cr); err != nil {
 			if fe := (*FormatError)(nil); errors.As(err, &fe) {
 				return nil, failure(formatRefusal(err))
 			}

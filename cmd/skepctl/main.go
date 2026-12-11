@@ -127,6 +127,12 @@ Backups:
   backup list [--node NODE]                  the backup files a node's directory holds
   backup restore BACKUP_ID --node NODE [--name NAME] [--pool POOL]
                                              restore a backup as a new guest; see "skepctl backup"
+  backup restore BACKUP_ID --node NODE --over
+                                             restore it over the stopped original (asks for its name)
+
+Set-aside copies:
+  ha set-aside list [--node NODE]            a node's set-aside copies of guests
+  ha set-aside discard ID --node NODE        destroy one (asks for the guest ID)
 
 Every command takes --server; without it, the server of the last login is used.
 NODE is another node of the cluster, by node ID or name, which the server asks
@@ -162,6 +168,8 @@ func run(ctx context.Context, args []string, e env) error {
 		return cmdBackup(ctx, args[1:], e)
 	case "replica":
 		return cmdReplica(ctx, args[1:], e)
+	case "ha":
+		return cmdHA(ctx, args[1:], e)
 	case "version", "-version", "--version":
 		fmt.Fprintln(e.stdout, "skepctl", version.Get())
 		return nil

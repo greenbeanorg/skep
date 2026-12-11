@@ -89,7 +89,25 @@ func (a *recAgent) Backup(ctx context.Context, req models.BackupRequest) (models
 func (a *recAgent) Restore(ctx context.Context, req models.AgentRestoreRequest) (models.RestoreStarted, error) {
 	a.rec(ctx, "Restore", req.BackupID)
 	id, _ := ids.NewUUID()
+	if req.Mode == models.RestoreOver {
+		return models.RestoreStarted{Task: a.task(models.TaskGuestRestore, fwGuest), GuestID: fwGuest, Kind: req.Kind, Name: "rb-vm", Pool: "tank",
+			Mode: models.RestoreOver, SetAsideID: id}, nil
+	}
 	return models.RestoreStarted{Task: a.task(models.TaskGuestRestore, id), GuestID: id, Kind: req.Kind, Name: req.Name, Pool: "tank"}, nil
+}
+
+// fwSetAside is the one set-aside copy recAgent's node holds.
+const fwSetAside = "aaaaaaaa-0000-4000-8000-00000000000a"
+
+func (a *recAgent) SetAsides(ctx context.Context) (models.SetAsideList, error) {
+	a.rec(ctx, "SetAsides", "")
+	return models.SetAsideList{NodeID: a.node, Items: []models.SetAsideCopy{{ID: fwSetAside, GuestID: fwGuest, GuestName: "rb-vm", Kind: "vm",
+		Reason: models.SetAsideRestore, Dataset: "tank/skep/setaside/" + fwGuest + "-20261210T160000Z"}}, Unfinished: []models.SetAsideCopy{}}, nil
+}
+
+func (a *recAgent) DiscardSetAside(ctx context.Context, id string, req models.SetAsideDiscardRequest) (models.Task, error) {
+	a.rec(ctx, "DiscardSetAside", id)
+	return a.task(models.TaskSetAsideDiscard, id), nil
 }
 
 func (a *recAgent) task(typ, id string) models.Task {
@@ -620,13 +638,15 @@ func TestEveryRouteAcrossThreeNodes(t *testing.T) {
 		// a restore reads the node's list first.
 		"POST /vms/{id}/backups": "VM", "POST /containers/{id}/backups": "Container",
 		"GET /backups": "Backups", "POST /backups/restore": "Backups",
+		"GET /ha/set-aside": "SetAsides", "POST /ha/set-aside/{id}/discard": "DiscardSetAside",
 	}
 	bodies := map[string]string{
 		"POST /vms/{id}/actions": `{"action":"stop"}`, "POST /containers/{id}/actions": `{"action":"stop"}`,
 		"POST /vms/{id}/clone": `{"name":"cl-vm"}`, "POST /containers/{id}/clone": `{"name":"cl-ct"}`,
 		"POST /vms": `{"name":"new-vm"}`, "POST /containers": `{"name":"new-ct","template_id":"x"}`,
 		"PUT /vms/{id}/replication": `{"target":"langrishe"}`, "PUT /containers/{id}/replication": `{"target":"langrishe"}`,
-		"POST /backups/restore": `{"backup_id":"` + fwBackup + `","mode":"new"}`,
+		"POST /backups/restore":           `{"backup_id":"` + fwBackup + `","mode":"new"}`,
+		"POST /ha/set-aside/{id}/discard": `{"guest_id":"` + fwGuest + `"}`,
 	}
 	for _, rt := range newHandler(Options{}).routes() {
 		if !rt.fwd || rt.path == consolePath { // a stream: console_forward_test.go

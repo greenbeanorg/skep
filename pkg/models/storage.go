@@ -109,6 +109,9 @@ const CodeSnapshotNotProvisioned = "snapshot_not_provisioned"
 type SnapshotClone struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// SetAside marks a set-aside copy (ID the copy's, Name its guest's):
+	// it keeps its origin until it is discarded (ADR 0014 amendment 6).
+	SetAside bool `json:"set_aside,omitempty"`
 }
 
 // SnapshotObserved is what the agent last saw of a snapshot in ZFS.

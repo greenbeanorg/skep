@@ -17,7 +17,7 @@ func TestFromDefinitionContainer(t *testing.T) {
 		NICs: []models.ContainerNIC{{ID: "n0", Slot: 0, Bridge: "bridge1", MACAddress: "02:00:00:00:00:01", Interface: "vnet0",
 			IPv4: models.ContainerIPv4{Mode: "static", Address: "192.0.2.10/24"}, HostInterface: "epair3a"}}}
 	id := "bbbbbbbb-1111-4222-8333-444444444444"
-	got, err := FromDefinition(src, id, "j1-copy", "tank", time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC))
+	got, err := FromDefinition(src, id, "j1-copy", "tank", time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func TestFromDefinitionContainer(t *testing.T) {
 		n[0].IPv4.Address != "192.0.2.10/24" || n[0].Interface != "vnet0" || n[0].HostInterface != "" {
 		t.Fatalf("NICs %+v", n)
 	}
-	if _, err := FromDefinition(src, "x", "j", "tank", time.Now()); err == nil {
+	if _, err := FromDefinition(src, "x", "j", "tank", time.Now(), nil); err == nil {
 		t.Error("a bad ID accepted")
 	}
 }

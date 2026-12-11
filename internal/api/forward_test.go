@@ -164,6 +164,8 @@ var (
 		"GET /replicas", "DELETE /replicas/{guest_id}",
 		// A node's backup files and a restore (step 9a-3a, D13, D14).
 		"GET /backups", "POST /backups/restore",
+		// A node's set-aside copies (ADR 0014 amendment 6, D14, D17).
+		"GET /ha/set-aside", "POST /ha/set-aside/{id}/discard",
 	}
 	d1Path = []string{"GET /nodes/{id}/hardware"}
 )
@@ -179,7 +181,7 @@ func TestRouteScopes(t *testing.T) {
 			want[k] = sc
 		}
 	}
-	if len(want) != 52 { // 8 + 9 + 15 new, the six of step 8e-1, the hardware route, the console, six replication routes, two replica routes, four backup routes
+	if len(want) != 54 { // 8 + 9 + 15 new, the six of step 8e-1, the hardware route, the console, six replication routes, two replica routes, four backup routes, two set-aside routes
 		t.Fatalf("%d routes listed", len(want))
 	}
 	nodeHandler, recv, _, _ := nodeRig(t, shared(t), true)
@@ -554,7 +556,7 @@ func TestNodeHandlerWithoutQuorum(t *testing.T) {
 			}
 		}
 	}
-	if needs != 23 { // with the four replication writes (step 9a-2b), the replica discard (step 9a-2c) and the restore (step 9a-3a)
+	if needs != 24 { // with the four replication writes (step 9a-2b), the replica discard (step 9a-2c), the restore (step 9a-3a) and the set-aside discard (amendment 6)
 		t.Errorf("%d forwardable routes need quorum", needs)
 	}
 	for _, c := range []struct {
@@ -624,7 +626,7 @@ func TestOriginGateOnForwardableRoutes(t *testing.T) {
 			gated = append(gated, rt)
 		}
 	}
-	if len(gated) != 23 { // with the four replication writes (step 9a-2b), the replica discard (step 9a-2c) and the restore (step 9a-3a)
+	if len(gated) != 24 { // with the four replication writes (step 9a-2b), the replica discard (step 9a-2c), the restore (step 9a-3a) and the set-aside discard (amendment 6)
 		t.Fatalf("%d routes", len(gated))
 	}
 	// With quorum and a normal session each is forwarded.

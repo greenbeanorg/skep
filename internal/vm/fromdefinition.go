@@ -16,7 +16,12 @@ import (
 // MAC addresses, bridges as in the definition, install media dropped (and
 // named), the clone source empty, and the VM stopped and not provisioned.
 // It returns the new rows and the media dropped.
-func FromDefinition(src models.VM, name, pool, nodeID string, now time.Time) (models.VM, []string, error) {
+//
+// A restore over the original (ADR 0014 amendment 6, D8) passes the
+// guest's own ID as id and its present NICs' MAC addresses, in slot order,
+// as keep: the definition's NIC in the same position takes that address;
+// a NIC beyond them gets a new one. A new guest passes id "" and no keep.
+func FromDefinition(src models.VM, id, name, pool, nodeID string, now time.Time, keep []string) (models.VM, []string, error) {
 	if !models.ValidGuestName(name) || pool == "" || !hostops.ValidID(nodeID) {
 		return models.VM{}, nil, errors.New("vm: a definition needs a valid name, a pool and a node")
 	}
@@ -24,8 +29,12 @@ func FromDefinition(src models.VM, name, pool, nodeID string, now time.Time) (mo
 		MemoryBytes: src.MemoryBytes, Firmware: src.Firmware, Config: src.Config, DesiredState: models.VMStopped,
 		CreatedAt: now.UTC(), UpdatedAt: now.UTC(), Disks: []models.VMDisk{}, NICs: []models.VMNIC{}}
 	var err error
-	if out.ID, err = ids.NewUUID(); err != nil {
-		return models.VM{}, nil, err
+	if out.ID = id; id == "" {
+		if out.ID, err = ids.NewUUID(); err != nil {
+			return models.VM{}, nil, err
+		}
+	} else if !hostops.ValidID(id) {
+		return models.VM{}, nil, errors.New("vm: invalid VM ID")
 	}
 	var dropped []string
 	for _, d := range src.Disks {
@@ -43,12 +52,15 @@ func FromDefinition(src models.VM, name, pool, nodeID string, now time.Time) (mo
 		}
 		out.Disks = append(out.Disks, disk)
 	}
-	for _, n := range src.NICs {
+	for i, n := range src.NICs {
 		nic := models.VMNIC{Slot: n.Slot, Model: n.Model, Bridge: n.Bridge}
 		if nic.ID, err = ids.NewUUID(); err != nil {
 			return models.VM{}, nil, err
 		}
-		for nic.MACAddress == "" || nic.MACAddress == n.MACAddress {
+		if i < len(keep) {
+			nic.MACAddress = keep[i]
+		}
+		for nic.MACAddress == "" || (i >= len(keep) && nic.MACAddress == n.MACAddress) {
 			if nic.MACAddress, err = newMAC(); err != nil {
 				return models.VM{}, nil, err
 			}

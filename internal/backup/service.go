@@ -27,7 +27,10 @@ const (
 	MaxBackups      = 2
 	MaxRestores     = 1
 	// CheckEvery is the directory check's period in the background (D3).
-	CheckEvery     = 10 * time.Minute
+	CheckEvery = 10 * time.Minute
+	// SettleEvery is how often the pending set-aside rows are settled
+	// again (review fix F1).
+	SettleEvery    = time.Minute
 	endTimeout     = 2 * time.Minute
 	cleanupTimeout = 2 * time.Minute
 )
@@ -36,6 +39,7 @@ const (
 // (database.VMStore, database.ContainerStore).
 type VMRows interface {
 	InsertTx(ctx context.Context, tx *sql.Tx, vm models.VM, datasetRoot string) error
+	ReplaceTx(ctx context.Context, tx *sql.Tx, vm models.VM, datasetRoot string) error
 	SetProvisioned(ctx context.Context, id string, at time.Time) error
 	Delete(ctx context.Context, id string) error
 }
@@ -43,6 +47,7 @@ type VMRows interface {
 // ContainerRows is the container store a restore writes.
 type ContainerRows interface {
 	InsertTx(ctx context.Context, tx *sql.Tx, nodeID string, c models.Container) error
+	ReplaceTx(ctx context.Context, tx *sql.Tx, nodeID string, c models.Container) error
 	SetProvisioned(ctx context.Context, id string, at time.Time) error
 	Delete(ctx context.Context, id string) error
 }
@@ -66,8 +71,22 @@ type Options struct {
 	Bridges []string
 	// Checker checks the directory; the zero value is HostChecker.
 	Checker Checker
-	Now     func() time.Time
-	Logger  *slog.Logger
+	// Restore over the original (amendment 6). SetAsides is the set_aside
+	// table; Snapshots the guests' snapshot rows; Guard the agent's guard
+	// of a guest (it ends and keeps off its replication and backups, as
+	// for a delete); Active says whether a guest runs; History reads a
+	// guest's guest.replicate tasks. Without SetAsides or Guard a restore
+	// over is refused.
+	SetAsides SetAsideRows
+	Snapshots SnapshotRows
+	Guard     func(ctx context.Context, guestID string, actor models.TaskActor) (release func(), err error)
+	Active    func(ctx context.Context, kind, id string) (running bool, state string, err error)
+	History   replication.History
+	// SettleEvery is how often CheckLoop settles the pending set-aside
+	// rows (review fix F1); zero is SettleEvery.
+	SettleEvery time.Duration
+	Now         func() time.Time
+	Logger      *slog.Logger
 }
 
 // Caller is who asked, for the task and the audit log.
@@ -86,7 +105,11 @@ type Service struct {
 	// delete, rollback and disk change of a guest in progress (D11).
 	sessions  map[string]*session
 	exclusive map[string]int
-	last      models.DirectoryCheck
+	// settling marks the guests whose pending set-aside row a pass is
+	// settling; logged keeps each pending row's last logged outcome.
+	settling map[string]bool
+	logged   map[string]string
+	last     models.DirectoryCheck
 }
 
 type session struct {
@@ -106,7 +129,8 @@ func New(o Options) *Service {
 		o.Checker = HostChecker
 	}
 	return &Service{o: o, log: o.Logger, backups: map[string]string{}, restores: map[string]string{},
-		sessions: map[string]*session{}, exclusive: map[string]int{}, last: models.DirectoryCheck{Directory: o.Directory, OK: o.Directory == ""}}
+		sessions: map[string]*session{}, exclusive: map[string]int{}, settling: map[string]bool{}, logged: map[string]string{},
+		last: models.DirectoryCheck{Directory: o.Directory, OK: o.Directory == ""}}
 }
 
 // Definitions are the two task types.
@@ -114,6 +138,7 @@ func (s *Service) Definitions() []tasks.Definition {
 	return []tasks.Definition{
 		{Type: models.TaskGuestBackup, Cancellable: true, Timeout: 24 * time.Hour, Validate: validateBackup, Run: s.runBackup},
 		{Type: models.TaskGuestRestore, Cancellable: true, Timeout: 24 * time.Hour, Validate: validateRestore, Run: s.runRestore},
+		{Type: models.TaskSetAsideDiscard, Timeout: time.Hour, Validate: validateDiscard, Run: s.runDiscard},
 	}
 }
 
@@ -144,19 +169,30 @@ func (s *Service) Check() {
 	}
 }
 
-// CheckLoop runs the check every CheckEvery until ctx ends.
+// CheckLoop runs the directory check every CheckEvery (when a directory
+// is configured) and settles the pending set-aside rows every SettleEvery
+// (review fix F1), until ctx ends.
 func (s *Service) CheckLoop(ctx context.Context) {
-	if s.o.Directory == "" {
-		return
+	every := s.o.SettleEvery
+	if every <= 0 {
+		every = SettleEvery
 	}
-	t := time.NewTicker(CheckEvery)
-	defer t.Stop()
+	settle := time.NewTicker(every)
+	defer settle.Stop()
+	var check <-chan time.Time
+	if s.o.Directory != "" {
+		t := time.NewTicker(CheckEvery)
+		defer t.Stop()
+		check = t.C
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-check:
 			s.Check()
+		case <-settle.C:
+			s.SweepSetAside(ctx)
 		}
 	}
 }
@@ -319,7 +355,7 @@ func (s *Service) Backup(ctx context.Context, who Caller, req models.BackupReque
 	if s.o.Ops.Backup == nil {
 		return refuse(models.BackupRefused(models.ReasonInvalid, "backups are not available on this host", nil))
 	}
-	if _, _, err := s.backupable(ctx, req); err != nil {
+	if _, _, err := s.backupable(ctx, req, refuseBackup); err != nil {
 		return refuse(err)
 	}
 	d, err := s.open()
@@ -345,8 +381,8 @@ func (s *Service) Backup(ctx context.Context, who Caller, req models.BackupReque
 
 // backupable loads the guest and refuses it as replication does (A5,
 // B7.1): a directory pool, no ZFS disk, several pools, encryption.
-func (s *Service) backupable(ctx context.Context, req models.BackupRequest) (replication.Definition, string, error) {
-	def, pool, err := replication.Load(ctx, s.o.Ops, s.o.Guests, req.Kind, req.GuestID, refuseBackup)
+func (s *Service) backupable(ctx context.Context, req models.BackupRequest, r replication.Refusals) (replication.Definition, string, error) {
+	def, pool, err := replication.Load(ctx, s.o.Ops, s.o.Guests, req.Kind, req.GuestID, r)
 	if err != nil {
 		return def, pool, err
 	}
@@ -354,7 +390,7 @@ func (s *Service) backupable(ctx context.Context, req models.BackupRequest) (rep
 	if err != nil {
 		return def, pool, err
 	}
-	return def, pool, replication.CheckUnencrypted(tree, refuseBackup)
+	return def, pool, replication.CheckUnencrypted(tree, r)
 }
 
 // failure turns a refusal into the task's failure.
@@ -390,6 +426,9 @@ func (s *Service) Sweep(ctx context.Context) {
 	if s.o.Ops.Backup == nil {
 		return
 	}
+	// An unfinished restore over the original first (amendment 6, D7):
+	// its rules decide from the datasets as the crash left them.
+	s.SweepSetAside(ctx)
 	live := func(id string) bool {
 		t, err := s.o.Engine.Get(ctx, id)
 		return err == nil && !t.Status.Terminal()

@@ -235,3 +235,63 @@ func TestUpgradeAcceptsHealthDegradedByBackupAlone(t *testing.T) {
 		t.Fatalf("output:\n%s", out.String())
 	}
 }
+
+// healthSetAsideLine is what upgrade prints when it accepts a health that
+// is degraded by the set-aside check (ADR 0014 amendment 6, D16), on star.
+const healthSetAsideLine = "  agent health: degraded by the set-aside check: accepted; set-aside copies wait to be discarded " +
+	"(skepctl ha set-aside list --node star)\n"
+
+// D16 and V8 (step 9a-3b), written first and seen to fail on 3316b9d: an
+// upgrade whose agent health is degraded by set_aside alone, or with
+// backup and maintenance, ends 0 with one line each; set_aside with any
+// other check, or critical, is exit 4 (UpgradeIncomplete).
+func TestUpgradeAcceptsHealthDegradedBySetAside(t *testing.T) {
+	run := func(t *testing.T, problems ...HealthProblem) (string, error) {
+		u, h := newUpgrade(t)
+		h.importState, h.importTo = "pending", "done"
+		n := 0
+		u.Agent = seqAgent{builds: []string{"0.1.0+dd7a8b6", "0.1.1+abc1234"}, n: &n, health: models.HealthDegraded, problems: problems}
+		u.Hostname = func() (string, error) { return "star", nil }
+		var out strings.Builder
+		u.Out = &out
+		err := u.Upgrade(context.Background())
+		return out.String(), err
+	}
+	sa := HealthProblem{Name: models.CheckSetAside}
+	for _, c := range []struct {
+		name     string
+		problems []HealthProblem
+		lines    []string
+	}{
+		{"set_aside alone", []HealthProblem{sa}, []string{healthSetAsideLine}},
+		{"set_aside, backup and maintenance", []HealthProblem{{Name: models.CheckBackup}, {Name: models.CheckMaintenance}, sa},
+			[]string{healthBackupLine, healthMaintenanceLine, healthSetAsideLine}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out, err := run(t, c.problems...)
+			if err != nil {
+				t.Fatalf("err %v\n%s", err, out)
+			}
+			for _, l := range c.lines {
+				if strings.Count(out, l) != 1 {
+					t.Fatalf("want once %q in:\n%s", l, out)
+				}
+			}
+		})
+	}
+	for _, c := range []struct {
+		name     string
+		problems []HealthProblem
+	}{
+		{"set_aside and another check", []HealthProblem{sa, {Name: models.CheckAuditArchive}}},
+		{"a critical set_aside check", []HealthProblem{{Name: models.CheckSetAside, Critical: true}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out, err := run(t, c.problems...)
+			var inc *UpgradeIncomplete
+			if !errors.As(err, &inc) || strings.Contains(out, "agent health: degraded") {
+				t.Fatalf("err %T %v:\n%s", err, err, out)
+			}
+		})
+	}
+}

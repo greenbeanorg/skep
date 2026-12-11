@@ -125,6 +125,9 @@ var Operations = []Operation{
 	{"backups-list", http.MethodGet, "/backups", true, true, partBackups},
 	{"backup-create", http.MethodPost, "/backups", true, true, partBackups},
 	{"backup-restore", http.MethodPost, "/backups/restore", true, true, partBackups},
+	// Set-aside copies (ADR 0014 amendment 6): open as the backups are.
+	{"set-aside-list", http.MethodGet, "/set-aside", true, true, partBackups},
+	{"set-aside-discard", http.MethodPost, "/set-aside/{id}/discard", true, true, partBackups},
 }
 
 // EngineBackend is the task engine's drain, its maintenance mode and its

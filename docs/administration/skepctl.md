@@ -83,6 +83,10 @@ skepctl vm backup create VM [--node NODE] [--wait] [--json]
 skepctl jail backup create JAIL [--node NODE] [--wait] [--json]
 skepctl backup list [--node NODE] [--json]
 skepctl backup restore BACKUP_ID --node NODE [--name NAME] [--pool POOL] [--wait] [--json]
+skepctl backup restore BACKUP_ID --node NODE --over [--guest-name NAME] [--wait] [--json]
+
+skepctl ha set-aside list [--node NODE] [--json]
+skepctl ha set-aside discard ID --node NODE [--guest-id GUEST_ID] [--wait] [--json]
 ```
 
 - The port defaults to `8443`. Only `https` is accepted.
@@ -193,9 +197,28 @@ as a new guest on that node, named `--name` (default the backup's) in
 `--pool` (default the backup's pool when the node has it), and prints the new
 guest's ID, name and pool and the task; it asks for no confirmation, as it
 changes nothing that exists. It needs `backup:manage`, `vm:write` or
-`container:write`, and quorum. `--over` is refused by the server in this
-version. A refusal prints its reason (for example `directory_unsafe`,
-`no_pool`, `checksum`) and exits 1. See [Backups](backups.md).
+`container:write`, and quorum. A refusal prints its reason (for example
+`directory_unsafe`, `no_pool`, `checksum`) and exits 1.
+
+`backup restore BACKUP_ID --node NODE --over` restores the file over the
+stopped guest it was made from, on the node that owns it: it prints what
+will happen (the guest, the backup's time, that the guest's present disks
+and snapshots are set aside, not destroyed) and asks "Type the guest's
+name to confirm: ". `--guest-name NAME` answers it without a terminal; a
+name that is not the guest's sends nothing. `--over` with `--name` or
+`--pool` is refused before anything is sent. It prints the guest, the
+set-aside copy's ID and the task.
+
+`ha set-aside list` prints a node's set-aside copies (`--node`, default the
+node you talk to): one line per copy with its ID, guest ID and name, kind,
+reason, time, size, backup and dataset, and a line for any restore that did
+not settle; it needs `system:read`. `ha set-aside discard ID --node NODE`
+destroys one copy: it prints the copy and asks "Type the guest ID to
+confirm: " (`--guest-id` answers it without a terminal). An ID typed on the
+terminal is compared before anything is sent; with `--guest-id` the ID is
+sent and the agent refuses one that is not the copy's guest (`400`); nothing
+is destroyed either way. It needs `ha:manage` and quorum. See
+[Backups](backups.md).
 
 ## First login: trusting the server's key
 

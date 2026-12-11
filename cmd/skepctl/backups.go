@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/greenbeanorg/skep/pkg/models"
@@ -26,12 +27,20 @@ commands:
   list [--node N]                                   the backup files a node's directory holds
   restore BACKUP_ID --node N [--name NAME] [--pool P] [--wait]
                                                     restore a backup as a new guest on node N
+  restore BACKUP_ID --node N --over [--guest-name NAME] [--wait]
+                                                    restore it over the stopped guest it was made from
 
 restore creates a new guest from the file with a new ID and new MAC addresses,
 named NAME (default: the backup's name), in pool P (default: the backup's pool
 when node N has it). It changes nothing that exists, so it asks for no
-confirmation. Restore over the original comes with a later build: --over is
-refused. Every command takes --server and --json.`
+confirmation.
+
+restore --over puts the backup's disks and settings on the guest it was made
+from, which must be stopped, on node N, the node that owns it; the guest keeps
+its ID, name and MAC addresses. Its present disks and snapshots are set aside,
+not destroyed (see "skepctl ha set-aside"). It asks for the guest's name typed
+back, or takes --guest-name without a terminal. Every command takes --server
+and --json.`
 
 // cmdGuestBackup is "skepctl vm backup" and "skepctl jail backup" (ADR
 // 0014 amendment 5).
@@ -179,7 +188,8 @@ func backupRestore(ctx context.Context, args []string, e env) error {
 	node := f.nodeFlag("the node whose backup directory holds the file, by ID or name; the guest is made there")
 	name := f.set.String("name", "", "the new guest's name (default: the backup's name)")
 	pool := f.set.String("pool", "", "the pool for the new guest (default: the backup's pool, when the node has it)")
-	over := f.set.Bool("over", false, "restore over the original (not in this build)")
+	over := f.set.Bool("over", false, "restore over the stopped guest the backup was made from")
+	typedName := f.set.String("guest-name", "", "with --over: the guest's name, typed back; without it skepctl asks on the terminal")
 	wait := f.set.Bool("wait", false, "wait until the restore ends")
 	pos, err := f.parse(args, 1)
 	if err != nil {
@@ -191,6 +201,12 @@ func backupRestore(ctx context.Context, args []string, e env) error {
 	if !uuidRE.MatchString(pos[0]) {
 		return fmt.Errorf("skepctl backup restore: %q is not a backup ID", pos[0])
 	}
+	if *over && (*name != "" || *pool != "") {
+		return errors.New("skepctl backup restore: --over takes no --name or --pool: the guest is the one the backup was made from; nothing was sent")
+	}
+	if !*over && *typedName != "" {
+		return errors.New("skepctl backup restore: --guest-name goes with --over")
+	}
 	s, err := connect(e, *f.server)
 	if err != nil {
 		return err
@@ -199,6 +215,9 @@ func backupRestore(ctx context.Context, args []string, e env) error {
 	req := models.RestoreRequest{BackupID: pos[0], Mode: models.RestoreNew, Name: *name, Pool: *pool}
 	if *over {
 		req.Mode = models.RestoreOver
+		if err := confirmOver(ctx, e, s, *node, pos[0], typedName); err != nil {
+			return err
+		}
 	}
 	res, err := s.client.Node(*node).Restore(ctx, req)
 	if err != nil {
@@ -212,6 +231,11 @@ func backupRestore(ctx context.Context, args []string, e env) error {
 		res.Task = t
 	}
 	if err := output(e, *f.json, res, func(w io.Writer) error {
+		if res.Mode == models.RestoreOver {
+			fmt.Fprintf(w, "restoring backup %s over the %s %s (%s) on %s, its present datasets set aside as %s: task %s is %s\n", pos[0],
+				res.Kind, clean(res.Name), res.GuestID, clean(*node), res.SetAsideID, t.ID, t.Status)
+			return nil
+		}
 		fmt.Fprintf(w, "restoring backup %s as the new %s %s (%s) in pool %s on %s: task %s is %s\n", pos[0], res.Kind, clean(res.Name),
 			res.GuestID, clean(res.Pool), clean(*node), t.ID, t.Status)
 		return nil
@@ -219,4 +243,41 @@ func backupRestore(ctx context.Context, args []string, e env) error {
 		return err
 	}
 	return taskFailure(t)
+}
+
+// confirmOver prints what a restore over the original does and asks for
+// the guest's name typed back (D19), unless --guest-name gave it.
+func confirmOver(ctx context.Context, e env, s *session, node, backupID string, typed *string) error {
+	l, err := s.client.Node(node).Backups(ctx)
+	if err != nil {
+		return s.explain(err)
+	}
+	var b *models.BackupFile
+	for i := range l.Items {
+		if l.Items[i].BackupID == backupID {
+			b = &l.Items[i]
+		}
+	}
+	if b == nil {
+		return fmt.Errorf("the node's backup directory has no backup %s; nothing was sent", backupID)
+	}
+	if *typed == "" {
+		taken := "at an unknown time"
+		if b.Created != nil {
+			taken = b.Created.UTC().Format(time.RFC3339)
+		}
+		fmt.Fprintf(e.stdout, "Restore backup %s of %s, taken %s, over the %s %s (%s) on %s.\n", backupID,
+			clean(b.Name), taken, b.Kind, clean(b.Name), b.GuestID, clean(node))
+		fmt.Fprintln(e.stdout, "The guest must be stopped. Its present disks and snapshots are set aside, not destroyed;")
+		fmt.Fprintln(e.stdout, "they stay until you discard them (skepctl ha set-aside list --node "+clean(node)+").")
+		got, err := e.readLine(ctx, "Type the guest's name to confirm: ")
+		if err != nil {
+			return fmt.Errorf("%w; or pass --guest-name", err)
+		}
+		*typed = strings.TrimSpace(got)
+	}
+	if *typed != b.Name {
+		return errors.New("the name typed is not the guest's; nothing was sent")
+	}
+	return nil
 }
