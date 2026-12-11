@@ -635,6 +635,44 @@ UEFI variables; one transaction: the guest's rows replaced, the row kept
   guest, dataset, definition as it was, the backup's ID and its state
   (`pending` or `kept`).
 
+## Daily backups and the copy of Skep's own state
+
+[ADR 0014](../decisions/0014-ha-and-backup.md) amendment 7. Three pieces,
+none of which removes a file because a guest or a job is absent:
+
+- **Keep N** runs inside `guest.backup` when the request carries `keep`
+  (1 to 365), after the new file is renamed into place and the
+  subdirectory synced. Its candidates are the regular files directly in
+  `<directory>/<guest ID>/` named `*.skepbak` whose header reads, names the
+  guest, and gives back the file's exact name through `FileName`; only
+  headers are read. The others beyond the newest N (by the header's time)
+  are removed by `Dir.RemoveBackup`: the name's form checked, `fstatat`
+  without following a link, a regular file, `unlinkat` relative to the
+  subdirectory's descriptor. The result and the task's audit entry name
+  each removal.
+- **The status read** `POST /internal/v1/backups/status` (operation
+  `backup-status`, root and the API account) reads no file: the agent's
+  `backup.daily_hour`, the directory's last check, the backup's own checks
+  that need no snapshot, the backup going, and the last daily backup
+  (`guest.backup` by `skep:backup`) and the daily failures in a row from
+  the task history.
+- **`node.state_backup`**, the agent's own task (actor `skep:backup`,
+  resource `node/<node ID>`), submitted by a loop that looks once a minute:
+  the three programs' `db backup` by absolute path through `hostops`
+  (`StateDB`: `/usr/local/sbin/skep-{agent,api,cluster}`, skep-setup's fixed
+  environment, 2 minutes and 1 MiB each, `-dir
+  /var/db/skep/backup/daily-<UTC> -keep 50`, "no cluster" from `skep-cluster
+  init -check`), then the copy of that directory's regular files into
+  `<directory>/skep-state/<UTC>.partial/` (each source component checked
+  root-owned and not writable by group or others, nothing followed;
+  directories `0700`, files `O_CREAT|O_EXCL|O_NOFOLLOW` `0600`, each
+  synced; a marker), renamed to `<UTC>`; then keep 14 marked copies by
+  name, an older one removed only when it holds nothing but regular files.
+  The agent's health check `backup` carries its last failure.
+
+The schedule itself is `skep-api`'s (`internal/dailybackup`, see
+[skep-cluster](skep-cluster.md)).
+
 ## FreeBSD validation status
 
 Validated means it ran on FreeBSD 15.1-RELEASE amd64 on a lab virtual

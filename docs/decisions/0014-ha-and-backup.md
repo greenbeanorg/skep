@@ -74,6 +74,13 @@
   "review fix F1" and "review fix G<n>"); step 9a-3 is now three steps,
   the third (9a-3c) the daily job. The passages it changes are marked
   "Amended (amendment 6)".
+- **Amendment 7 (2026-12-11)** is **Proposed**: step 9a-3c as built, the
+  daily backup job (`guest.backup_job`, the scheduler in the owner's
+  `skep-api`, `GET` and `PUT …/backup-job`, the health check
+  `backup_jobs`), keep N, the daily copy of Skep's own state
+  (`node.state_backup`) and its part of the health check `backup`, from
+  the step's fixed decisions D1 to D34. The passages it changes are
+  marked "Amended (amendment 7)".
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
   (code, documents, library; cited "probe facts X.n"),
@@ -799,7 +806,10 @@ API, as every allow-list is, ADR 0004 rule 4). The root agent:
 - never deletes a file it did not write: "keep N" removes only files of
   that guest's subdirectory whose header it parses and whose `created`
   is among the oldest beyond N (by the header's time, not the name's;
-  backlog line 169's lesson).
+  backlog line 169's lesson). **Amended (amendment 7):** a candidate is
+  also a regular file named `*.skepbak` whose header names the guest and
+  whose name is exactly the one `FileName` gives its header (a renamed
+  file is kept for good); the file just written always stays.
 
 **NFS:** a directory on NFS is allowed. With root squashing (the NFS
 default), the root agent's writes fail and the check says so; without it,
@@ -819,14 +829,21 @@ directory it is in.
   it to `skep-api` in `GET /internal/v1/ha`, B17.7), actor `backup`
   (**Amended (amendment 1):** written `skep:backup`; review fix F2), then "keep N" for that guest. Without quorum
   the daily job still runs (a backup changes no shared state), and it is
-  logged.
+  logged. **Amended (amendment 7):** the hour reaches `skep-api` through
+  the agent's status read, not `GET /internal/v1/ha`; keep N is applied
+  only while the owner's answer is current and it has quorum (otherwise
+  the backup runs without it); a failure is retried the same UTC day;
+  keep N also follows every backup by hand of a guest with a job.
 - **Skep's own state:** the daily run also writes `skep-agent db
   backup`, `skep-api db backup` and `skep-cluster db backup -keep 50` into
   `/var/db/skep/backup` as today, then **copies** the newest set into
   `<backup.directory>/skep-state/<UTC time>/` (proposed), with "keep 14".
   The copy carries every password hash (the cluster store, ADR 0013 B6):
   the documentation says so, and the directory check above is the
-  protection.
+  protection. **Amended (amendment 7):** the copy is the agent's own task
+  `node.state_backup`, on every node with a directory, at its own
+  `backup.daily_hour`, whether or not it owns a guest with a job; it needs
+  no cluster, quorum or `skep-api`.
 
 #### B12.4 Restore
 
@@ -1839,7 +1856,7 @@ the actor is the caller's.
 |---|---|---|---|
 | `replication.pool` | agent.json | the first of `storage.pools` | B7.2 |
 | `backup.directory` | agent.json | empty (backups refused) | B12.2 |
-| `backup.daily_hour` | agent.json (reported to `skep-api` in `GET /internal/v1/ha`) | 2 (UTC) | B12.3 |
+| `backup.daily_hour` | agent.json (reported to `skep-api` in the agent's backup status read; **Amended (amendment 7)**) | 2 (UTC) | B12.3 |
 | `ha.watchdog_device` | agent.json | `/dev/fido` | B5 |
 | `ha.allow_without_watchdog` | agent.json | `false` | B5 (A10's exception) |
 
@@ -3670,3 +3687,189 @@ by sending the prompt of the merge run.
   facts R6): only an ID typed on a terminal is compared before sending.
   Review fix F1 is accepted as built (G6), with the last run's deviations
   (cases F to I run after E's refusal, the driver's corrections).
+
+## Amendment 7 (2026-12-11, Proposed)
+
+**Status: Proposed.** Written with the build of step 9a-3c, the daily
+backup job, keep N and the daily copy of Skep's own state, from the step's
+fixed decisions D1 to D34 (the review chat's choices, which Andy approved
+by sending the step's prompt). The facts it rests on are in
+[9a3c-facts-20261211.md](0014-evidence/9a3c-facts-20261211.md) (R1 to R11
+and the lab facts; R6 corrected). Nothing here is lab-checked until the
+step's lab results are recorded; FreeBSD behaviour is pending validation
+until then.
+
+### 1. What step 9a-3c builds
+
+- **D1 to D5. `guest.backup_job`** version 1, feature level 2
+  (`clusterstate.TypeGuestBackupJob`): `guest_id`, `enabled`, `keep`.
+  Refused unless the guest exists and the entry's origin is its owner;
+  `enabled` true needs `keep` 1 to 365, `enabled` false needs `keep` 0 and
+  removes the job; an equal value is `unchanged`. It is kept in
+  `GuestSettings.BackupJob` (`{"keep": N}`, JSON `backup_job`, omitted
+  when nil), counted by `empty()`, taken with the guest by
+  `forgetSettings`, untouched by `forgetTarget` and by a replication
+  change, carried in snapshot format 10, and it advances the settings
+  index. The level-2 table gains the type (ADR 0013 B5: the level-1 golden
+  tests are unchanged; the one test that pins level 2's size changes by a
+  line). `ha-write` accepts it locally and through the peer operation
+  (actor `user:NAME`, data decoded strictly), with no new operation and
+  no new field between nodes; `ha-read` gives each guest's `backup_job`.
+- **D6.** `backup.daily_hour` in `agent.json`: 0 to 23, UTC, default 2;
+  any other value is refused at load with the key's name; not editable
+  through the API.
+- **D7, D8. Keep N** inside `guest.backup`, asked by the request's `keep`
+  (0 or absent: none; 1 to 365; anything else `invalid`), after the new
+  file is renamed into place and the directory synced. Candidates: regular
+  files directly in `<dir>/<guest ID>/` (no link followed), named
+  `*.skepbak`, whose header parses, names this guest, and whose name
+  equals `FileName(h.Name, h.Created, h.BackupID)`; headers only are read.
+  Newest first by the header's `created`, ties by backup ID; the newest
+  `keep` stay, and the file just written always stays. The others are
+  removed by `Dir.RemoveBackup` (the name's form, `fstatat` without
+  following, a regular file, `unlinkat` relative to the subdirectory's
+  descriptor), then the subdirectory is synced. Nothing else is counted or
+  removed; a subdirectory that cannot be listed removes nothing; a file
+  that cannot be removed is named and the rest go on; the task always
+  succeeds. The result's `keep` gives N, each removal (name, backup ID,
+  bytes), the count left alone and any not removed; the task's audit entry
+  names each removal.
+- **D9, D10. The status read** `POST /internal/v1/backups/status`
+  (operation `backup-status`, root and the API account): `daily_hour`,
+  `configured` and the directory's last check (no file-system read),
+  `can_back_up` with reason and words (the backup's own checks without a
+  snapshot), `running_task_id`, `last_daily` (the newest finished
+  `guest.backup` by `skep:backup`) and `daily_failures_in_a_row` (failed
+  daily tasks since the newest succeeded one, at most 10; cancelled and
+  interrupted are not failures). A guest the agent does not hold is 404.
+  The gate is unchanged.
+- **D11 to D13. `node.state_backup`**, the agent's own task (actor
+  `skep:backup`), submitted by a loop that looks once a minute: with a
+  backup directory, at or after the hour, none started this UTC day (a
+  failed one tried again an hour after it ended), not while draining or in
+  maintenance. It runs the three programs' `db backup -dir
+  /var/db/skep/backup/daily-<UTC> -keep 50` (absolute paths, no shell, the
+  fixed environment, 1 MiB and 2 minutes each; "no cluster" from
+  `skep-cluster init -check`, as the upgrade tells it, is not a failure),
+  copies that directory's regular files into `<dir>/skep-state/<UTC>/`
+  through `<UTC>.partial` with a marker, keeps 14 marked copies by name,
+  and fails after the copy, naming the part, when a program failed. The
+  agent's health check `backup` also fails, not critical, with "the last
+  copy of Skep's own state failed: <part>" while the newest finished copy
+  failed (memory only, rebuilt at start from the tasks).
+- **D14.** `skep-setup upgrade`'s line for an accepted `backup` check
+  names both causes; exit 0.
+- **D15 to D22. The scheduler** `internal/dailybackup` in the owner's
+  `skep-api`: it follows `ha-read`, persists nothing, calls as
+  `skep:backup` with a request ID of its own per call. From the newest
+  current answer read with quorum it takes the owned guests with a job;
+  otherwise it keeps the last such answer's jobs (logged once per change);
+  a process with no such answer since its start, or a level below 2, runs
+  none. Due: the UTC hour at or after the agent's `daily_hour`, no daily
+  backup started this UTC day, none running; a job set after the hour is
+  due at once; a missed day is not made up. Waits, not failures: the
+  gate's `resource_busy`, the agent's `busy`, a drain or maintenance (60
+  s), the agent not answering (15 s). A failure is retried the same UTC day
+  10 minutes after it ended, doubling, at most 2 hours. One daily backup at
+  a time, the longest due first, ties by guest ID. Health `backup_jobs`
+  (not critical, memory only) names the guests whose daily backups failed,
+  at most five, then "and N more".
+- **D21, D23 to D26.** Keep N is sent only with a current answer and
+  quorum at that moment; a backup by hand reads a fresh `ha-read` and
+  sends N, or answers why not ("keep N is not applied: …"). `GET
+  /vms|containers/{id}/backup-job` (`vm:read`/`container:read`, without
+  quorum, guest scope, forwarded) and `PUT` (`backup:manage`, quorum,
+  guest scope, forwarded; refused before anything is written below level
+  2, and with `enabled` true when the agent says `configured` false or
+  `can_back_up` false; one write, repeated with the same operation ID on
+  `outcome_unknown` for 10 s as `usercopy` does: facts R6); turning it off
+  deletes no file; the access audit carries the guest's ID and name,
+  `enabled`, `keep` and the node. `skepctl vm|jail backup job
+  show|set|off`; `backup create --wait` prints keep N's removals. The
+  OpenAPI document and the generated web types.
+- **D30.** The replication scheduler treats the agent's `resource_busy` as
+  a 60 s wait with reason `busy` and the gate's words, not a failure.
+
+### 2. What differs from Part B, and why
+
+- **The hour reaches `skep-api` through the status read,** not `GET
+  /internal/v1/ha` (B12.3, B17.7): the scheduler reads each guest's status
+  anyway, and the agent's backup state belongs with the agent's backup
+  operations.
+- **The guests' jobs are `skep-api`'s health check `backup_jobs`,** not a
+  part of the agent's `backup`: the schedule's memory is `skep-api`'s, and
+  the agent's check reads only the agent's own state.
+- **Skep's state is the agent's own task,** on every node with a
+  directory, not a step of a guest's daily run: it needs no guest, no
+  cluster, no quorum and no `skep-api`.
+- **Keep N's candidates are chosen by name and header,** not by header
+  alone: a renamed or copied file is never removed, which gives the
+  documented way to keep a file for good.
+- **Keep N is withheld without a current state** (no quorum, or an answer
+  that is not current): the backup runs, nothing is removed.
+- **A failure is retried the same day,** not left until the next.
+- **`GET …/backup-job`** is added, to show the job and its schedule.
+
+### 3. What an older build does (B19's form)
+
+| New thing | A build before this step |
+|---|---|
+| A `guest.backup_job` entry | Not in its level-2 table: its state machine stops at the entry ("entry type \"guest.backup_job\" is unknown to this build"), ADR 0013 B5's backstop (facts R7). The lab's members are upgraded together before a job is set |
+| A format-10 snapshot holding `backup_job` | Refused at restore ("unknown field \"backup_job\""; the snapshot is decoded strictly), so a node on the older build cannot install the leader's snapshot (facts R7) |
+| `backup.daily_hour` in `agent.json` | Its agent refuses to start (unknown key): remove it before going back |
+| `node.state_backup` tasks in `agent.db` | Listed as tasks of an unknown type; nothing runs them |
+| `skep-state/` in the backup directory | Not a guest ID: not listed, never touched |
+| The new routes | 404 from an older node; forwarding answers `node_version_mismatch` |
+
+### 4. What a compromised `skep-api` gains
+
+Amendment 5, section 4, and amendment 6, section 5, as the facts file
+quotes them, hold, except one sentence of amendment 5:
+
+> It **cannot** name a path outside the directory …, change the directory
+> …, or make the agent delete a file (the only files the agent deletes are
+> its own `.partial` files, and a backup or restore names no file).
+
+**That no longer holds as written.** Beyond those sections:
+
+- It can ask its agent for a backup with `keep` 1 of any guest its node
+  owns, which removes that guest's other keep-N candidates (section 1,
+  D8) and nothing else: no file at the top level, in another guest's
+  subdirectory, renamed, unreadable, a link or a directory, and no file
+  outside the directory. The request names no file.
+- It can write a job for any guest its node owns under any user's name
+  (the actor of `ha-write` is the body's `user:NAME`), and so make its
+  node back such a guest up daily with keep N.
+- It **cannot** start, stop or steer the copy of Skep's own state: no
+  route or operation names it; the agent alone starts it from its own
+  configuration.
+- The `skep-state` copies hold every password hash, the cluster's state
+  and both audit logs; they are as safe as the directory (B12.2).
+- The agent still removes files in exactly three places: its own
+  `.partial` files, keep N's candidates, and its own `skep-state`
+  directories; each by a name it has checked, relative to a descriptor,
+  never following a link. Nothing removes a file because a guest or a job
+  is absent.
+
+### 5. Root-run code changed
+
+New: `internal/backup/keep.go` (`applyKeep`, `keepCandidate`),
+`internal/backup/status.go` (`Service.Status`), `internal/backup/state.go`
+(`StateCopier`: `Pass`, `due`, `run`, `copyState`, `copyInto`,
+`copyFile`, `pruneCopies`, `removeStale`, `Dir.stateTop`, `Dir.marked`,
+`Dir.removeStateDir`), `internal/hostops/statedb.go` (`StateDB`:
+`ClusterInitialised`, `DBBackup`, `StateDir`), the internal API's
+operation `backup-status`. Changed: `internal/backup/dir.go`
+(`Dir.RemoveBackup`, `fileRE`), `internal/backup/run.go` (`runBackup`
+calls keep N), `internal/backup/service.go` (`checkBackup` takes `keep`;
+`Probe` adds the copy's failure; options `DailyHour`, `StateProblem`),
+`internal/hostops/hostops.go` and `sys_freebsd.go` (`Ops.State`),
+`internal/config/confinement.go` (`backup.daily_hour`),
+`cmd/skep-agent/main.go` (the copier's registration and loop).
+
+### 6. Not built
+
+The web pages (9a-4); making up a day's backup that never started
+(backlog); the gate's answer to an idempotent replay (backlog); refusing
+`replication off` while a restore over the original is unsettled
+(backlog); a second UTC day in the lab (backlog).

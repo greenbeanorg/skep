@@ -463,7 +463,7 @@ phase.
 | `maintenance` (passed to the leader, step 8f-2) | no | no | yes | no | the leader answers only after its barrier, if the cluster's feature level allows the entry (step 8g-1); the node it names, the actor and the request ID are the body's |
 | `features` (this build's highest feature level, step 8g-1) | no | yes | yes | yes | |
 | `feature-level` (a raise passed to the leader, step 8g-1) | no | no | yes | no | the leader answers only after its barrier; the level, the actor and the request ID are the body's, the origin is the calling key's node |
-| `ha-write` (a `guest.replication` or `guest.replica_ready` entry passed to the leader, step 9a-2b) | no | no | yes | no | the leader answers only after its barrier, if the cluster is at feature level 2 (`409 level` otherwise); the entry's origin is the node of the calling key, never the body; the operation ID is prefixed with that node |
+| `ha-write` (a `guest.replication`, `guest.replica_ready` or `guest.backup_job` entry passed to the leader, step 9a-2b; the backup job since 9a-3c) | no | no | yes | no | the leader answers only after its barrier, if the cluster is at feature level 2 (`409 level` otherwise); the entry's origin is the node of the calling key, never the body; the operation ID is prefixed with that node |
 
 The table is `raftnet.Operations`; the tests are driven from it. On a
 joining node that its own membership does not list yet, the admission's
@@ -1387,6 +1387,13 @@ passed guest entry):
   entry's `target` (`invalid`); a ready replica needs `base` (a valid name);
   `missing_bridges` holds at most 64 distinct interface names. The same
   values again are unchanged.
+- `guest.backup_job` `{guest_id, enabled, keep}` (level 2, added by ADR
+  0014 amendment 7): refused unless the guest exists (`invalid`) and the
+  writer owns it (`not_owner`); `enabled` true needs `keep` from 1 to
+  365, `enabled` false needs `keep` 0 and removes the job (`invalid`
+  otherwise). The same job again is unchanged. It is kept in the guest's
+  settings as `backup_job` `{"keep": N}`, beside the replication, which it
+  never changes; a change of replication target never touches it.
 - The settings are kept beside the inventory, per guest
   (`GuestSettings`), never in `Guest`, so nothing that carries a guest
   changes. A guest that leaves the inventory (`guest.remove`, or its
@@ -1397,7 +1404,10 @@ passed guest entry):
 
 **Snapshot format 10** is written only while the level is 2 or above (this
 build writes no format 9); it adds `guest_settings`, per guest the
-`replication` and the `replica_ready` list, each only when set. Below level
+`replication`, the `replica_ready` list and the `backup_job`, each only
+when set. A build before the backup job refuses to restore a snapshot that
+holds one (an unknown field) and stops at the first `guest.backup_job`
+entry it meets, as for any unknown entry type: upgrade it. Below level
 2 the formats are as before. Within 0.3's development format 10 gains
 fields step by step: a development build reads a format-10 snapshot of an
 earlier development build of the milestone, not the reverse.
@@ -1464,8 +1474,8 @@ and moves the stream itself (`internal/replrelay`).
   node's ID, the feature level, an index and `current` (the rule of
   `peers-read`: the state machine's own answer and `up_to_date`). Only
   while current, the guests this node owns or is the replication target
-  of, each with its kind, name, owner, `replication` (target, interval)
-  and `replica_ready`. With `after` set to the last index it waits up to
+  of, each with its kind, name, owner, `replication` (target, interval),
+  `replica_ready` and `backup_job` (`{"keep": N}` or null). With `after` set to the last index it waits up to
   `wait` (at most 5 s) for a change. The index is the **settings index**:
   the index of the last applied entry that changed any guest's settings,
   kept by the state machine outside the replicated state (no snapshot
@@ -1474,9 +1484,9 @@ and moves the stream itself (`internal/replrelay`).
   had.
 - **`ha-write`** (`POST /cluster/v1/ha/write`, API account): a body of
   `type`, `op_id`, `actor`, `request_id` and `data`, decoded strictly; no
-  origin and no time. Only `guest.replication` (actor `user:NAME`) and
-  `guest.replica_ready` (actor `skep:replication`; its target is the
-  writing node), version 1. The feature level is checked first: below 2 it
+  origin and no time. Only `guest.replication` and `guest.backup_job`
+  (actor `user:NAME`) and `guest.replica_ready` (actor
+  `skep:replication`; its target is the writing node), version 1. The feature level is checked first: below 2 it
   answers 409 `level` ("the cluster is at feature level 1; raise it to 2
   first"). On the leader the origin is this node; on a member the write
   goes to the leader through the peer operation **`ha-write`** (member
@@ -1524,6 +1534,23 @@ submission as `POST …/replication/run`, as `skep:replication`, at most two
 at once. Its memory feeds `schedule` in `GET …/replication` and
 `skep-api`'s non-critical health check `replication`, which makes no call
 of its own.
+
+**The daily backups (ADR 0014 amendment 7).** A third loop in `skep-api`
+(`internal/dailybackup`), started and stopped with the two above, follows
+`ha-read` the same way and keeps nothing on disk. From the newest current
+answer read with quorum it takes the guests this node owns that have a
+`backup_job`; without one it goes on with the last such answer's jobs
+(keep N is then not applied), and a process that has read none runs no
+daily backup. It reads the agent's status read (`POST
+/internal/v1/backups/status`: the agent's `backup.daily_hour`, whether a
+backup could be taken, the backup going, and the last daily backup and
+the daily failures in a row from the agent's own `guest.backup` tasks by
+`skep:backup`) when a guest is first seen, when a run ends, before a due
+run starts and at least once a minute. A daily backup is due once per UTC
+day at or after the hour; it is submitted as `skep:backup`, one at a time
+per `skep-api`, with `keep` = N only while the answer is current and the
+node has quorum. Its memory feeds `schedule` in `GET …/backup-job` and
+the non-critical health check `backup_jobs`.
 
 ## Step 8d-1: the guest inventory
 

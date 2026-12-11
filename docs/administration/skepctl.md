@@ -81,6 +81,9 @@ skepctl replica discard GUEST_ID [--node NODE] [--guest-id GUEST_ID] [--json]
 
 skepctl vm backup create VM [--node NODE] [--wait] [--json]
 skepctl jail backup create JAIL [--node NODE] [--wait] [--json]
+skepctl vm|jail backup job show GUEST [--node NODE] [--json]
+skepctl vm|jail backup job set GUEST [--keep N] [--node NODE] [--json]
+skepctl vm|jail backup job off GUEST [--node NODE] [--json]
 skepctl backup list [--node NODE] [--json]
 skepctl backup restore BACKUP_ID --node NODE [--name NAME] [--pool POOL] [--wait] [--json]
 skepctl backup restore BACKUP_ID --node NODE --over [--guest-name NAME] [--wait] [--json]
@@ -186,7 +189,14 @@ guest's replication target.
 
 `vm backup create` and `jail backup create` back a guest up now into its
 node's backup directory and print the task; with `--wait` they wait for it
-and print the file's name and size. They need `backup:manage` and work
+and print the file's name and size, and, for a guest with a daily backup
+job, the files keep N removed (or why keep N was not applied). `backup job
+set` gives a guest a daily backup at its node's `backup.daily_hour` (UTC)
+keeping its newest `--keep` backup files (1 to 365, default 7); `backup job
+off` ends it and removes no file; `backup job show` prints the job, the
+hour in UTC, the last daily backup and its outcome, and the next run or why
+it waits. `show` needs `vm:read` or `container:read` and works without
+quorum; `set` and `off` need `backup:manage` and quorum. They need `backup:manage` and work
 without quorum. `backup list` prints the backup files a node's directory
 holds (`--node`, default the node you talk to): one line per file with its
 backup ID, guest name, kind, creation time, size and writing node, then

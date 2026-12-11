@@ -136,6 +136,25 @@ backups first (keep them: `-keep 50`).
   lists nor discards them. Discard them before going back
   (`skepctl ha set-aside discard`), or remove them by hand afterwards.
 
+## To a 0.3 development build with the daily backup job
+
+There is no migration. Upgrade **every member** before setting a backup
+job: a member on an earlier development build stops its cluster state
+machine at the first `guest.backup_job` entry ("entry type … is unknown to
+this build") and cannot install a snapshot that holds one, until it is
+upgraded too. `skep-setup upgrade` keeps working as before.
+
+- The daily copy of Skep's own state starts on its own on every node with
+  a `backup.directory`, at 02:00 UTC unless `backup.daily_hour` says
+  otherwise; the first copy is made at the agent's first start at or after
+  the hour. Each copy adds a set to `/var/db/skep/backup`, which the three
+  programs prune to the newest 50 sets together with the upgrades' sets.
+- **Going back** to a build without the daily job: remove
+  `backup.daily_hour` from `agent.json` first (an older agent refuses to
+  start with a key it does not know). The copies under
+  `<backup.directory>/skep-state/` stay; an older build neither lists nor
+  deletes them.
+
 ## To a 0.3 development build with backups: `backup.directory`
 
 Nothing changes until you set `backup.directory` in `agent.json`; see
