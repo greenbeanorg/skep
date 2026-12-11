@@ -138,9 +138,9 @@ func (s *Service) overBusy(ctx context.Context, guestID string) error {
 		map[string]any{"guest_id": guestID})
 	s.mu.Lock()
 	_, running := s.sessions[guestID]
-	backup := s.backups[guestID]
+	backup, settling := s.backups[guestID], s.settling[guestID]
 	s.mu.Unlock()
-	if running || (backup != "" && s.live(ctx, backup)) {
+	if running || settling || (backup != "" && s.live(ctx, backup)) {
 		return refuse
 	}
 	if s.o.History != nil {
@@ -321,7 +321,7 @@ func (s *Service) runOver(ctx context.Context, task tasks.Task, report tasks.Rep
 	report.Progress("setting the guest's present datasets aside", nil)
 	if err := s.overSteps(ctx, rec, owner); err != nil {
 		if serr := s.settleNow(rec); serr != nil {
-			s.log.Error("backup: a failed restore over the original could not be settled; the agent's next start tries again",
+			s.log.Error("backup: a failed restore over the original could not be settled; the agent tries again within a minute",
 				"set_aside_id", rec.ID, "guest_id", rec.GuestID, "error", serr)
 		}
 		return nil, err
@@ -509,30 +509,93 @@ func (s *Service) settleNow(rec models.SetAsideRecord) error {
 	return err
 }
 
-// SweepSetAside settles every pending row whose task is not running (D7);
-// the agent's start calls it before it accepts a task. A row no rule fits
-// is logged and left alone, and the health check names it.
+// SweepSetAside settles every pending row whose task is not running (D7):
+// the agent's start calls it before it accepts a task, and CheckLoop once
+// a minute (review fix F1). A row no rule fits is left alone, and the
+// health check names it. Each row's outcome is logged once per change.
 func (s *Service) SweepSetAside(ctx context.Context) {
 	if s.o.SetAsides == nil || s.o.Ops.Backup == nil {
 		return
 	}
 	list, err := s.o.SetAsides.List(ctx)
 	if err != nil {
-		s.log.Error("backup: could not read the set-aside rows", "error", err)
+		s.note("", "list: "+err.Error(), func() { s.log.Error("backup: could not read the set-aside rows", "error", err) })
 		return
 	}
+	s.note("", "", func() {})
+	pending := map[string]bool{}
 	for _, rec := range list {
-		if rec.State != models.SetAsidePending || s.live(ctx, rec.TaskID) {
-			continue
+		if rec.State == models.SetAsidePending {
+			pending[rec.ID] = true
+			s.settleRow(ctx, rec)
 		}
-		done, err := s.settle(ctx, rec)
+	}
+	s.mu.Lock()
+	for id := range s.logged {
+		if id != "" && !pending[id] {
+			delete(s.logged, id)
+		}
+	}
+	s.mu.Unlock()
+}
+
+// settleRow settles one pending row under the guest's guard, never while
+// its task or a restore of its guest runs.
+func (s *Service) settleRow(ctx context.Context, rec models.SetAsideRecord) {
+	s.mu.Lock()
+	busy := s.settling[rec.GuestID] || s.live(ctx, rec.TaskID)
+	if t := s.restores[rec.GuestID]; t != "" && s.live(ctx, t) {
+		busy = true
+	}
+	if !busy {
+		s.settling[rec.GuestID] = true
+	}
+	s.mu.Unlock()
+	if busy {
+		return
+	}
+	defer func() {
+		s.mu.Lock()
+		delete(s.settling, rec.GuestID)
+		s.mu.Unlock()
+	}()
+	if s.o.Guard != nil {
+		release, err := s.o.Guard(ctx, rec.GuestID, models.TaskActor{ID: audit.System, Name: audit.System})
 		if err != nil {
-			guest, copyThere, _ := s.o.Ops.Backup.SetAsidePlace(ctx, rec.Pool, hostops.Owner{Kind: rec.Kind, ID: rec.GuestID}, path.Base(rec.Dataset))
+			s.note(rec.ID, "guard: "+err.Error(), func() {
+				s.log.Error("backup: could not take the guest's guard to settle a restore over the original", "set_aside_id", rec.ID,
+					"guest_id", rec.GuestID, "error", err)
+			})
+			return
+		}
+		defer release()
+	}
+	rec, err := s.o.SetAsides.Get(ctx, rec.ID)
+	if err != nil || rec.State != models.SetAsidePending {
+		return
+	}
+	done, err := s.settle(ctx, rec)
+	if err != nil {
+		guest, copyThere, _ := s.o.Ops.Backup.SetAsidePlace(ctx, rec.Pool, hostops.Owner{Kind: rec.Kind, ID: rec.GuestID}, path.Base(rec.Dataset))
+		s.note(rec.ID, "left: "+err.Error(), func() {
 			s.log.Error("backup: an unfinished restore over the original was left as it is", "set_aside_id", rec.ID, "guest_id", rec.GuestID,
 				"dataset", rec.Dataset, "guest_dataset_found", guest, "set_aside_found", copyThere, "error", err)
-			continue
-		}
+		})
+		return
+	}
+	s.note(rec.ID, "settled", func() {
 		s.log.Info("backup: an unfinished restore over the original was settled", "set_aside_id", rec.ID, "guest_id", rec.GuestID, "rule", done)
+	})
+}
+
+// note runs log when key's outcome differs from the last one logged.
+func (s *Service) note(key, outcome string, log func()) {
+	s.mu.Lock()
+	same := s.logged[key] == outcome
+	s.logged[key] = outcome
+	s.mu.Unlock()
+	if !same {
+		log()
 	}
 }
 

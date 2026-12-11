@@ -27,7 +27,10 @@ const (
 	MaxBackups      = 2
 	MaxRestores     = 1
 	// CheckEvery is the directory check's period in the background (D3).
-	CheckEvery     = 10 * time.Minute
+	CheckEvery = 10 * time.Minute
+	// SettleEvery is how often the pending set-aside rows are settled
+	// again (review fix F1).
+	SettleEvery    = time.Minute
 	endTimeout     = 2 * time.Minute
 	cleanupTimeout = 2 * time.Minute
 )
@@ -102,7 +105,11 @@ type Service struct {
 	// delete, rollback and disk change of a guest in progress (D11).
 	sessions  map[string]*session
 	exclusive map[string]int
-	last      models.DirectoryCheck
+	// settling marks the guests whose pending set-aside row a pass is
+	// settling; logged keeps each pending row's last logged outcome.
+	settling map[string]bool
+	logged   map[string]string
+	last     models.DirectoryCheck
 }
 
 type session struct {
@@ -122,7 +129,8 @@ func New(o Options) *Service {
 		o.Checker = HostChecker
 	}
 	return &Service{o: o, log: o.Logger, backups: map[string]string{}, restores: map[string]string{},
-		sessions: map[string]*session{}, exclusive: map[string]int{}, last: models.DirectoryCheck{Directory: o.Directory, OK: o.Directory == ""}}
+		sessions: map[string]*session{}, exclusive: map[string]int{}, settling: map[string]bool{}, logged: map[string]string{},
+		last: models.DirectoryCheck{Directory: o.Directory, OK: o.Directory == ""}}
 }
 
 // Definitions are the two task types.
@@ -161,19 +169,30 @@ func (s *Service) Check() {
 	}
 }
 
-// CheckLoop runs the check every CheckEvery until ctx ends.
+// CheckLoop runs the directory check every CheckEvery (when a directory
+// is configured) and settles the pending set-aside rows every SettleEvery
+// (review fix F1), until ctx ends.
 func (s *Service) CheckLoop(ctx context.Context) {
-	if s.o.Directory == "" {
-		return
+	every := s.o.SettleEvery
+	if every <= 0 {
+		every = SettleEvery
 	}
-	t := time.NewTicker(CheckEvery)
-	defer t.Stop()
+	settle := time.NewTicker(every)
+	defer settle.Stop()
+	var check <-chan time.Time
+	if s.o.Directory != "" {
+		t := time.NewTicker(CheckEvery)
+		defer t.Stop()
+		check = t.C
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-check:
 			s.Check()
+		case <-settle.C:
+			s.SweepSetAside(ctx)
 		}
 	}
 }
