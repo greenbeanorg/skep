@@ -136,8 +136,8 @@ state (feature level 2), so every node knows it; the guest's owner runs it.
   its first look at or after the hour (it looks every few seconds and
   reads each guest's state at least once a minute), unless one already
   started that UTC day, or a backup of the guest is running (a daily
-  backup that was cancelled does not count: the next look starts
-  another). A job set
+  backup that was cancelled, or interrupted by a restart of the agent,
+  does not count: the next look starts another). A job set
   after the hour has its first daily backup at once. A day whose backup
   never started (the node was down all day after the hour) is not made up:
   the next is the next day's.
@@ -207,15 +207,23 @@ cp -p /var/skep-backup/<guest-id>/<file>.skepbak /var/skep-backup/keep-web1-befo
 
 Each node copies **Skep's own state** once a day, on its own: it needs no
 cluster, no quorum and no `skep-api`, and nothing in the API starts or
-steers it. At the first minute at or after `backup.daily_hour` (UTC) on a
+steers it. The agent looks once a minute, the first time one minute after
+it starts. At the first look at or after `backup.daily_hour` (UTC) on a
 node with a backup directory, the agent runs the agent's task
 `node.state_backup` (actor `skep:backup`):
 
-1. `skep-agent db backup`, `skep-api db backup` and `skep-cluster db
-   backup` write their backups into `/var/db/skep/backup/daily-<UTC>/`, as
-   `skep-setup upgrade` does (each prunes `/var/db/skep/backup` to the
-   newest 50 sets, upgrades' and daily ones together). A host with no
-   cluster has no `skep-cluster` part, and that is not a failure.
+1. After the backup directory's check, `skep-cluster db backup` runs
+   **first** (on a host with a cluster: `skep-cluster init -check` says
+   so). While it answers that `skep_cluster` is not running (exit 4) or
+   cannot hand out a backup now (exit 3), it is run again every 15 s for
+   **up to 5 minutes**; the task's progress says "waiting for
+   skep_cluster". So a copy that starts while `skep_cluster` restarts, on
+   an upgrade or at boot, waits for it. Then `skep-agent db backup` and
+   `skep-api db backup`. All three write into
+   `/var/db/skep/backup/daily-<UTC>/`, as `skep-setup upgrade` does (each
+   prunes `/var/db/skep/backup` to the newest 50 sets, upgrades' and daily
+   ones together). A host with no cluster has no `skep-cluster` part, and
+   that is not a failure.
 2. Every regular file of that directory is copied into
    `<directory>/skep-state/<UTC>/`: directories `0700`, files `0600`,
    root's, with a marker file `.skep-state`. The copy is written as
@@ -223,12 +231,22 @@ node with a backup directory, the agent runs the agent's task
 3. The newest **14** marked copies are kept; an older one is removed only
    when it holds nothing but regular files.
 
-A part that fails (for example `skep-cluster` cannot hand out a backup
-now) fails the task, naming the part, after what the others wrote has been
-copied; the next try is an hour later. The copy is refused `no_space`
-before the first byte when the files exceed the free space. Nothing is
-started while the node drains or is in maintenance, or without a backup
-directory.
+**An incomplete copy.** When a part is missing (for example
+`skep_cluster` did not come back within the 5 minutes), what the other
+parts wrote is still copied, but into `skep-state/<UTC>.incomplete/`,
+**without** the marker: it is not one of the 14 copies and never pushes a
+complete copy out. **Only the newest `.incomplete` set is kept**; an
+older one is removed under the same rule as an old copy. The task fails,
+naming the part (with the last exit code and line) and the incomplete set.
+
+**The next try.** A failed copy is tried again **1 hour** after it ended,
+then **2, 4 and 8 hours** after the next failures of the same UTC day; the
+next UTC day starts again at the hour. A copy interrupted by a restart of
+the agent is tried again at the agent's next look (a minute after its
+start), and does not change the health check. The copy is refused
+`no_space` before the first byte when the files exceed the free space.
+Nothing is started while the node drains or is in maintenance, or without
+a backup directory.
 
 **These copies hold every user's password hash, the cluster's state and
 the agent's and the API's audit logs.** They are exactly as safe as the

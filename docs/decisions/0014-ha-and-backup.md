@@ -3739,25 +3739,35 @@ until then.
   `configured` and the directory's last check (no file-system read),
   `can_back_up` with reason and words (the backup's own checks without a
   snapshot), `running_task_id`, `last_daily` (the newest finished
-  `guest.backup` by `skep:backup` that was not cancelled: a cancelled daily
-  backup is ignored, so the next pass may start another) and
+  `guest.backup` by `skep:backup` that was neither cancelled nor interrupted: such a
+  daily backup is ignored, so the next pass may start another; *corrected
+  by the review's F6, section 7: as built, an interrupted one counted*)
+  and
   `daily_failures_in_a_row` (failed daily tasks since the newest succeeded
   one, at most 10; interrupted ones are not failures). A guest the agent does not hold is 404.
   The gate is unchanged.
 - **D11 to D13. `node.state_backup`**, the agent's own task (actor
-  `skep:backup`), submitted by a loop that looks once a minute: with a
-  backup directory, at or after the hour, none started this UTC day (a
-  failed one tried again an hour after it ended), not while draining or in
-  maintenance. It runs the three programs' `db backup -dir
-  /var/db/skep/backup/daily-<UTC> -keep 50` (absolute paths, no shell, the
-  fixed environment, 1 MiB and 2 minutes each; "no cluster" from
-  `skep-cluster init -check`, as the upgrade tells it, is not a failure),
-  copies that directory's regular files into `<dir>/skep-state/<UTC>/`
-  through `<UTC>.partial` with a marker, keeps 14 marked copies by name,
-  and fails after the copy, naming the part, when a program failed. The
-  agent's health check `backup` also fails, not critical, with "the last
-  copy of Skep's own state failed: <part>" while the newest finished copy
-  failed (memory only, rebuilt at start from the tasks).
+  `skep:backup`), submitted by a loop that looks once a minute, *the first
+  time one minute after the agent's start (F1)*: with a backup directory,
+  at or after the hour, none started this UTC day (*a failed one tried
+  again 1, 2, 4 and 8 hours after it ended, an interrupted one at the next
+  look: F4, F5*), not while draining or in maintenance. It runs the three
+  programs' `db backup -dir /var/db/skep/backup/daily-<UTC> -keep 50`
+  (absolute paths, no shell, the fixed environment, 1 MiB and 2 minutes
+  each; "no cluster" from `skep-cluster init -check`, as the upgrade tells
+  it, is not a failure), *`skep-cluster`'s first, waited for up to 5
+  minutes while it exits 3 or 4 (F2)*, copies that directory's regular
+  files into `<dir>/skep-state/<UTC>/` through `<UTC>.partial` with a
+  marker, keeps 14 marked copies by name, and fails after the copy,
+  naming the part, when a program failed; *a set with a part missing is
+  `<UTC>.incomplete` without the marker, and only the newest is kept
+  (F3)*. The agent's health check `backup` also fails, not critical, with
+  "the last copy of Skep's own state failed: <part>" while the newest
+  finished copy failed (memory only, rebuilt at start from the tasks,
+  *an interrupted copy skipped: F5*). *(Corrected in place by the review's
+  fixes, section 7; as built, the copy started at once, took the cluster
+  store last without waiting, marked an incomplete set as a copy, and
+  retried every hour.)*
 - **D14.** `skep-setup upgrade`'s line for an accepted `backup` check
   names both causes; exit 0.
 - **D15 to D22. The scheduler** `internal/dailybackup` in the owner's
@@ -3848,17 +3858,18 @@ quotes them, hold, except one sentence of amendment 5:
   and both audit logs; they are as safe as the directory (B12.2).
 - The agent still removes files in exactly three places: its own
   `.partial` files, keep N's candidates, and its own `skep-state`
-  directories; each by a name it has checked, relative to a descriptor,
-  never following a link. Nothing removes a file because a guest or a job
+  directories of the three name forms (`<UTC>`, `<UTC>.partial`,
+  `<UTC>.incomplete`: review fix F3); each by a name it has checked,
+  relative to a descriptor, never following a link. Nothing removes a file because a guest or a job
   is absent.
 
 ### 5. Root-run code changed
 
 New: `internal/backup/keep.go` (`applyKeep`, `keepCandidate`),
 `internal/backup/status.go` (`Service.Status`), `internal/backup/state.go`
-(`StateCopier`: `Pass`, `due`, `run`, `copyState`, `copyInto`,
-`copyFile`, `pruneCopies`, `removeStale`, `Dir.stateTop`, `Dir.marked`,
-`Dir.removeStateDir`), `internal/hostops/statedb.go` (`StateDB`:
+(`StateCopier`: `Pass`, `due`, `run`, `copyState`, `clusterBackup`,
+`copyInto`, `copyFile`, `pruneCopies`, `pruneIncomplete`, `removeStale`,
+`Dir.stateTop`, `Dir.marked`, `Dir.removeStateDir`; `Daily`), `internal/hostops/statedb.go` (`StateDB`:
 `ClusterInitialised`, `DBBackup`, `StateDir`), the internal API's
 operation `backup-status`. Changed: `internal/backup/dir.go`
 (`Dir.RemoveBackup`, `fileRE`), `internal/backup/run.go` (`runBackup`
@@ -3873,4 +3884,72 @@ calls keep N), `internal/backup/service.go` (`checkBackup` takes `keep`;
 The web pages (9a-4); making up a day's backup that never started
 (backlog); the gate's answer to an idempotent replay (backlog); refusing
 `replication off` while a restore over the original is unsettled
-(backlog); a second UTC day in the lab (backlog).
+(backlog); a second UTC day in the lab (backlog); the two rows of the
+review's F7 (backlog).
+
+### 7. The review's fixes (2026-12-11)
+
+The build's lab check stopped in case A on smith
+([9a3c-bd1dfb6-20261211.md](../../tests/integration/backup/results/9a3c-bd1dfb6-20261211.md)):
+`skep-setup upgrade` started the new agent at 13:16:50Z; its copier's
+first pass ran 10 ms later, while `skep_cluster` was still stopped (the
+upgrade restarts it after the agent answers on its socket);
+`skep-cluster db backup` exited 4, the task failed, and the agent's
+`backup` check stayed degraded until the retry an hour later (14:17:50Z,
+succeeded). The review read the code (its R1 to R6, confirmed or corrected
+in the facts file's section "The review's facts") and fixed:
+
+- **F1. The first look waits.** `Loop` makes its first pass one interval
+  (a minute) after its start, never at once. Why: at boot and on an
+  upgrade the agent's start says nothing about `skep_cluster`'s (the rc
+  scripts give no order between them; facts R1).
+- **F2. The cluster store first, and `skep_cluster` waited for.**
+  `node.state_backup` runs the directory check, `skep-cluster init
+  -check`, then (on a host with a cluster) `skep-cluster db backup`
+  **first**; while it exits 3 ("not now") or 4 ("not running") it runs
+  again every 15 s for up to 5 minutes (a cancelled task ends the wait at
+  once; the task's progress says "waiting for skep_cluster"); then the
+  agent's and the API's `db backup`. After the 5 minutes the cluster part
+  is missing with the last exit code and line. Exit 3 and 4 write nothing
+  (facts R5). Exit 1 is not waited for: joining, removed, and a service
+  that has applied nothing since its start (facts R5).
+- **F3. Only a complete set is a copy.** The marker `.skep-state` and the
+  name `skep-state/<UTC>` are for a set with every part (or a host with no
+  cluster). A set with a part missing is copied to
+  `skep-state/<UTC>.incomplete/` without the marker; only the newest
+  `.incomplete` is kept, older ones removed by the same function and rule
+  as the other two forms. Keep 14 counts and removes complete copies only.
+  The task still fails; its error details name the incomplete set
+  (`copy`, `incomplete: true`; the result model gains `incomplete`). Why
+  (R2): a marked incomplete set counted in the 14, so a host whose
+  `skep_cluster` was down for a day, retried hourly, would push every
+  complete copy out.
+- **F4. Retry 1, 2, 4, 8 hours.** A failed (or cancelled) copy is tried
+  again 1 hour after it ended, then 2, 4 and 8 hours, doubled by the
+  failed and cancelled `node.state_backup` tasks of the UTC day (read from
+  the agent's tasks, at most 8 hours), and the next UTC day at the hour
+  whatever the count. Why: with F3 a stopped service no longer displaces
+  copies, but each failed run still adds a `daily-<UTC>` set under
+  `/var/db/skep/backup`, which the three commands prune to 50 together
+  with the upgrades' sets (R2).
+- **F5. An interrupted copy is not a failure.** It is due at the next
+  look, and neither sets nor clears the health text (`Rebuild` skips it).
+  A cancelled one waits as a failed one does and sets no text, as built.
+- **F6. An interrupted daily backup of a guest is not `last_daily`,** as a
+  cancelled one is not: it is not the day's and not a failure, so the
+  scheduler's next pass starts another (R4: as built the scheduler took
+  the day as done, with no backup and no word in health).
+- **F7. Backlog, no code:** the status read lists ZFS for each guest with
+  a job once a minute; a daily backup found running after a restart of
+  `skep-api` does not hold that `skep-api`'s one-at-a-time slot (R6).
+
+Accepted with these fixes, as built (Andy, by sending the review-fix
+prompt): the build run's decisions for review (items 2 to 4 of its
+report); the comment-only edits in `internal/cluster/raftnet/operations.go`
+and `internal/cluster/localapi/handler.go` (the new entry type named
+beside `guest.replication` and `guest.replica_ready`); `POST …/backups`
+answering a document (`BackupStarted`) that holds the task and what keep N
+will do (`keep`, or `keep_not_applied` with the reason); and the build's
+facts R6: the replication setting's write does not repeat on
+`outcome_unknown`, while the job's write (D24) repeats as the user copy
+does.
