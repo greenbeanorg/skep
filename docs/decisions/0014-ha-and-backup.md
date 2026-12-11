@@ -3519,6 +3519,8 @@ disk, row by row, for each `pending` row whose task is not running; every
 rule is idempotent (each was run twice in the tests) and none destroys a
 dataset in the guest's place or under `setaside`: the only destroy is of
 the temporary `.restoring-` tree.
+The backup service's timer applies the same rules once a minute to the
+same rows (review fix F1, section 8).
 
 | Between | On disk | Rows | Recovery at the agent's start | A step whose outcome is unknown |
 |---|---|---|---|---|
@@ -3583,3 +3585,42 @@ the daily part of health `backup` (9a-3c); B6's returning node and its
 9c); the web pages (9a-4). A jail restored over the original, as one
 restored as new, gets no `refquota` (backlog). The storage inventory lists
 `<root>/setaside` as unowned (backlog).
+
+### 8. The review's fixes (2026-12-11)
+
+The review chat read the facts file and the non-test diff of `78c6d5b`;
+its facts R1 to R5 were checked on the branch (facts section 6: R1 to R3
+confirmed, R4 and R5 answered) and Andy approved the fixes by sending the
+prompt of the review fix run.
+
+- **Review fix F1. A `pending` row is settled again without a restart.**
+  When `finish` fails in the running task after both renames (a database
+  error, or the UEFI variables cannot be written) and the task's own settle
+  fails too, the row stayed `pending` until the agent's next start, with
+  the restored datasets under the guest's old rows. Now the backup
+  service's background loop (`CheckLoop`, the one that runs the directory
+  check) runs the start sweep's settle once a minute for every `pending`
+  row whose task is not running: under the guest's guard, never while a
+  restore of that guest runs (a pass marks the guest; a restore over that
+  starts meanwhile is refused `busy`), with the row read again under the
+  guard. Each row's outcome is logged once per change, not once a minute.
+  The rules of section 4, what they may destroy (only the `.restoring-`
+  tree) and the health text are unchanged. The loop runs whether or not a
+  backup directory is configured.
+- **Accepted as built** (the build run's decisions for review): the error
+  code `set_aside_refused`; a discard whose `guest_id` does not match
+  answers `400 invalid`; the discard task's resource `set_aside`;
+  `skep:replica_of` not set on copies; the finish rule protects the copy
+  again; the before-rename rule mounts the jail again; the `set_aside`
+  flag on a snapshot's clone entry; the guest's `CreatedAt` kept; the
+  refusals' verb "restored over"; no `refquota` re-applied (backlog); the
+  storage inventory showing copies as unowned (backlog); the reason in
+  every backup access-audit entry; the discard's access-audit entry
+  without the guest's name and dataset (the task's audit has them);
+  `skepctl` comparing the typed guest ID before it sends; `GET
+  /ha/set-aside` under the backups tag in OpenAPI; and facts R1
+  (`ReceiveRestoring` gained a parameter for a guest whose dataset
+  exists).
+- **Backlog, no code (F2):** a start of a guest whose `pending` row's
+  restore is not running is not refused (facts section 6, R4); and R5's
+  two bookkeeping columns (`updated_at`, `started_once`).

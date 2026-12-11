@@ -213,7 +213,8 @@ delete, snapshot, rollback or settings change is refused `resource_busy`,
 and a backup or replication copy of it is refused `busy`.
 
 **If the agent stops part way** (a crash or a power cut), its next start
-settles the restore before it accepts anything: before the guest's datasets
+settles the restore before it accepts anything (a restore that failed
+without a stop is settled the same way within a minute): before the guest's datasets
 were set aside, the guest is left as it was; after they were set aside but
 before the restored ones were moved in, the guest is put back as it was;
 after that, the restore is finished. It never destroys the guest's datasets
