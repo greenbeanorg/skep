@@ -217,7 +217,10 @@ settles the restore before it accepts anything (a restore that failed
 without a stop is settled the same way within a minute): before the guest's datasets
 were set aside, the guest is left as it was; after they were set aside but
 before the restored ones were moved in, the guest is put back as it was;
-after that, the restore is finished. It never destroys the guest's datasets
+after that, the restore is finished. Until it is settled, every change to
+the guest (a start, delete, snapshot, rollback, settings change, clone,
+backup, replication copy or another restore over) is refused
+`resource_busy`, naming the restore's task; a stop is not. It never destroys the guest's datasets
 or a set-aside copy. If what it finds fits none of these, it leaves
 everything as it is, logs it, and the health check `set_aside` names it.
 

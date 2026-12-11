@@ -64,13 +64,16 @@
   the degraded level, and an upgrade completes on a health degraded by
   it); step 9a-3 is split into 9a-3a and 9a-3b. The passages it changes
   are marked "Amended (amendment 5)".
-- **Amendment 6 (2026-12-10)** is **Proposed**: step 9a-3b as built,
+- **Amendment 6 (2026-12-10)** is **Accepted** (Andy, 2026-12-11, by
+  sending the prompt of the step's merge run): step 9a-3b as built,
   restore over the original with its set-aside copy (`mode` `over`, the
   table `set_aside`, the start sweep's crash rules, `GET /ha/set-aside`,
   `POST /ha/set-aside/{id}/discard`, the health check `set_aside`, the
   upgrade's acceptance of it, `skepctl`), from the step's fixed decisions
-  D1 to D26; step 9a-3 is now three steps, the third (9a-3c) the daily
-  job. The passages it changes are marked "Amended (amendment 6)".
+  D1 to D26, with the review's fixes F1 and G1 to G4 worked in (marked
+  "review fix F1" and "review fix G<n>"); step 9a-3 is now three steps,
+  the third (9a-3c) the daily job. The passages it changes are marked
+  "Amended (amendment 6)".
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
   (code, documents, library; cited "probe facts X.n"),
@@ -3349,9 +3352,11 @@ prompt of the finish run:
 - **K4.** The upgrade's backup line names the node by its host name, as
   built (J2); a member's name can differ (R6): a backlog row.
 
-## Amendment 6 (2026-12-10, Proposed)
+## Amendment 6 (2026-12-10, Accepted)
 
-**Status: Proposed.** Written with the build of step 9a-3b, restore over
+**Status: Accepted** (Andy, 2026-12-11, by sending the prompt of the
+step's merge run, with the review's fixes of section 8). Written with the
+build of step 9a-3b, restore over
 the original and set-aside copies, from the step's fixed decisions D1 to
 D26 (the review chat's choices, which Andy approved by sending the step's
 prompt). The facts it rests on are in
@@ -3392,7 +3397,8 @@ validation until then.
   `no_zfs_disk`), `has_clones` (naming the clones, from the rows and from
   ZFS: "delete them first") and `busy` (a backup, restore or replication
   copy of the guest unfinished, or a set-aside copy of it made in the same
-  second). **"Moving" and "HA holds it meant to run" come with 9b-1 and
+  second), and an unsettled restore of the guest (`resource_busy`, review
+  fix G2). **"Moving" and "HA holds it meant to run" come with 9b-1 and
   9c; nothing checks them today**, because nothing in 9a can move a guest
   or put it under HA.
 - **D4.** The pool is the guest's present pool.
@@ -3530,6 +3536,8 @@ same rows (review fix F1, section 8).
 | steps 5–6 (after the rename into place) | the restored guest in place; the copy | `pending`, the guest's old rows | **finish**: the copy's protection set again, a jail mounted, the UEFI variables written, the step 6 transaction | the transaction: the row's state says whether it committed |
 | after step 6 | the restored guest; the copy | `kept`, the new rows | – | – |
 | a row no rule fits (neither the guest nor the copy is there) | – | `pending` | none: logged as an error and left; the health check names it | – |
+| steps 5–6, the guest running (review fix G3) | the restored guest in place; the copy | `pending`, the guest's old rows | none while the guest is active (the restore's own `Active` check): logged once, the health check names it; the next pass looks again, and finishes once the guest has stopped | – |
+| the copy there, the guest's rows gone (review fix G4) | the copy, with or without a guest in place | `pending`, no rows of the guest | none: neither undo nor finish; logged once and left; the health check names it as a row no rule fits | – |
 
 ### 5. What a compromised `skep-api` gains
 
@@ -3622,5 +3630,43 @@ prompt of the review fix run.
   (`ReceiveRestoring` gained a parameter for a guest whose dataset
   exists).
 - **Backlog, no code (F2):** a start of a guest whose `pending` row's
-  restore is not running is not refused (facts section 6, R4); and R5's
-  two bookkeeping columns (`updated_at`, `started_once`).
+  restore is not running is not refused (facts section 6, R4; review fix
+  G2 below refuses it); and R5's two bookkeeping columns (`updated_at`,
+  `started_once`).
+
+**The merge run's fixes (2026-12-11).** The lab check of `e8f77dc` found
+that a UEFI VM could not be restored over the original: the task's payload
+carried the new rows with the 540,672-byte variable store, and the engine
+refused the payload as larger than 256 KiB, before anything changed. The
+review chat's facts R1 to R6 were checked on `29fab06` (facts section 7:
+R1 to R3 and R6 confirmed, R4 and R5 answered) and Andy approved the fixes
+by sending the prompt of the merge run.
+
+- **Review fix G1. The UEFI variables never travel in a task's payload.**
+  The restore over's payload carries the new rows without them; the task
+  takes them from the definition in the backup file it has just verified,
+  as a restore as new does, and puts them into the intent row's
+  `new_rows` when it writes the row, so the finish rule (section 4) still
+  needs nothing but the row. The set-aside list and the API's answers
+  leave the definitions and rows out, as before.
+- **Review fix G2. A guest with an unsettled restore is left alone.** The
+  task engine asks a gate before it accepts any task; the agent's gate is
+  the backup service's. While a guest has a `pending` row, every task that
+  changes it is refused before it exists, `resource_busy` (409) naming the
+  restore's task (`details.task_id`): "a restore over the original of this
+  guest has not been settled; the agent settles it within a minute, and the
+  health check set_aside names it until then". That covers a start and
+  restart, a delete, a settings, disk or NIC change, a snapshot create,
+  rollback or delete, a clone from it, a backup, a replication copy and a
+  restore over (facts section 7, R5: every one is a task on the guest's
+  ID). A stop, a force stop and the reads are not refused.
+- **Review fix G3. The finish rule waits for a stopped guest** (section 4's
+  table): the other two rules are unchanged.
+- **Review fix G4.** With G2 a delete of such a guest is refused, so the
+  undo rule cannot meet a guest without rows; the settle checks it too:
+  the undo and finish rules do nothing when the guest's rows are gone
+  (section 4's table).
+- `skepctl.md`'s sentence on a discard's wrong guest ID is corrected (G5;
+  facts R6): only an ID typed on a terminal is compared before sending.
+  Review fix F1 is accepted as built (G6), with the last run's deviations
+  (cases F to I run after E's refusal, the driver's corrections).

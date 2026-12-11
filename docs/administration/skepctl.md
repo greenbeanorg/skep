@@ -214,8 +214,10 @@ node you talk to): one line per copy with its ID, guest ID and name, kind,
 reason, time, size, backup and dataset, and a line for any restore that did
 not settle; it needs `system:read`. `ha set-aside discard ID --node NODE`
 destroys one copy: it prints the copy and asks "Type the guest ID to
-confirm: " (`--guest-id` answers it without a terminal; an ID that is not
-the copy's guest sends nothing). It needs `ha:manage` and quorum. See
+confirm: " (`--guest-id` answers it without a terminal). An ID typed on the
+terminal is compared before anything is sent; with `--guest-id` the ID is
+sent and the agent refuses one that is not the copy's guest (`400`); nothing
+is destroyed either way. It needs `ha:manage` and quorum. See
 [Backups](backups.md).
 
 ## First login: trusting the server's key
