@@ -6,8 +6,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/greenbeanorg/skep/internal/audit"
+	"github.com/greenbeanorg/skep/internal/database"
 	"github.com/greenbeanorg/skep/internal/tasks"
 	"github.com/greenbeanorg/skep/pkg/models"
 )
@@ -146,5 +148,33 @@ func TestBackupStatusNoReadCancelledAndCap(t *testing.T) {
 	}
 	if st := read(); st.DailyFailuresInARow != models.MaxFailuresCounted || st.LastDaily.Status != models.TaskFailed {
 		t.Fatalf("after 12 failures: %+v", st)
+	}
+}
+
+// The review's F6: an interrupted daily backup, read through the status
+// read, is not the last daily backup and no failure.
+func TestBackupStatusInterrupted(t *testing.T) {
+	r := newRig(t)
+	r.addVM(vmA, "web")
+	ctx := context.Background()
+	r.backupAs(daily, vmA)
+	st, err := r.svc.Status(ctx, models.BackupStatusRequest{Kind: "vm", GuestID: vmA})
+	if err != nil || st.LastDaily == nil {
+		t.Fatalf("%+v %v", st, err)
+	}
+	ok := st.LastDaily.TaskID
+	store := database.NewTaskStore(r.db)
+	now := time.Now().UTC()
+	task := tasks.Task{ID: "interrupted-daily", NodeID: r.svc.o.NodeID, Type: models.TaskGuestBackup, ResourceType: ResourceBackup, ResourceID: vmA,
+		Actor: models.TaskActor{ID: audit.ActorBackup, Name: audit.ActorBackup}, RequestHash: "h", Payload: json.RawMessage(`{}`), CreatedAt: now}
+	if _, _, err := store.Create(ctx, task, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.InterruptAll(ctx, now, "interrupted", "the agent restarted"); err != nil {
+		t.Fatal(err)
+	}
+	st, err = r.svc.Status(ctx, models.BackupStatusRequest{Kind: "vm", GuestID: vmA})
+	if err != nil || st.LastDaily == nil || st.LastDaily.TaskID != ok || st.DailyFailuresInARow != 0 || st.RunningTaskID != "" {
+		t.Fatalf("after an interrupted daily backup: %+v %+v %v", st, st.LastDaily, err)
 	}
 }

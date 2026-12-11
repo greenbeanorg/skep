@@ -14,8 +14,10 @@ import (
 
 	"github.com/greenbeanorg/skep/internal/agentproto"
 	"github.com/greenbeanorg/skep/internal/audit"
+	"github.com/greenbeanorg/skep/internal/backup"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
 	"github.com/greenbeanorg/skep/internal/cluster/haapi"
+	"github.com/greenbeanorg/skep/internal/tasks"
 	"github.com/greenbeanorg/skep/pkg/models"
 )
 
@@ -56,31 +58,21 @@ type fakeAgent struct {
 
 func (f *fakeAgent) status(guest string) models.BackupStatus {
 	st := models.BackupStatus{GuestID: guest, DailyHour: f.hour, Configured: true, CanBackUp: true}
-	succeeded := false
+	// The agent's own rule over its tasks, newest first.
+	var list []tasks.Task
 	for i := len(f.tasks) - 1; i >= 0; i-- {
 		t := f.tasks[i]
 		if t.guest != guest {
 			continue
 		}
-		if !t.status.Terminal() {
-			st.RunningTaskID = t.id
-			continue
+		s := t.started
+		tt := tasks.Task{ID: t.id, Status: t.status, Actor: models.TaskActor{ID: t.actor}, StartedAt: &s, FinishedAt: t.finished}
+		if t.reason != "" {
+			tt.ErrorDetails = map[string]any{"reason": t.reason}
 		}
-		if t.actor != audit.ActorBackup {
-			continue
-		}
-		if st.LastDaily == nil {
-			s := t.started
-			st.LastDaily = &models.BackupRun{TaskID: t.id, Status: t.status, StartedAt: &s, FinishedAt: t.finished, Reason: t.reason}
-		}
-		switch {
-		case succeeded:
-		case t.status == models.TaskSucceeded:
-			succeeded = true
-		case t.status == models.TaskFailed && st.DailyFailuresInARow < models.MaxFailuresCounted:
-			st.DailyFailuresInARow++
-		}
+		list = append(list, tt)
 	}
+	backup.Daily(&st, list)
 	return st
 }
 

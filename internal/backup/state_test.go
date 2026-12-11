@@ -30,6 +30,8 @@ type fakeStateDB struct {
 	parent string
 	mu     sync.Mutex
 	fail   map[string]error
+	// seq answers a part's calls in turn before fail does.
+	seq    map[string][]error
 	noInit bool
 	calls  []string
 	// after, when set, runs on the directory once a part has written.
@@ -47,6 +49,9 @@ func (f *fakeStateDB) DBBackup(_ context.Context, part, name string) ([]byte, er
 	f.mu.Lock()
 	f.calls = append(f.calls, part)
 	err := f.fail[part]
+	if q := f.seq[part]; len(q) > 0 {
+		err, f.seq[part] = q[0], q[1:]
+	}
 	f.mu.Unlock()
 	if _, perr := hostops.StateDir(name); perr != nil {
 		return nil, perr
@@ -83,6 +88,8 @@ type stateRig struct {
 	now    time.Time
 	mu     sync.Mutex
 	store  *database.TaskStore
+	// slept is what the copier's waits added to the clock.
+	slept time.Duration
 }
 
 func (r *stateRig) clock() time.Time {
@@ -95,6 +102,18 @@ func (r *stateRig) set(t time.Time) {
 	r.mu.Lock()
 	r.now = t
 	r.mu.Unlock()
+}
+
+// sleep is the copier's wait on the test's clock: it moves the clock.
+func (r *stateRig) sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.now = r.now.Add(d)
+	r.slept += d
+	r.mu.Unlock()
+	return nil
 }
 
 func newStateRig(t *testing.T) *stateRig {
@@ -112,19 +131,23 @@ func newStateRig(t *testing.T) *stateRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine, err := tasks.New(tasks.Options{Store: database.NewTaskStore(db), Audit: database.NewAuditLog(db), NodeID: nodeID,
+	c, top := testChecker(t, 0)
+	r := &stateRig{t: t, dir: filepath.Join(top, "bk"), src: filepath.Join(top, "db", "backup"),
+		now: time.Date(2026, 12, 11, 2, 0, 0, 0, time.UTC), store: database.NewTaskStore(db)}
+	// The engine runs on the test's clock too: the tasks' times decide
+	// what is due, whatever day the test runs on.
+	engine, err := tasks.New(tasks.Options{Store: r.store, Audit: database.NewAuditLog(db), NodeID: nodeID, Now: r.clock,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), MaintenanceStore: database.NewMaintenanceStore(db)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, top := testChecker(t, 0)
-	r := &stateRig{t: t, engine: engine, dir: filepath.Join(top, "bk"), src: filepath.Join(top, "db", "backup"),
-		now: time.Date(2026, 12, 11, 2, 0, 0, 0, time.UTC), store: database.NewTaskStore(db)}
+	r.engine = engine
 	mkdirs(t, r.dir, 0o700)
 	mkdirs(t, r.src, 0o700)
-	r.db = &fakeStateDB{parent: r.src, fail: map[string]error{}}
+	r.db = &fakeStateDB{parent: r.src, fail: map[string]error{}, seq: map[string][]error{}}
 	r.c = NewStateCopier(StateOptions{Engine: engine, History: r.store, DB: r.db, Directory: r.dir, Checker: c, Source: c,
-		SourceParent: r.src, NodeID: nodeID, DailyHour: 2, Now: r.clock, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		SourceParent: r.src, NodeID: nodeID, DailyHour: 2, Now: r.clock, Sleep: r.sleep,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err := engine.Register(r.c.Definition()); err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +241,8 @@ func TestStateCopy(t *testing.T) {
 			t.Errorf("%s: %v", d, st.Mode())
 		}
 	}
-	if !slices.Equal(r.db.calls, []string{hostops.StatePartAgent, hostops.StatePartAPI, "init -check", hostops.StatePartCluster}) {
+	// The cluster store first (the review's F2).
+	if !slices.Equal(r.db.calls, []string{"init -check", hostops.StatePartCluster, hostops.StatePartAgent, hostops.StatePartAPI}) {
 		t.Errorf("calls %v", r.db.calls)
 	}
 	r.set(time.Date(2026, 12, 11, 23, 59, 0, 0, time.UTC))
@@ -249,10 +273,11 @@ func TestStateCopyNoCluster(t *testing.T) {
 	}
 }
 
-// V5 (D12, D13): a program that fails (skep-cluster's exit 3) fails the
-// task naming the part, after what was written is copied; the backup check
-// says so, from memory and after a restart from the tasks; the next try is
-// an hour after the failure ended; a copy that succeeds clears the check.
+// V5 (D12, D13; the review's F2, F3): skep-cluster's exit 3 is waited for
+// 5 minutes, then the task fails naming the part; what was written is
+// copied as <UTC>.incomplete, without the marker; the backup check says
+// so, from memory and after a restart from the tasks; the next try is an
+// hour after the failure ended; a copy that succeeds clears the check.
 func TestStateCopyFailedPart(t *testing.T) {
 	r := newStateRig(t)
 	r.db.fail[hostops.StatePartCluster] = &hostops.CommandError{Name: "skep-cluster", ExitCode: 3, Stderr: "not now"}
@@ -260,9 +285,15 @@ func TestStateCopyFailedPart(t *testing.T) {
 	if task.Status != models.TaskFailed || !strings.Contains(task.ErrorMessage, "skep-cluster (skep-cluster exited 3: not now)") {
 		t.Fatalf("%s %s", task.Status, task.ErrorMessage)
 	}
-	ents, _ := os.ReadDir(filepath.Join(r.dir, StateDirName, "20261211T020000Z"))
-	if len(ents) != 8 { // the agent's and the API's files, their marker, ours
-		t.Fatalf("copy holds %d entries", len(ents))
+	if r.slept < 5*time.Minute || r.slept > 5*time.Minute+15*time.Second {
+		t.Fatalf("waited %v for skep_cluster", r.slept)
+	}
+	ents, _ := os.ReadDir(filepath.Join(r.dir, StateDirName, "20261211T020000Z.incomplete"))
+	if len(ents) != 7 { // the agent's and the API's files and their marker; no copy marker
+		t.Fatalf("incomplete copy holds %d entries", len(ents))
+	}
+	if task.ErrorDetails["copy"] != filepath.Join(r.dir, StateDirName, "20261211T020000Z.incomplete") {
+		t.Fatalf("details %v", task.ErrorDetails)
 	}
 	want := "the last copy of Skep's own state failed: skep-cluster (skep-cluster exited 3: not now)"
 	if p := r.c.Problem(); p != want {
@@ -458,11 +489,13 @@ func TestStateCopyLinksExitOneAndDrain(t *testing.T) {
 	}
 	// A drain, the day after: nothing is submitted until it is cleared.
 	delete(r.db.fail, hostops.StatePartAgent)
+	// The drain expires on the engine's clock, which is the test's: the
+	// clock is set first.
+	r.set(time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC))
 	by := tasks.DrainActor{Actor: models.TaskActor{ID: "u-1", Name: "admin"}, RequestID: "r"}
 	if _, _, err := r.engine.SetDrain(context.Background(), "upgrade", by); err != nil {
 		t.Fatal(err)
 	}
-	r.set(time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC))
 	if _, ran := r.pass(); ran {
 		t.Fatal("a copy while draining")
 	}
