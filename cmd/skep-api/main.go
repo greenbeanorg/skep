@@ -365,6 +365,7 @@ func runServer(ctx context.Context, args []string, e env) error {
 		Forward:        node,
 		Replication:    repl,
 		Backups:        agent,
+		BackupJobs:     daily,
 	}
 	handler := api.NewHandler(apiOpts)
 	// The node listener's handler shares the backends and the audit, and
