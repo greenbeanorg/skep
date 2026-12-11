@@ -511,3 +511,36 @@ func TestHealthNamesFive(t *testing.T) {
 func ctxUser() context.Context {
 	return agentproto.WithCaller(context.Background(), agentproto.Caller{ActorID: "u-1", ActorName: "admin", RequestID: "req-1"})
 }
+
+// V7 (D16): a guest that lost its job, or whose owner is another node now,
+// is dropped: no retry of its failure, no further daily backup, and the
+// health check no longer names it.
+func TestLostJobOrOwnerIsDropped(t *testing.T) {
+	r := newRig(t)
+	r.at(2 * time.Hour)
+	r.agent.finish(guestA, models.TaskFailed, models.ReasonDirectoryUnsafe)
+	r.at(2*time.Hour + time.Minute)
+	if h := r.svc.Health(context.Background()); !strings.Contains(h, "bj-j1") {
+		t.Fatalf("health %q", h)
+	}
+	r.ha.setJob(guestA, 0)
+	r.at(2*time.Hour + 2*time.Minute)
+	if h := r.svc.Health(context.Background()); h != "" {
+		t.Fatalf("health after the job went: %q", h)
+	}
+	r.at(2*time.Hour + 30*time.Minute)
+	r.at(5 * time.Hour)
+	r.want("without a job", guestA, 1)
+	if v, err := r.svc.View(ctxUser(), "container", guestA); err != nil || v.Job != nil || (v.Schedule != nil && v.Schedule.NextRunAt != nil) {
+		t.Fatalf("view without a job: %+v %v", v, err)
+	}
+	// Another guest's owner changes before its first daily backup.
+	r2 := newRig(t)
+	r2.ha.mu.Lock()
+	r2.ha.ans.Guests[0].Owner = nodeB
+	r2.ha.ans.Index++
+	r2.ha.mu.Unlock()
+	r2.at(2 * time.Hour)
+	r2.at(3 * time.Hour)
+	r2.want("owned by another node", guestA, 0)
+}

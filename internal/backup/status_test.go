@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/greenbeanorg/skep/internal/audit"
+	"github.com/greenbeanorg/skep/internal/tasks"
 	"github.com/greenbeanorg/skep/pkg/models"
 )
 
@@ -88,5 +89,62 @@ func TestBackupStatusLongestNames(t *testing.T) {
 	b, _ := json.Marshal(st)
 	if err != nil || st.LastDaily == nil || len(b) > 4096 {
 		t.Fatalf("%v, %d bytes", err, len(b))
+	}
+}
+
+// V4 (D9): the status read makes no file-system read (the checker fails
+// the test once the first check is done); a cancelled daily backup is not
+// the last daily backup and no failure; the failures in a row stop at 10.
+func TestBackupStatusNoReadCancelledAndCap(t *testing.T) {
+	r := newRig(t)
+	r.addVM(vmA, "web")
+	r.svc.Check()
+	ctx := context.Background()
+	read := func() models.BackupStatus {
+		t.Helper()
+		owner := r.svc.o.Checker.Owner
+		r.svc.o.Checker.Owner = func(uint32) bool { t.Error("the status read walked the directory"); return true }
+		defer func() { r.svc.o.Checker.Owner = owner }()
+		st, err := r.svc.Status(ctx, models.BackupStatusRequest{Kind: "vm", GuestID: vmA})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	if st := read(); !st.CanBackUp || st.Directory == nil || !st.Directory.OK {
+		t.Fatalf("fresh: %+v", st)
+	}
+	r.backupAs(daily, vmA)
+	ok := read().LastDaily
+	// A daily backup cancelled while its snapshot waits.
+	started := make(chan struct{})
+	r.host.mu.Lock()
+	r.host.hooks["snapshot"] = func(ctx context.Context) error { close(started); <-ctx.Done(); return ctx.Err() }
+	r.host.mu.Unlock()
+	task, err := r.svc.Backup(ctx, daily, models.BackupRequest{Kind: "vm", GuestID: vmA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if st := read(); st.RunningTaskID != task.ID {
+		t.Fatalf("running: %+v", st)
+	}
+	if _, err := r.engine.Cancel(ctx, task.ID, tasks.CancelRequest{Actor: models.TaskActor{ID: "u-1", Name: "admin"}, RequestID: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.wait(task.ID); got.Status != models.TaskCancelled {
+		t.Fatalf("the backup ended %s", got.Status)
+	}
+	if st := read(); st.LastDaily == nil || st.LastDaily.TaskID != ok.TaskID || st.DailyFailuresInARow != 0 || st.RunningTaskID != "" {
+		t.Fatalf("after a cancel: %+v %+v", st, st.LastDaily)
+	}
+	r.host.mu.Lock()
+	r.host.hooks["snapshot"] = func(context.Context) error { return errors.New("boom") }
+	r.host.mu.Unlock()
+	for range models.MaxFailuresCounted + 2 {
+		r.backupAs(daily, vmA)
+	}
+	if st := read(); st.DailyFailuresInARow != models.MaxFailuresCounted || st.LastDaily.Status != models.TaskFailed {
+		t.Fatalf("after 12 failures: %+v", st)
 	}
 }

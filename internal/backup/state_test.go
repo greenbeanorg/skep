@@ -32,6 +32,8 @@ type fakeStateDB struct {
 	fail   map[string]error
 	noInit bool
 	calls  []string
+	// after, when set, runs on the directory once a part has written.
+	after func(dir string)
 }
 
 func (f *fakeStateDB) ClusterInitialised(context.Context) (bool, error) {
@@ -64,6 +66,9 @@ func (f *fakeStateDB) DBBackup(_ context.Context, part, name string) ([]byte, er
 		if err := os.WriteFile(filepath.Join(dir, n), []byte(strings.Repeat(n, 1000)), 0o600); err != nil {
 			return nil, err
 		}
+	}
+	if f.after != nil {
+		f.after(dir)
 	}
 	return []byte("ok\n"), nil
 }
@@ -398,5 +403,73 @@ func TestStateCopyNotWhileDrainingOrInMaintenance(t *testing.T) {
 	r.db.fail["init"] = errors.New("cannot run")
 	if task, ran := r.pass(); !ran || task.Status != models.TaskFailed || !strings.Contains(task.ErrorMessage, "skep-cluster (skep-cluster init -check: cannot run)") {
 		t.Fatalf("%v %s", ran, task.ErrorMessage)
+	}
+}
+
+// V5 (D12): a link and a subdirectory in the programs' directory are
+// neither copied nor followed (the link's target is not read into the
+// copy); a program's exit 1 fails the task naming the part, as exit 3
+// does; no copy while the node drains.
+func TestStateCopyLinksExitOneAndDrain(t *testing.T) {
+	r := newStateRig(t)
+	outside := filepath.Join(t.TempDir(), "secret.db")
+	if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.db.after = func(dir string) {
+		os.Symlink(outside, filepath.Join(dir, "linked.db"))
+		os.Mkdir(filepath.Join(dir, "sub"), 0o700)
+		os.WriteFile(filepath.Join(dir, "sub", "inner.db"), []byte("inner"), 0o600)
+	}
+	task, ran := r.pass()
+	if !ran || task.Status != models.TaskSucceeded {
+		t.Fatalf("%v %s %s", ran, task.Status, task.ErrorMessage)
+	}
+	var res models.StateBackupResult
+	json.Unmarshal(task.Result, &res)
+	for _, f := range res.Files {
+		if f.Name == "linked.db" || f.Name == "sub" || strings.Contains(f.Name, "inner") {
+			t.Errorf("copied %s", f.Name)
+		}
+	}
+	ents, err := os.ReadDir(res.Copy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range ents {
+		if e.Name() == "linked.db" || e.Name() == "sub" || e.IsDir() || e.Type()&os.ModeSymlink != 0 {
+			t.Errorf("the copy holds %s (%v)", e.Name(), e.Type())
+		}
+	}
+	if b, _ := os.ReadFile(outside); string(b) != "outside" {
+		t.Error("the link's target changed")
+	}
+	if len(res.Files) != 9 {
+		t.Errorf("%d files copied, want the 9 regular ones", len(res.Files))
+	}
+	// Exit 1 of a program, the next day.
+	r.db.after = nil
+	r.db.fail[hostops.StatePartAgent] = &hostops.CommandError{Name: "skep-agent", ExitCode: 1, Stderr: "locked"}
+	r.set(time.Date(2026, 12, 12, 2, 0, 0, 0, time.UTC))
+	task, _ = r.pass()
+	if task.Status != models.TaskFailed || !strings.Contains(task.ErrorMessage, "skep-agent (skep-agent exited 1: locked)") ||
+		!strings.Contains(r.c.Problem(), "skep-agent exited 1") {
+		t.Fatalf("exit 1: %s %q %q", task.Status, task.ErrorMessage, r.c.Problem())
+	}
+	// A drain, the day after: nothing is submitted until it is cleared.
+	delete(r.db.fail, hostops.StatePartAgent)
+	by := tasks.DrainActor{Actor: models.TaskActor{ID: "u-1", Name: "admin"}, RequestID: "r"}
+	if _, _, err := r.engine.SetDrain(context.Background(), "upgrade", by); err != nil {
+		t.Fatal(err)
+	}
+	r.set(time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC))
+	if _, ran := r.pass(); ran {
+		t.Fatal("a copy while draining")
+	}
+	if err := r.engine.ClearDrain(context.Background(), "upgrade", by); err != nil {
+		t.Fatal(err)
+	}
+	if task, ran := r.pass(); !ran || task.Status != models.TaskSucceeded {
+		t.Fatalf("after the drain: %v %s", ran, task.Status)
 	}
 }

@@ -135,7 +135,9 @@ state (feature level 2), so every node knows it; the guest's owner runs it.
 - **Once a day.** The owner's `skep-api` starts a guest's daily backup at
   its first look at or after the hour (it looks every few seconds and
   reads each guest's state at least once a minute), unless one already
-  started that UTC day, or a backup of the guest is running. A job set
+  started that UTC day, or a backup of the guest is running (a daily
+  backup that was cancelled does not count: the next look starts
+  another). A job set
   after the hour has its first daily backup at once. A day whose backup
   never started (the node was down all day after the hour) is not made up:
   the next is the next day's.

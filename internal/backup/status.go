@@ -62,7 +62,9 @@ func (s *Service) Status(ctx context.Context, req models.BackupStatusRequest) (m
 				out.RunningTaskID = t.ID
 			}
 			continue
-		case t.Actor.ID != audit.ActorBackup:
+		case t.Actor.ID != audit.ActorBackup, t.Status == models.TaskCancelled:
+			// A backup by hand is not a daily one, and a cancelled daily
+			// backup is not counted (V4): the next pass may start another.
 			continue
 		case out.LastDaily == nil:
 			out.LastDaily = runOf(t)

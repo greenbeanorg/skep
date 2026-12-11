@@ -3739,9 +3739,10 @@ until then.
   `configured` and the directory's last check (no file-system read),
   `can_back_up` with reason and words (the backup's own checks without a
   snapshot), `running_task_id`, `last_daily` (the newest finished
-  `guest.backup` by `skep:backup`) and `daily_failures_in_a_row` (failed
-  daily tasks since the newest succeeded one, at most 10; cancelled and
-  interrupted are not failures). A guest the agent does not hold is 404.
+  `guest.backup` by `skep:backup` that was not cancelled: a cancelled daily
+  backup is ignored, so the next pass may start another) and
+  `daily_failures_in_a_row` (failed daily tasks since the newest succeeded
+  one, at most 10; interrupted ones are not failures). A guest the agent does not hold is 404.
   The gate is unchanged.
 - **D11 to D13. `node.state_backup`**, the agent's own task (actor
   `skep:backup`), submitted by a loop that looks once a minute: with a
