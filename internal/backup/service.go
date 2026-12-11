@@ -79,8 +79,11 @@ type Options struct {
 	Guard     func(ctx context.Context, guestID string, actor models.TaskActor) (release func(), err error)
 	Active    func(ctx context.Context, kind, id string) (running bool, state string, err error)
 	History   replication.History
-	Now       func() time.Time
-	Logger    *slog.Logger
+	// SettleEvery is how often CheckLoop settles the pending set-aside
+	// rows (review fix F1); zero is SettleEvery.
+	SettleEvery time.Duration
+	Now         func() time.Time
+	Logger      *slog.Logger
 }
 
 // Caller is who asked, for the task and the audit log.
