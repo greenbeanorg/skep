@@ -548,3 +548,29 @@ func TestClearAgain(t *testing.T) {
 		}
 	}
 }
+
+// D30 (step 9a-3c): the agent's gate answering resource_busy (another task
+// holds the guest, details.task_id) is a 60 s wait with reason busy and
+// the gate's words, not a failure.
+func TestScheduleWaitsAtTheGate(t *testing.T) {
+	s := newSchedRig(t, 60, false)
+	s.accepted(-60)
+	gate := "the guest is busy with task 4f0c…; try again when it has finished"
+	s.agent.err = &models.Error{Code: models.CodeResourceBusy, Message: gate, Details: map[string]any{"task_id": "4f0c"}}
+	why, fails, tried, submitted := s.waits(0)
+	if why != WaitBusy || fails != 0 || !tried || !submitted {
+		t.Fatalf("waiting %q, failures %d, tried %v, submitted %v", why, fails, tried, submitted)
+	}
+	s.svc.mu.Lock()
+	msg := s.svc.plan[guestA].waitMsg
+	s.svc.mu.Unlock()
+	if msg != gate {
+		t.Fatalf("message %q", msg)
+	}
+	if _, _, tried, _ := s.waits(59); tried {
+		t.Fatal("tried again before 60 s")
+	}
+	if why, fails, tried, _ := s.waits(60); why != WaitBusy || fails != 0 || !tried {
+		t.Fatalf("at 60 s: %q, failures %d, tried %v", why, fails, tried)
+	}
+}
