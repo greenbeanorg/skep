@@ -17,13 +17,13 @@ driver it uses.
 
 ```
 go 1.26.0
-toolchain go1.27.4
+toolchain go1.27.5
 ```
 
-- `toolchain go1.27.4` is the pin. It is the newest stable release at the
-  time of writing, and Go's toolchain management makes any older `go`
-  command download and use exactly that version, so developers and CI build
-  with the same compiler.
+- `toolchain go1.27.5` is the pin (raised from go1.27.4 on 2026-12-11 for
+  GO-2026-7052, -7051, -7049 and -7038 in `net/http` and `encoding/json`).
+  Go's toolchain management makes any older `go` command download and use
+  exactly that version, so developers and CI build with the same compiler.
 - `go 1.26.0` is the minimum language version. Go supports the two newest
   release lines, 1.27 and 1.26. Declaring the older one keeps the module
   buildable with a packaged Go on FreeBSD that lags one release behind, when

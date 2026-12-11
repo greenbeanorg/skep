@@ -80,7 +80,7 @@ API, a web UI, and a CLI.
 
 ## Requirements
 
-- Go 1.26 or newer. `go.mod` pins toolchain `go1.27.4`; with the default
+- Go 1.26 or newer. `go.mod` pins toolchain `go1.27.5`; with the default
   `GOTOOLCHAIN=auto`, an older Go downloads that toolchain automatically.
 - GNU Make and Git.
 - No C compiler is needed. Skep builds with `CGO_ENABLED=0`.
