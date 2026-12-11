@@ -54,6 +54,14 @@ func (s *Service) Status(ctx context.Context, req models.BackupStatusRequest) (m
 	if err != nil {
 		return models.BackupStatus{}, err
 	}
+	Daily(&out, list)
+	return out, nil
+}
+
+// Daily fills a status read's daily fields from a guest's guest.backup
+// tasks, newest first (D9): the running task, the last daily backup and the
+// daily failures in a row. The scheduler's tests use it as the agent does.
+func Daily(out *models.BackupStatus, list []tasks.Task) {
 	succeeded := false
 	for _, t := range list {
 		switch {
@@ -77,7 +85,6 @@ func (s *Service) Status(ctx context.Context, req models.BackupStatusRequest) (m
 			out.DailyFailuresInARow++
 		}
 	}
-	return out, nil
 }
 
 // runOf is a finished guest.backup as the status read gives it.
