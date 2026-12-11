@@ -82,7 +82,9 @@ type StateOptions struct {
 	DailyHour    int
 	PeerUID      uint32
 	Now          func() time.Time
-	Logger       *slog.Logger
+	// Sleep waits d or until ctx ends; tests replace it.
+	Sleep  func(ctx context.Context, d time.Duration) error
+	Logger *slog.Logger
 }
 
 // StateCopier is the daily copy's task and loop.
@@ -105,7 +107,22 @@ func NewStateCopier(o StateOptions) *StateCopier {
 	if o.SourceParent == "" {
 		o.SourceParent = hostops.StateBackupParent
 	}
+	if o.Sleep == nil {
+		o.Sleep = sleep
+	}
 	return &StateCopier{o: o, log: o.Logger}
+}
+
+// sleep waits d or until ctx ends.
+func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // Definition is node.state_backup's task definition.
