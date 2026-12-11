@@ -143,7 +143,8 @@ const (
 	// it as an unknown operation (forbidden); the joining host then makes
 	// the join call.
 	OpJoinLevels = "join-levels"
-	// OpHAWrite is a guest.replication or guest.replica_ready entry passed
+	// OpHAWrite is a guest.replication, guest.replica_ready or (step 9a-3c)
+	// guest.backup_job entry passed
 	// by a member to the leader (ADR 0014 amendment 3; step 9a-2b, D2).
 	// The leader takes the entry's origin from the calling key, never from
 	// the body. A build before it answers it as an unknown operation
