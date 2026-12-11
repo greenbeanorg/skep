@@ -218,6 +218,33 @@ func (s *Service) restoreOver(ctx context.Context, treq tasks.Request, refuse fu
 		SetAsideID: t.ID}, nil
 }
 
+// Unsettled is the engine's gate (review fix G2): a request that changes a
+// guest with a pending set-aside row is refused before a task exists, with
+// resource_busy naming the restore's task. A stop is not refused; reads
+// are not tasks.
+func (s *Service) Unsettled(ctx context.Context, req tasks.Request) error {
+	switch req.ResourceType {
+	case models.VMResource, models.ContainerResource, ResourceBackup, replication.ResourceReplication:
+	default:
+		return nil
+	}
+	if s.o.SetAsides == nil || req.Type == models.TaskVMStop || req.Type == models.TaskVMForceStop || req.Type == models.TaskContainerStop {
+		return nil
+	}
+	list, err := s.o.SetAsides.List(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range list {
+		if r.State == models.SetAsidePending && r.GuestID == req.ResourceID {
+			return &models.Error{Code: models.CodeResourceBusy, Message: "a restore over the original of this guest has not been settled; " +
+				"the agent settles it within a minute, and the health check set_aside names it until then",
+				Details: map[string]any{"task_id": r.TaskID}}
+		}
+	}
+	return nil
+}
+
 // poolRoom refuses a restore the pool has no room for (the file's bytes).
 func (s *Service) poolRoom(ctx context.Context, pool string, need int64) error {
 	p, err := s.o.Ops.ZFS.Pool(ctx, pool)

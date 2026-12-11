@@ -199,6 +199,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			"since", maintenance.Since, "changed_by", maintenance.ChangedBy)
 	}
 	taskStore := database.NewTaskStore(db)
+	// The backup service refuses a change to a guest whose restore over
+	// has not settled, before a task exists (amendment 6, review fix G2):
+	// backups is set below, before the engine starts.
+	var backups *backup.Service
 	engine, err := tasks.New(tasks.Options{
 		Store:            taskStore,
 		Audit:            database.NewAuditLog(db),
@@ -207,6 +211,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		QueueSize:        cfg.Tasks.QueueSize,
 		Maintenance:      maintenance,
 		MaintenanceStore: maintenanceStore,
+		Gate:             func(ctx context.Context, req tasks.Request) error { return backups.Unsettled(ctx, req) },
 		Logger:           log,
 	})
 	if err != nil {
@@ -267,7 +272,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// A restore over the original holds the guest as a delete does (the
 	// guards below, amendment 6, D5): guards is set before any task runs.
 	var guards guestGuards
-	backups := backup.New(backup.Options{
+	backups = backup.New(backup.Options{
 		Engine:         engine,
 		Ops:            host,
 		Guests:         guestRows{vms: database.NewVMStore(db), containers: database.NewContainerStore(db)},

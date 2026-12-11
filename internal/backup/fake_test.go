@@ -501,15 +501,18 @@ func newRig(t *testing.T, extra ...tasks.Definition) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var r *rig
 	engine, err := tasks.New(tasks.Options{Store: database.NewTaskStore(db), Audit: database.NewAuditLog(db), NodeID: nodeID,
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		// The agent's gate (review fix G2).
+		Gate: func(ctx context.Context, req tasks.Request) error { return r.svc.Unsettled(ctx, req) }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	c, top := testChecker(t, 0)
 	dir := filepath.Join(top, "bk")
 	mkdirs(t, dir, 0o700)
-	r := &rig{t: t, engine: engine, host: newFakeHost(t), dir: dir, vms: database.NewVMStore(db), cts: database.NewContainerStore(db),
+	r = &rig{t: t, engine: engine, host: newFakeHost(t), dir: dir, vms: database.NewVMStore(db), cts: database.NewContainerStore(db),
 		guests: fakeGuests{vms: map[string]models.VM{}, containers: map[string]models.Container{}}, db: db,
 		snaps: database.NewSnapshotStore(db), running: map[string]bool{}}
 	r.sa = &recSetAsides{SetAsideStore: database.NewSetAsideStore(db), host: r.host}
