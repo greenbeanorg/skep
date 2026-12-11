@@ -46,6 +46,8 @@ type SnapshotRows interface {
 }
 
 // overRows are the rows a restore over writes (the intent row's new_rows).
+// UEFIVars is empty in the task's payload: the task adds them from the
+// file it has verified (review fix G1).
 type overRows struct {
 	VM        *models.VM        `json:"vm,omitempty"`
 	Container *models.Container `json:"container,omitempty"`
@@ -252,7 +254,7 @@ func (s *Service) newRows(ctx context.Context, g overGuest, def replication.Defi
 		for _, disk := range row.Disks {
 			pl.DiskIDs["disk"+strconv.Itoa(disk.Slot)] = disk.ID
 		}
-		rows.VM, rows.UEFIVars = &row, def.UEFIVars
+		rows.VM = &row
 		return rows, nil
 	}
 	if def.Container == nil || g.def.Container == nil {
@@ -308,6 +310,9 @@ func (s *Service) runOver(ctx context.Context, task tasks.Task, report tasks.Rep
 	if g.pool != p.Pool {
 		return nil, failure(refusedRestore(models.ReasonInvalid, "the guest's pool changed since the restore was asked for; ask again", nil))
 	}
+	if err := withVars(&p, def); err != nil {
+		return nil, err
+	}
 	datasets, err := s.receiveOver(ctx, d, p, owner, task.ID, h.BackupID, report)
 	if err != nil {
 		s.undoReceive(p, owner, task.ID)
@@ -340,6 +345,23 @@ func (s *Service) runOver(ctx context.Context, task tasks.Task, report tasks.Rep
 		OriginalGuestID: h.GuestID, OriginalName: h.Name, MediaDropped: dropped, TemplateID: def.TemplateID, ClonedFrom: def.ClonedFrom,
 		Seconds: s.o.Now().Sub(start).Seconds(), Mode: models.RestoreOver, SetAsideID: rec.ID, SetAsideDataset: rec.Dataset,
 		SnapshotsSetAside: snaps}, nil
+}
+
+// withVars puts the verified file's UEFI variables into the payload's
+// new rows, which the intent row keeps: they never travel in a task's
+// payload, which they could outgrow (review fix G1).
+func withVars(p *restorePayload, def replication.Definition) error {
+	if p.Kind != hostops.OwnerVM || len(def.UEFIVars) == 0 {
+		return nil
+	}
+	var rows overRows
+	if err := json.Unmarshal(p.NewRows, &rows); err != nil {
+		return err
+	}
+	rows.UEFIVars = def.UEFIVars
+	b, err := json.Marshal(rows)
+	p.NewRows = b
+	return err
 }
 
 func (s *Service) dropSlot(guestID, taskID string) {
@@ -450,8 +472,13 @@ func (s *Service) finish(ctx context.Context, rec models.SetAsideRecord) error {
 	return nil
 }
 
-// errUnsettled is a pending row no rule of D7 fits.
-var errUnsettled = errors.New("the row fits no rule: neither the guest's place nor the set-aside copy holds a dataset")
+// errUnsettled is a pending row no rule of D7 fits; errActive and
+// errNoRows leave a row for the next pass (review fixes G3, G4).
+var (
+	errUnsettled = errors.New("the row fits no rule: neither the guest's place nor the set-aside copy holds a dataset")
+	errActive    = errors.New("the guest is running; its rows are replaced once it has stopped")
+	errNoRows    = errors.New("the guest's rows are gone; no rule is applied to a guest this node no longer has")
+)
 
 // settle is D7: what a pending row's restore over left, decided from what
 // is on disk. Each rule is idempotent; none destroys a dataset in the
@@ -465,6 +492,9 @@ func (s *Service) settle(ctx context.Context, rec models.SetAsideRecord) (string
 	guest, copyThere, err := s.o.Ops.Backup.SetAsidePlace(ctx, rec.Pool, owner, name)
 	if err != nil {
 		return "", err
+	}
+	if copyThere && !s.guestExists(ctx, rec.Kind, rec.GuestID) {
+		return "", errNoRows
 	}
 	switch {
 	case guest && !copyThere:
@@ -486,7 +516,15 @@ func (s *Service) settle(ctx context.Context, rec models.SetAsideRecord) (string
 		}
 		return "undone", s.o.SetAsides.Delete(ctx, rec.ID)
 	case guest && copyThere:
-		// After the rename into place: the rest is done.
+		// After the rename into place: the rest is done, once the guest
+		// is stopped.
+		if s.o.Active != nil {
+			if running, _, err := s.o.Active(ctx, rec.Kind, rec.GuestID); err != nil {
+				return "", err
+			} else if running {
+				return "", errActive
+			}
+		}
 		if err := s.o.Ops.Backup.ProtectSetAside(ctx, rec.Pool, owner, name); err != nil {
 			return "", err
 		}

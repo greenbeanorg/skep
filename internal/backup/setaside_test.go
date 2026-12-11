@@ -27,7 +27,12 @@ type overRig struct {
 
 func newOverRig(t *testing.T, extra ...tasks.Definition) *overRig {
 	t.Helper()
-	r := newRig(t, extra...)
+	return overRigOf(newRig(t, extra...))
+}
+
+// overRigOf makes r an overRig: vmA backed up, then changed.
+func overRigOf(r *rig) *overRig {
+	r.t.Helper()
 	id, file := r.backedUp(vmA, "web")
 	o := &overRig{rig: r, backupID: id, file: file}
 	r.host.mu.Lock()
