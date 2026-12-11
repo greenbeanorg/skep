@@ -291,6 +291,6 @@ not settle. It reads the agent's table only. Discard the copies to clear it.
 **An upgrade still completes** on a node whose backup directory fails its
 check, or that holds set-aside copies: `skep-setup upgrade` accepts an agent health degraded by the
 `backup` or `set_aside` check (alone, together, or beside `maintenance`),
-prints one line for each (`agent health: degraded by the backup directory
-check: accepted; …`, `agent health: degraded by the set-aside check:
+prints one line for each (`agent health: degraded by the backup check:
+accepted; …`, `agent health: degraded by the set-aside check:
 accepted; …`), and exits 0. See [Upgrading](../installation/upgrading.md).

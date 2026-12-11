@@ -146,14 +146,17 @@ Nothing changes until you set `backup.directory` in `agent.json`; see
   does not know.
 - Backup files stay in the directory after going back; an older build
   neither reads nor deletes them.
-- **An unsafe backup directory does not stop an upgrade.** The agent's
-  health check `backup` is `degraded` (not critical) while the directory
-  fails its check. `skep-setup upgrade` accepts an agent health degraded
-  by `maintenance` and/or `backup` and nothing else, prints one line for
-  each (for `backup`: "agent health: degraded by the backup directory
-  check: accepted; the node's backups and restores are refused until it
-  is fixed (skepctl backup list --node <this node> says why)"), and exits
-  0. Fix the directory afterwards ([Backups](../administration/backups.md#health)).
+- **An unsafe backup directory, or a failed copy of Skep's own state,
+  does not stop an upgrade.** The agent's health check `backup` is
+  `degraded` (not critical) while the directory fails its check or the
+  last daily copy of Skep's own state failed. `skep-setup upgrade` accepts
+  an agent health degraded by `maintenance` and/or `backup` and nothing
+  else, prints one line for each (for `backup`: "agent health: degraded by
+  the backup check: accepted; the backup directory or the last copy of
+  Skep's own state has a problem (skepctl backup list --node <this node>
+  and the node's health say which)"), and exits 0. Fix the directory
+  afterwards ([Backups](../administration/backups.md#health)). skep-api's
+  check `backup_jobs` is not the agent's, and the upgrade does not read it.
 - **Set-aside copies do not stop an upgrade either.** The agent's health
   check `set_aside` is `degraded` (not critical) while the node holds
   copies a restore over the original set aside. `skep-setup upgrade`

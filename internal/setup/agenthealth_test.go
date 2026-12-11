@@ -22,9 +22,10 @@ import (
 const healthMaintenanceLine = "  agent health: degraded only by maintenance mode: accepted (the node stays in maintenance)\n"
 
 // healthBackupLine is what upgrade prints when it accepts a health that is
-// degraded by the backup check (review fix J2), on the node named star.
-const healthBackupLine = "  agent health: degraded by the backup directory check: accepted; the node's backups and restores " +
-	"are refused until it is fixed (skepctl backup list --node star says why)\n"
+// degraded by the backup check (review fix J2; step 9a-3c, D14: the check
+// also covers the last copy of Skep's own state), on the node named star.
+const healthBackupLine = "  agent health: degraded by the backup check: accepted; the backup directory or the last copy of " +
+	"Skep's own state has a problem (skepctl backup list --node star and the node's health say which)\n"
 
 // serveHealth serves doc as the agent's health document on a Unix socket.
 func serveHealth(t *testing.T, doc models.Health) SocketAgent {

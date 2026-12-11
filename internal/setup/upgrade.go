@@ -628,8 +628,10 @@ func (u *Upgrader) finish(nctx context.Context, want, dir string, agentAnswered 
 			case models.CheckMaintenance:
 				u.printf("  agent health: degraded only by maintenance mode: accepted (the node stays in maintenance)\n")
 			case models.CheckBackup:
-				u.printf("  agent health: degraded by the backup directory check: accepted; the node's backups and restores "+
-					"are refused until it is fixed (skepctl backup list --node %s says why)\n", u.nodeName())
+				// Step 9a-3c, D14: the check also covers the last copy of
+				// Skep's own state.
+				u.printf("  agent health: degraded by the backup check: accepted; the backup directory or the last copy of "+
+					"Skep's own state has a problem (skepctl backup list --node %s and the node's health say which)\n", u.nodeName())
 			case models.CheckSetAside:
 				u.printf("  agent health: degraded by the set-aside check: accepted; set-aside copies wait to be discarded "+
 					"(skepctl ha set-aside list --node %s)\n", u.nodeName())
