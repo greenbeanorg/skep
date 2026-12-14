@@ -657,18 +657,34 @@ none of which removes a file because a guest or a job is absent:
   (`guest.backup` by `skep:backup`) and the daily failures in a row from
   the task history.
 - **`node.state_backup`**, the agent's own task (actor `skep:backup`,
-  resource `node/<node ID>`), submitted by a loop that looks once a minute:
-  the three programs' `db backup` by absolute path through `hostops`
-  (`StateDB`: `/usr/local/sbin/skep-{agent,api,cluster}`, skep-setup's fixed
+  resource `node/<node ID>`), submitted by a loop that looks once a minute,
+  the first time a minute after the agent's start (never at once: at boot
+  and during an upgrade the agent's start says nothing about
+  `skep_cluster`'s), when the UTC hour is at or after `backup.daily_hour`
+  (default 2), the node is neither draining nor in maintenance, and no copy
+  has started this UTC day. The task runs the three programs' `db backup`
+  by absolute path through `hostops` (`StateDB`:
+  `/usr/local/sbin/skep-{agent,api,cluster}`, skep-setup's fixed
   environment, 2 minutes and 1 MiB each, `-dir
   /var/db/skep/backup/daily-<UTC> -keep 50`, "no cluster" from `skep-cluster
-  init -check`), then the copy of that directory's regular files into
-  `<directory>/skep-state/<UTC>.partial/` (each source component checked
-  root-owned and not writable by group or others, nothing followed;
-  directories `0700`, files `O_CREAT|O_EXCL|O_NOFOLLOW` `0600`, each
-  synced; a marker), renamed to `<UTC>`; then keep 14 marked copies by
-  name, an older one removed only when it holds nothing but regular files.
-  The agent's health check `backup` carries its last failure.
+  init -check`). The cluster store comes first: while `skep-cluster db
+  backup` exits 3 (not now) or 4 (`skep_cluster` not running) it is run
+  again every 15 s for up to 5 minutes (the task's progress says "waiting
+  for skep_cluster"; a cancel ends the wait); exit 1 is not waited for.
+  Then the agent's and `skep-api`'s parts. Then the copy of that
+  directory's regular files into `<directory>/skep-state/<UTC>.partial/`
+  (each source component checked root-owned and not writable by group or
+  others, nothing followed; directories `0700`, files
+  `O_CREAT|O_EXCL|O_NOFOLLOW` `0600`, each synced). A set with every part
+  gets the marker and is renamed to `<UTC>`, a complete copy; a set with a
+  part missing is renamed to `<UTC>.incomplete`, unmarked, and the task
+  fails naming it. Then keep 14 complete copies by name and only the
+  newest `.incomplete` set, an older one removed only when it holds nothing
+  but regular files. A failed or cancelled copy is tried again 1 hour
+  after it ended, then 2, 4 and 8 hours (doubled by the UTC day's failed
+  and cancelled copies), and the next UTC day at the hour whatever the
+  count; an interrupted one is due at the next look. The agent's health
+  check `backup` carries the last failure.
 
 The schedule itself is `skep-api`'s (`internal/dailybackup`, see
 [skep-cluster](skep-cluster.md)).

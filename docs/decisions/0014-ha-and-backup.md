@@ -3912,7 +3912,12 @@ in the facts file's section "The review's facts") and fixed:
   agent's and the API's `db backup`. After the 5 minutes the cluster part
   is missing with the last exit code and line. Exit 3 and 4 write nothing
   (facts R5). Exit 1 is not waited for: joining, removed, and a service
-  that has applied nothing since its start (facts R5).
+  that has applied nothing since its start (facts R5). Accepted (Andy, by
+  sending the finish run's prompt): a `skep_cluster` that has started but
+  applied nothing yet makes the cluster part fail without a wait, but the
+  first look's one-minute delay covers an upgrade (which restarts
+  `skep_cluster` and waits for it), and the case left, a boot where the two
+  services have no order, is a backlog row.
 - **F3. Only a complete set is a copy.** The marker `.skep-state` and the
   name `skep-state/<UTC>` are for a set with every part (or a host with no
   cluster). A set with a part missing is copied to
