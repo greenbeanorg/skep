@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/greenbeanorg/skep/internal/auth"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
@@ -161,5 +162,57 @@ func TestKeepFor(t *testing.T) {
 		if n, why := r.svc.KeepFor(ctx, c.guest); n != 0 || !strings.HasPrefix(why, "keep N is not applied: ") || !strings.Contains(why, c.want) {
 			t.Errorf("%s: %d %q", c.want, n, why)
 		}
+	}
+}
+
+// F1 (amendment 7, section 7): the view does not call a daily backup
+// running once the agent's status read names it as the last daily backup,
+// though the scheduler has not yet seen it end. Finished and succeeded:
+// the next run is tomorrow at the hour; finished and failed: the retry 10
+// min after its end; still running, or cancelled (never named the last
+// daily backup): no next run until the scheduler's pass.
+func TestViewRightAfterTheDailyEnds(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status models.TaskStatus
+		next   *time.Duration
+	}{
+		{"succeeded", models.TaskSucceeded, ptr(26 * time.Hour)},
+		{"failed", models.TaskFailed, ptr(2*time.Hour + 5*time.Minute + 10*time.Minute)},
+		{"running", "", nil},
+		{"cancelled", models.TaskCancelled, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			r.at(2 * time.Hour)
+			r.want("at the hour", guestA, 1)
+			id := r.agent.dailies(guestA)[0].id
+			r.mu.Lock()
+			r.now = day0.Add(2*time.Hour + 5*time.Minute)
+			r.mu.Unlock()
+			if c.status != "" {
+				r.agent.finish(guestA, c.status, "")
+			}
+			r.mu.Lock()
+			r.now = r.now.Add(2 * time.Second) // read before the scheduler's next pass
+			r.mu.Unlock()
+			v, err := r.svc.View(ctxUser(), "container", guestA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sc := v.Schedule
+			if c.next == nil {
+				if sc.NextRunAt != nil || sc.LastDaily != nil {
+					t.Fatalf("not named: next %v, last daily %+v", sc.NextRunAt, sc.LastDaily)
+				}
+				return
+			}
+			if sc.LastDaily == nil || sc.LastDaily.TaskID != id {
+				t.Fatalf("last daily %+v, want task %s", sc.LastDaily, id)
+			}
+			if sc.NextRunAt == nil || !sc.NextRunAt.Equal(day0.Add(*c.next)) {
+				t.Fatalf("next run %v, want %v", sc.NextRunAt, day0.Add(*c.next))
+			}
+		})
 	}
 }
