@@ -536,3 +536,71 @@ func TestLostJobOrOwnerIsDropped(t *testing.T) {
 	r2.at(3 * time.Hour)
 	r2.want("owned by another node", guestA, 0)
 }
+
+// Step 9a-4, D1: a daily backup refused before a task is in the view with
+// when, its reason and its words; a daily backup finished after it, even a
+// failed one, clears it; a wait does not set it; a code without a reason
+// is kept as the reason; the words are cut at 300 characters; a new
+// process (a restart of skep-api) does not know it.
+func TestLastRefusalInTheView(t *testing.T) {
+	r := newRig(t)
+	r.at(time.Hour)
+	if v, _ := r.svc.View(ctxUser(), "container", guestA); v.Schedule.LastRefusal != nil {
+		t.Fatalf("before any refusal: %+v", v.Schedule.LastRefusal)
+	}
+	r.agent.refuse = models.BackupRefused(models.ReasonDirectoryUnsafe, "the backup directory is not safe", nil)
+	r.at(2 * time.Hour)
+	v, _ := r.svc.View(ctxUser(), "container", guestA)
+	want := models.BackupRefusal{At: day0.Add(2 * time.Hour), Reason: models.ReasonDirectoryUnsafe, Message: "the backup directory is not safe"}
+	if lr := v.Schedule.LastRefusal; lr == nil || *lr != want {
+		t.Fatalf("after the refusal: %+v, want %+v", lr, want)
+	}
+	raw, _ := json.Marshal(v.Schedule)
+	if !strings.Contains(string(raw), `"last_refusal":{"at":"2026-12-11T02:00:00Z","reason":"directory_unsafe","message":"the backup directory is not safe"}`) {
+		t.Fatalf("document %s", raw)
+	}
+
+	// A restart: a new process has no memory of it.
+	fresh := New(Options{Agent: r.agent, HA: r.ha, Quorum: func() bool { return true },
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: r.clock})
+	a, _ := r.ha.Read(context.Background(), 0, 0)
+	fresh.Pass(context.Background(), a)
+	if v, _ := fresh.View(ctxUser(), "container", guestA); v.Schedule.LastRefusal != nil {
+		t.Fatalf("after a restart: %+v", v.Schedule.LastRefusal)
+	}
+
+	// The retry 10 min later starts a daily backup that fails: it
+	// finished after the refusal, so the refusal is gone from the view.
+	r.at(2*time.Hour + 10*time.Minute)
+	r.want("at 10 min", guestA, 1)
+	if v, _ := r.svc.View(ctxUser(), "container", guestA); v.Schedule.LastRefusal == nil {
+		t.Fatal("cleared while the daily backup runs")
+	}
+	r.at(2*time.Hour + 11*time.Minute)
+	r.agent.finish(guestA, models.TaskFailed, "zfs_failed")
+	r.at(2*time.Hour + 12*time.Minute)
+	if v, _ := r.svc.View(ctxUser(), "container", guestA); v.Schedule.LastRefusal != nil {
+		t.Fatalf("after a daily backup finished after it: %+v", v.Schedule.LastRefusal)
+	}
+}
+
+func TestLastRefusalWaitsAndCodes(t *testing.T) {
+	r := newRig(t)
+	r.at(time.Hour)
+	r.agent.refuse = &models.Error{Code: models.CodeResourceBusy, Message: "the guest is busy with task t9", Details: map[string]any{"task_id": "t9"}}
+	r.at(2 * time.Hour)
+	if v, _ := r.svc.View(ctxUser(), "container", guestA); v.Schedule.Waiting != WaitBusy || v.Schedule.LastRefusal != nil {
+		t.Fatalf("a wait: %+v", v.Schedule)
+	}
+
+	r = newRig(t)
+	r.at(time.Hour)
+	long := strings.Repeat("é", 400)
+	r.agent.refuse = &models.Error{Code: "invalid_request", Message: long}
+	r.at(2 * time.Hour)
+	v, _ := r.svc.View(ctxUser(), "container", guestA)
+	lr := v.Schedule.LastRefusal
+	if lr == nil || lr.Reason != "invalid_request" || lr.Message != strings.Repeat("é", 300) {
+		t.Fatalf("a code without a reason: %+v", lr)
+	}
+}

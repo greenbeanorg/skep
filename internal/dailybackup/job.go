@@ -87,6 +87,7 @@ func (s *Service) view(ctx context.Context, kind, guestID string, job *clusterst
 		p.task = ""
 	}
 	v.Schedule.FailuresInARow = p.fails()
+	v.Schedule.LastRefusal = p.lastRefusal()
 	v.Schedule.Waiting, v.Schedule.WaitingMessage = p.waiting, p.waitMsg
 	if p.waiting == "" {
 		if d, ok := p.next(now); ok {

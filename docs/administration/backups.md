@@ -417,6 +417,17 @@ check and the last copy of Skep's own state. It is **not critical**:
 at most five guests, then "and N more". A guest whose daily backup only
 waits is not named. It reads `skep-api`'s memory only.
 
+**Why a daily backup was refused.** A daily backup can be refused before
+its task exists (for example `directory_unsafe` or `encrypted`): then
+there is no task to read. The guest's job view says why: `skepctl jail|vm
+backup job show` prints "last refused: <time> <reason>: <the agent's
+words>", `GET …/backup-job` carries it as `schedule.last_refusal`
+(`at`, `reason`, `message`), and the guest's Backups card in the web
+interface shows it. It is the newest such refusal, and it goes away once a
+daily backup of the guest has finished after it. Like the health check, it
+is kept in `skep-api`'s memory: after a restart of `skep_api` it is not
+shown until the next try.
+
 A degraded node keeps serving requests and running its guests:
 `GET /api/v1/health` still answers `200`, with `"status": "degraded"`; only
 the node's backups and restores are refused (`directory_unsafe`) until the

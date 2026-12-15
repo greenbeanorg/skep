@@ -27,6 +27,8 @@ type planned struct {
 	refusals  int
 	refusedAt time.Time
 	refusal   string
+	// refusalMsg is the last refusal's words (step 9a-4, D1).
+	refusalMsg string
 	// waiting is D18's reason, until waitUntil, with its words; logged
 	// the reason last logged; waitSince when it began (D20's order).
 	waiting, waitMsg string
@@ -240,7 +242,7 @@ func (s *Service) refresh(ctx context.Context, id string, now time.Time) {
 	}
 	p.st, p.readAt, p.read = st, now, true
 	if l := st.LastDaily; l != nil && l.Status == models.TaskSucceeded && l.FinishedAt != nil && l.FinishedAt.After(p.refusedAt) {
-		p.refusals, p.refusal = 0, ""
+		p.refusals, p.refusal, p.refusalMsg = 0, "", ""
 	}
 }
 
@@ -330,7 +332,7 @@ func (s *Service) launched(id string, t models.Task, err error, now time.Time) b
 		s.wait(p, id, why, errText(err), now)
 	default:
 		p.refusals++
-		p.refusedAt, p.refusal = now, why
+		p.refusedAt, p.refusal, p.refusalMsg = now, why, clip(errText(err), models.MaxRefusalMessage)
 		s.wait(p, id, "", "", now)
 		s.log.Warn("daily backups: a daily backup was refused", "guest_id", id, "reason", why, "error", err)
 	}
@@ -387,4 +389,25 @@ func errText(err error) string {
 		return me.Message
 	}
 	return "this node's agent does not answer: " + err.Error()
+}
+
+// clip is s cut to at most n characters.
+func clip(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
+}
+
+// lastRefusal is the newest daily backup refused before a task existed,
+// or nil when there is none or a daily backup has finished after it, the
+// rule Health uses (step 9a-4, D1). s.mu is held.
+func (p *planned) lastRefusal() *models.BackupRefusal {
+	if p.refusal == "" || p.refusedAt.IsZero() {
+		return nil
+	}
+	if l := p.st.LastDaily; l != nil && l.FinishedAt != nil && l.FinishedAt.After(p.refusedAt) {
+		return nil
+	}
+	return &models.BackupRefusal{At: p.refusedAt, Reason: p.refusal, Message: p.refusalMsg}
 }
