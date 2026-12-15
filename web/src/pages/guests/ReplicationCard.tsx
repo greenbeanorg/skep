@@ -105,7 +105,7 @@ export function ReplicationCard({ kind, id, name }: { kind: GuestKind; id: strin
             {LEVEL_TEXT}
           </Notice>
         ) : null}
-        {live.error && !v ? <Unreadable error={live.error} what="replication" /> : null}
+        {live.error && !v ? <Unreadable error={live.error} what="replication setting" /> : null}
         {live.error && v ? <InlineError error={live.error} /> : null}
         {v ? <ReplicationFacts v={v} /> : live.loading ? <p className="text-sm text-muted-foreground">Reading…</p> : null}
 
@@ -166,7 +166,7 @@ export function ReplicationCard({ kind, id, name }: { kind: GuestKind; id: strin
 }
 
 /** Why a card's document cannot be read now (D12, facts R5), in words. */
-export function Unreadable({ error, what }: { error: ApiError; what: "replication" | "the daily backup job" }) {
+export function Unreadable({ error, what }: { error: ApiError; what: "replication setting" | "daily backup job" }) {
   return (
     <div className="space-y-2" data-testid="card-unreadable">
       <p className="text-sm">The guest&apos;s {what} cannot be read now. The rest of the page is not affected.</p>

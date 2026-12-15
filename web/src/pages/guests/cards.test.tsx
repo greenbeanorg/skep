@@ -508,7 +508,7 @@ describe("a card that cannot be read (D12)", () => {
     );
     renderApp(`/containers/${J.id}`);
     const b = await card("backups-card");
-    expect(await b.findByTestId("card-unreadable")).toHaveTextContent("The guest's the daily backup job cannot be read now");
+    expect(await b.findByTestId("card-unreadable")).toHaveTextContent("The guest's daily backup job cannot be read now");
     expect(b.queryByRole("button", { name: "Back up now" })).toBeNull();
     expect(await (await card("replication-card")).findByTestId("not-replicated")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "w4-j1" })).toBeInTheDocument();

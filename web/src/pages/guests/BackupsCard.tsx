@@ -133,7 +133,7 @@ export function BackupsCard({ kind, id, name }: { kind: GuestKind; id: string; n
             {LEVEL_TEXT}
           </Notice>
         ) : null}
-        {job.error && !v ? <Unreadable error={job.error} what="the daily backup job" /> : null}
+        {job.error && !v ? <Unreadable error={job.error} what="daily backup job" /> : null}
         {job.error && v ? <InlineError error={job.error} /> : null}
         {v ? <JobFacts v={v} /> : job.loading ? <p className="text-sm text-muted-foreground">Reading…</p> : null}
         {wantFiles ? <FilesLine id={id} list={files.data} error={files.error !== undefined} ownerName={scope.linkNode} /> : null}
