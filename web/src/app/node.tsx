@@ -17,10 +17,11 @@ import { membersByName } from "@/lib/members";
 /**
  * The node pages (D3): their address keeps the selection, and the links
  * between them carry it. A guest's page is one too: it keeps the selection
- * in its address, though its own requests go to its owner (D6). Every
+ * in its address, though its own requests go to its owner (D6). So is
+ * "Backups and replicas" (step 9a-4, D13). Every
  * other page (cluster, nodes, users, settings, account) ignores it (D10).
  */
-const NODE_PAGES = ["/vms", "/containers", "/storage", "/tasks"];
+const NODE_PAGES = ["/vms", "/containers", "/storage", "/tasks", "/backups"];
 
 /** Whether a pathname is a node page (D3). */
 export function isNodePage(pathname: string): boolean {
