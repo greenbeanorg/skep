@@ -3947,6 +3947,15 @@ in the facts file's section "The review's facts") and fixed:
 - **F7. Backlog, no code:** the status read lists ZFS for each guest with
   a job once a minute; a daily backup found running after a restart of
   `skep-api` does not hold that `skep-api`'s one-at-a-time slot (R6).
+- **The finish run's fix (2026-12-15): a finished daily backup is not
+  shown running.** `GET …/backup-job` drops, from its own copy of the
+  scheduler's plan only, the daily backup the scheduler started when the
+  status read of that same request names that task as `last_daily`, so in
+  the seconds before the scheduler's next pass `next_run_at` is already
+  tomorrow at the hour (or the retry time after a failure), while a task
+  not so named (running, queued, cancelled, interrupted) still gives
+  null, and the scheduler's plan, `observe` and one-at-a-time slot are
+  unchanged (lab finish run of 2026-12-14, case E).
 
 Accepted with these fixes, as built (Andy, by sending the review-fix
 prompt): the build run's decisions for review (items 2 to 4 of its

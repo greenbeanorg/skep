@@ -81,6 +81,11 @@ func (s *Service) view(ctx context.Context, kind, guestID string, job *clusterst
 		p = clonePlan(p)
 	}
 	p.st, p.read = st, true
+	if l := st.LastDaily; l != nil && p.task != "" && l.TaskID == p.task {
+		// The agent says the daily backup this process started has
+		// ended; the scheduler's next pass will see it too (F1).
+		p.task = ""
+	}
 	v.Schedule.FailuresInARow = p.fails()
 	v.Schedule.Waiting, v.Schedule.WaitingMessage = p.waiting, p.waitMsg
 	if p.waiting == "" {
