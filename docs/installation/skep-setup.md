@@ -509,13 +509,15 @@ it:
    agent's health. Anything but `ok` ends the upgrade here with exit 4,
    with one exception: a health `degraded` only by the agent's checks
    `maintenance` (a node in maintenance mode stays in it), `backup` (the
-   backup directory fails its check) and/or `set_aside` (set-aside copies
+   backup directory fails its check, or the last daily copy of Skep's own
+   state failed) and/or `set_aside` (set-aside copies
    wait to be discarded), none critical, is accepted. The upgrade prints
    one line for each such check and goes on, ending with exit 0: `agent
    health: degraded only by maintenance mode: accepted (the node stays in
-   maintenance)`, `agent health: degraded by the backup directory check:
-   accepted; the node's backups and restores are refused until it is fixed
-   (skepctl backup list --node <this node> says why)`, and `agent health:
+   maintenance)`, `agent health: degraded by the backup check: accepted;
+   the backup directory or the last copy of Skep's own state has a problem
+   (skepctl backup list --node <this node> and the node's health say
+   which)`, and `agent health:
    degraded by the set-aside check: accepted; set-aside copies wait to be
    discarded (skepctl ha set-aside list --node <this node>)`, where `<this
    node>` is the host name. `degraded` by any other

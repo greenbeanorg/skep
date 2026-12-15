@@ -111,6 +111,149 @@ the streams need; the error gives both figures. Install media is not backed
 up. A delete, a rollback or a disk change of the guest cancels a running
 backup of it. A backup and a replication of the same guest can run at once.
 
+## The daily backup job
+
+A guest can have a **daily backup job**: Skep backs it up once a day and
+keeps its newest N backup files.
+
+```
+skepctl jail backup job set web1 --keep 7     # --keep 1 to 365, default 7
+skepctl jail backup job show web1
+skepctl jail backup job off web1
+```
+
+(`skepctl vm backup job …` for a VM.) The API routes are `GET` and `PUT
+/api/v1/vms/{id}/backup-job` and `/api/v1/containers/{id}/backup-job`;
+reading needs `vm:read` or `container:read` and works without quorum,
+setting needs `backup:manage` and quorum. The job is part of the cluster's
+state (feature level 2), so every node knows it; the guest's owner runs it.
+
+- **The hour.** Each node's daily backups start at its own
+  `backup.daily_hour` in `agent.json`: an hour from 0 to 23, **in UTC**,
+  default 2 (02:00 UTC). It is read when the agent starts; the API cannot
+  change it. `job show` prints it.
+- **Once a day.** The owner's `skep-api` starts a guest's daily backup at
+  its first look at or after the hour (it looks every few seconds and
+  reads each guest's state at least once a minute), unless one already
+  started that UTC day, or a backup of the guest is running (a daily
+  backup that was cancelled, or interrupted by a restart of the agent,
+  does not count: the next look starts another). A job set
+  after the hour has its first daily backup at once. A day whose backup
+  never started (the node was down all day after the hour) is not made up:
+  the next is the next day's.
+- **One at a time.** Each `skep-api` runs one daily backup at a time; the
+  guest that has waited longest goes first.
+- **Waiting is not failing.** A daily backup that cannot start because the
+  guest is busy with another task, two backups already run on the node,
+  the node drains or is in maintenance, is tried again every 60 s; one
+  whose agent does not answer, every 15 s. `job show` says why it waits.
+- **Failure.** A daily backup that fails (or is refused, for example
+  `directory_unsafe`) is tried again the same UTC day 10 minutes after it
+  ended, then 20, 40 and so on, at most 2 hours apart. The next UTC day
+  starts again at the hour. `job show` gives the failures in a row and the
+  next try; the health check `backup_jobs` names the guest.
+- **Without quorum** the owner's `skep-api` goes on with the jobs it last
+  read while it had quorum, but **keep N is not applied** to those
+  backups: no file is removed while the node cannot confirm the job. A
+  `skep-api` that has not read the cluster's state with quorum since it
+  started runs no daily backup.
+- **A restart** of `skep-api` loses nothing: the agent's own task history
+  says which daily backup ran today.
+- **Turning a job off, or deleting the guest, removes no backup file.**
+  The guest's files stay in its subdirectory until you remove them.
+
+The backups the job makes are ordinary backups (the actor in the task
+history is `skep:backup`): they list, copy and restore as any other.
+
+### Keep N
+
+After every successful backup of a guest that has a job, the backup's own
+task removes the guest's oldest backup files so that the newest N stay.
+This includes **backups by hand** (`backup create`) of a guest with a job:
+their answer says what keep N removed, or why it was not applied ("keep N
+is not applied: the guest has no backup job", "… this node has no quorum",
+and so on).
+
+Exactly these files are counted and may be removed, and nothing else:
+
+- regular files (a symbolic link is never followed) directly in
+  `<directory>/<guest ID>/`;
+- named `*.skepbak`;
+- whose header can be read and names this guest;
+- whose name is exactly the one Skep gave the file:
+  `<guest name in the header>-<the header's UTC time>-<backup ID>.skepbak`.
+
+They are ordered by the time in their header (newest first, then by backup
+ID); the newest N stay, and the file the backup has just written always
+stays. Only the headers are read. A file at the top of the directory,
+another guest's subdirectory, a renamed file, a file whose header does not
+read, a directory, a link and a `.partial` are **neither counted nor
+removed**; the result counts the entries it left alone. Each removal is
+named in the task's result and audit entry, with the file's backup ID and
+size. A file that cannot be removed is named, the others are still
+removed, and the backup still succeeds; so does a backup whose
+subdirectory cannot be listed (then nothing is removed).
+
+**To keep a file for good,** rename it (any name other than the one Skep
+gave it) or move it out of the guest's subdirectory, for example:
+
+```sh
+cp -p /var/skep-backup/<guest-id>/<file>.skepbak /var/skep-backup/keep-web1-before-upgrade.skepbak
+```
+
+`backup list` still lists it, and it can still be restored.
+
+## Skep's own state
+
+Each node copies **Skep's own state** once a day, on its own: it needs no
+cluster, no quorum and no `skep-api`, and nothing in the API starts or
+steers it. The agent looks once a minute, the first time one minute after
+it starts. At the first look at or after `backup.daily_hour` (UTC) on a
+node with a backup directory, the agent runs the agent's task
+`node.state_backup` (actor `skep:backup`):
+
+1. After the backup directory's check, `skep-cluster db backup` runs
+   **first** (on a host with a cluster: `skep-cluster init -check` says
+   so). While it answers that `skep_cluster` is not running (exit 4) or
+   cannot hand out a backup now (exit 3), it is run again every 15 s for
+   **up to 5 minutes**; the task's progress says "waiting for
+   skep_cluster". So a copy that starts while `skep_cluster` restarts, on
+   an upgrade or at boot, waits for it. Then `skep-agent db backup` and
+   `skep-api db backup`. All three write into
+   `/var/db/skep/backup/daily-<UTC>/`, as `skep-setup upgrade` does (each
+   prunes `/var/db/skep/backup` to the newest 50 sets, upgrades' and daily
+   ones together). A host with no cluster has no `skep-cluster` part, and
+   that is not a failure.
+2. Every regular file of that directory is copied into
+   `<directory>/skep-state/<UTC>/`: directories `0700`, files `0600`,
+   root's, with a marker file `.skep-state`. The copy is written as
+   `<UTC>.partial` and renamed when complete.
+3. The newest **14** marked copies are kept; an older one is removed only
+   when it holds nothing but regular files.
+
+**An incomplete copy.** When a part is missing (for example
+`skep_cluster` did not come back within the 5 minutes), what the other
+parts wrote is still copied, but into `skep-state/<UTC>.incomplete/`,
+**without** the marker: it is not one of the 14 copies and never pushes a
+complete copy out. **Only the newest `.incomplete` set is kept**; an
+older one is removed under the same rule as an old copy. The task fails,
+naming the part (with the last exit code and line) and the incomplete set.
+
+**The next try.** A failed copy is tried again **1 hour** after it ended,
+then **2, 4 and 8 hours** after the next failures of the same UTC day; the
+next UTC day starts again at the hour. A copy interrupted by a restart of
+the agent is tried again at the agent's next look (a minute after its
+start), and does not change the health check. The copy is refused
+`no_space` before the first byte when the files exceed the free space.
+Nothing is started while the node drains or is in maintenance, or without
+a backup directory.
+
+**These copies hold every user's password hash, the cluster's state and
+the agent's and the API's audit logs.** They are exactly as safe as the
+backup directory: keep it root's alone, and anything you copy it to too.
+Restoring a node's databases from such a copy is the documented
+`db restore` of each program, with the services stopped.
+
 ## Copying a backup to another node
 
 To restore on another node, copy the file into that node's backup directory,
@@ -254,14 +397,25 @@ discard command.
 ## Health
 
 The agent's health check `backup` reports the backup directory's last
-check. It is **not critical**:
+check and the last copy of Skep's own state. It is **not critical**:
 
 - `ok` when the node has no `backup.directory`, or when the directory's
-  last check passed;
+  last check passed and the newest finished copy of Skep's own state did
+  not fail;
 - `degraded` when the directory's last check failed, with the check's
   text: "the backup directory /var/skep-backup is not safe: …", naming the
   component that failed and why (for example its owner, or that it is
-  writable by group or others).
+  writable by group or others);
+- `degraded` while the newest finished copy of Skep's own state failed:
+  "the last copy of Skep's own state failed: <part> (<why>)". The next
+  copy that succeeds clears it. It is held in memory, and rebuilt from the
+  task history when the agent starts.
+
+`skep-api`'s health check `backup_jobs` is **not critical** either: it is
+`degraded` while the last daily backup of a guest this node owns failed,
+"daily backups: <guest>: the last daily backup failed (<reason>)", naming
+at most five guests, then "and N more". A guest whose daily backup only
+waits is not named. It reads `skep-api`'s memory only.
 
 A degraded node keeps serving requests and running its guests:
 `GET /api/v1/health` still answers `200`, with `"status": "degraded"`; only
@@ -289,8 +443,9 @@ be discarded", naming at most five) or a restore over the original that did
 not settle. It reads the agent's table only. Discard the copies to clear it.
 
 **An upgrade still completes** on a node whose backup directory fails its
-check, or that holds set-aside copies: `skep-setup upgrade` accepts an agent health degraded by the
+check, whose last copy of Skep's own state failed, or that holds set-aside
+copies: `skep-setup upgrade` accepts an agent health degraded by the
 `backup` or `set_aside` check (alone, together, or beside `maintenance`),
-prints one line for each (`agent health: degraded by the backup directory
-check: accepted; …`, `agent health: degraded by the set-aside check:
+prints one line for each (`agent health: degraded by the backup check:
+accepted; …`, `agent health: degraded by the set-aside check:
 accepted; …`), and exits 0. See [Upgrading](../installation/upgrading.md).

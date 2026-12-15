@@ -87,8 +87,9 @@ schedule looks again every 15 seconds. A target that cannot be reached,
 or that answers that it has no quorum or that its copy of the cluster
 state is not current, is a target that cannot be used now
 (`target_unusable`): the guest waits, it is not a failure. When the owner's agent is draining
-(`node_draining`) or the target takes no more streams (`busy`), it tries
-again after a minute. None of these counts as a failure. `skep-api` logs
+(`node_draining`), the target takes no more streams (`busy`), or the
+owner's agent answers that another task holds the guest (`busy`, with that
+task's words; for example a backup of it), it tries again after a minute. None of these counts as a failure. `skep-api` logs
 one line per guest each time the reason changes, with the reason and why
 in words (for a target, the target's own text). A target that refuses
 for any other reason (for one, it is not the guest's target) is a

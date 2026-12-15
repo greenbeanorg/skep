@@ -45,6 +45,7 @@ var levelOne = map[string]int{
 var levelTwo = withTypes(levelOne, map[string]int{
 	TypeGuestReplication:  1,
 	TypeGuestReplicaReady: 1,
+	TypeGuestBackupJob:    1,
 })
 
 // withTypes is a new table: base and the given types.

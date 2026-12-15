@@ -249,6 +249,7 @@ test checks this table against the code.
 | `backups-list` | `GET /internal/v1/backups` | yes | yes |
 | `backup-create` | `POST /internal/v1/backups` | yes | yes |
 | `backup-restore` | `POST /internal/v1/backups/restore` | yes | yes |
+| `backup-status` | `POST /internal/v1/backups/status` | yes | yes |
 | `set-aside-list` | `GET /internal/v1/set-aside` | yes | yes |
 | `set-aside-discard` | `POST /internal/v1/set-aside/{id}/discard` | yes | yes |
 
@@ -633,6 +634,60 @@ UEFI variables; one transaction: the guest's rows replaced, the row kept
 - The agent's table `set_aside` (migration `agent/0008`) holds each copy's
   guest, dataset, definition as it was, the backup's ID and its state
   (`pending` or `kept`).
+
+## Daily backups and the copy of Skep's own state
+
+[ADR 0014](../decisions/0014-ha-and-backup.md) amendment 7. Three pieces,
+none of which removes a file because a guest or a job is absent:
+
+- **Keep N** runs inside `guest.backup` when the request carries `keep`
+  (1 to 365), after the new file is renamed into place and the
+  subdirectory synced. Its candidates are the regular files directly in
+  `<directory>/<guest ID>/` named `*.skepbak` whose header reads, names the
+  guest, and gives back the file's exact name through `FileName`; only
+  headers are read. The others beyond the newest N (by the header's time)
+  are removed by `Dir.RemoveBackup`: the name's form checked, `fstatat`
+  without following a link, a regular file, `unlinkat` relative to the
+  subdirectory's descriptor. The result and the task's audit entry name
+  each removal.
+- **The status read** `POST /internal/v1/backups/status` (operation
+  `backup-status`, root and the API account) reads no file: the agent's
+  `backup.daily_hour`, the directory's last check, the backup's own checks
+  that need no snapshot, the backup going, and the last daily backup
+  (`guest.backup` by `skep:backup`) and the daily failures in a row from
+  the task history.
+- **`node.state_backup`**, the agent's own task (actor `skep:backup`,
+  resource `node/<node ID>`), submitted by a loop that looks once a minute,
+  the first time a minute after the agent's start (never at once: at boot
+  and during an upgrade the agent's start says nothing about
+  `skep_cluster`'s), when the UTC hour is at or after `backup.daily_hour`
+  (default 2), the node is neither draining nor in maintenance, and no copy
+  has started this UTC day. The task runs the three programs' `db backup`
+  by absolute path through `hostops` (`StateDB`:
+  `/usr/local/sbin/skep-{agent,api,cluster}`, skep-setup's fixed
+  environment, 2 minutes and 1 MiB each, `-dir
+  /var/db/skep/backup/daily-<UTC> -keep 50`, "no cluster" from `skep-cluster
+  init -check`). The cluster store comes first: while `skep-cluster db
+  backup` exits 3 (not now) or 4 (`skep_cluster` not running) it is run
+  again every 15 s for up to 5 minutes (the task's progress says "waiting
+  for skep_cluster"; a cancel ends the wait); exit 1 is not waited for.
+  Then the agent's and `skep-api`'s parts. Then the copy of that
+  directory's regular files into `<directory>/skep-state/<UTC>.partial/`
+  (each source component checked root-owned and not writable by group or
+  others, nothing followed; directories `0700`, files
+  `O_CREAT|O_EXCL|O_NOFOLLOW` `0600`, each synced). A set with every part
+  gets the marker and is renamed to `<UTC>`, a complete copy; a set with a
+  part missing is renamed to `<UTC>.incomplete`, unmarked, and the task
+  fails naming it. Then keep 14 complete copies by name and only the
+  newest `.incomplete` set, an older one removed only when it holds nothing
+  but regular files. A failed or cancelled copy is tried again 1 hour
+  after it ended, then 2, 4 and 8 hours (doubled by the UTC day's failed
+  and cancelled copies), and the next UTC day at the hour whatever the
+  count; an interrupted one is due at the next look. The agent's health
+  check `backup` carries the last failure.
+
+The schedule itself is `skep-api`'s (`internal/dailybackup`, see
+[skep-cluster](skep-cluster.md)).
 
 ## FreeBSD validation status
 

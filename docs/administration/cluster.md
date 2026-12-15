@@ -1075,9 +1075,14 @@ A raise to 2:  accepted: every member supports level 2
 ```
 
 **Level 2** is for HA and backup (replication, planned moves, automatic
-restart, guest backups). In this build **raising to 2 changes nothing you
-can use yet**: the features that write level 2's entries are not built, and
-their routes are not served. The raise is accepted only once every member
+restart, guest backups). In this build level 2 brings a guest's
+replication setting and its target's replica state, and a guest's daily
+backup job ([Replication](replication.md), [Backups](backups.md#the-daily-backup-job));
+below level 2 their routes answer `409` with reason `level`. Planned
+moves and automatic restart are not built yet. Within 0.3's development a
+build adds its new level-2 entry types to level 2: upgrade every member
+before using a new one, because a member of an earlier development build
+stops its state machine at an entry type it does not know. The raise is accepted only once every member
 runs this build or a later one (a member of an earlier build answers
 "supports up to 1" or "does not know feature levels"), and, like every
 raise, **it cannot be undone**: after it, no member can go back to an

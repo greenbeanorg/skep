@@ -272,6 +272,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// A restore over the original holds the guest as a delete does (the
 	// guards below, amendment 6, D5): guards is set before any task runs.
 	var guards guestGuards
+	// The daily copy of Skep's own state (step 9a-3c, D11 to D13): the
+	// agent's own task, which needs no cluster, quorum or skep-api.
+	stateCopier := backup.NewStateCopier(backup.StateOptions{
+		Engine:    engine,
+		History:   database.NewTaskStore(db),
+		DB:        host.State,
+		Directory: cfg.Backup.Directory,
+		Checker:   backup.HostChecker,
+		Source:    backup.HostChecker,
+		NodeID:    nodeID,
+		DailyHour: cfg.Backup.DailyHourOrDefault(),
+		PeerUID:   uint32(os.Geteuid()),
+		Logger:    log,
+	})
+	if err := engine.Register(stateCopier.Definition()); err != nil {
+		return err
+	}
 	backups = backup.New(backup.Options{
 		Engine:         engine,
 		Ops:            host,
@@ -282,6 +299,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		NodeID:         nodeID,
 		NodeName:       hostname,
 		Directory:      cfg.Backup.Directory,
+		DailyHour:      cfg.Backup.DailyHourOrDefault(),
+		StateProblem:   stateCopier.Problem,
 		Bridges:        cfg.Network.Bridges,
 		SetAsides:      database.NewSetAsideStore(db),
 		Snapshots:      database.NewSnapshotStore(db),
@@ -514,6 +533,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		log.Warn("could not submit the initial discovery task", "error", err)
 	}
 	submitTestTasks(ctx, engine, log)
+
+	// The copy of Skep's own state: the check's text from the newest
+	// finished copy, then a look once a minute (D11, D13).
+	if err := stateCopier.Rebuild(ctx); err != nil {
+		log.Error("could not read the copies of Skep's own state", "error", err)
+	}
+	switch {
+	case cfg.Backup.Directory == "":
+	case host.State == nil:
+		log.Warn("this build cannot copy Skep's own state: no host programs")
+	default:
+		log.Info("Skep's own state is copied daily", "daily_hour_utc", cfg.Backup.DailyHourOrDefault(),
+			"into", filepath.Join(cfg.Backup.Directory, backup.StateDirName))
+		go stateCopier.Loop(ctx, time.Minute)
+	}
 
 	// Retention runs once now, after the startup sweep above, and then
 	// once a day. It is a plain timer; the work itself is a task.

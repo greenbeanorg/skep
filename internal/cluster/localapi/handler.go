@@ -132,7 +132,8 @@ var Operations = []Operation{
 	{Name: "features", Method: http.MethodGet, Path: PathFeatures, Root: true, API: true},
 	// Feature level 2's settings (ADR 0014 B17.3; step 9a-2b, D1, D2):
 	// skep-api's long poll of the guests this node owns or is the target
-	// of, and its writes of guest.replication and guest.replica_ready.
+	// of, and its writes of guest.replication and guest.replica_ready (and,
+	// step 9a-3c, guest.backup_job).
 	// The API account only; the origin is this node, set by the service.
 	{Name: "ha-read", Method: http.MethodGet, Path: PathHARead, Root: false, API: true},
 	{Name: "ha-write", Method: http.MethodPost, Path: PathHAWrite, Root: false, API: true},

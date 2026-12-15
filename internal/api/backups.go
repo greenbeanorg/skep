@@ -111,20 +111,30 @@ func (h *handler) backupGuest(kind string) http.HandlerFunc {
 		if err == nil && h.backups == nil {
 			err = models.ErrNotFound
 		}
-		var t models.Task
+		// Keep N for a backup by hand (step 9a-3c, D21): from a fresh
+		// ha-read, or why it is not applied.
+		var out models.BackupStarted
 		if err == nil {
-			t, err = h.backups.Backup(r.Context(), models.BackupRequest{Kind: kind, GuestID: id})
+			if h.jobs != nil {
+				out.Keep, out.KeepNotApplied = h.jobs.KeepFor(r.Context(), id)
+			} else {
+				out.KeepNotApplied = "keep N is not applied: this server has no backup jobs"
+			}
+			out.Task, err = h.backups.Backup(r.Context(), models.BackupRequest{Kind: kind, GuestID: id, Keep: out.Keep})
 		}
 		d := map[string]any{"guest_id": id, "name": name}
 		if err == nil {
-			d["task_id"] = t.ID
+			d["task_id"] = out.Task.ID
+		}
+		if out.Keep > 0 {
+			d["keep"] = out.Keep
 		}
 		h.auditBackup(r, ActionBackupCreate, resource, id, d, err)
 		if err != nil {
 			h.fail(w, r, err)
 			return
 		}
-		httpkit.WriteJSON(w, r, http.StatusAccepted, t)
+		httpkit.WriteJSON(w, r, http.StatusAccepted, out)
 	}
 }
 

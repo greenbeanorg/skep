@@ -33,6 +33,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/cluster/peerapi"
 	"github.com/greenbeanorg/skep/internal/cluster/userapi"
 	"github.com/greenbeanorg/skep/internal/config"
+	"github.com/greenbeanorg/skep/internal/dailybackup"
 	"github.com/greenbeanorg/skep/internal/database"
 	"github.com/greenbeanorg/skep/internal/forward"
 	"github.com/greenbeanorg/skep/internal/guestinv"
@@ -326,15 +327,21 @@ func runServer(ctx context.Context, args []string, e env) error {
 	upkeepDone, scheduleDone := make(chan struct{}), make(chan struct{})
 	go func() { defer close(upkeepDone); repl.RunUpkeep(upkeepCtx) }()
 	go func() { defer close(scheduleDone); repl.RunSchedule(upkeepCtx) }()
+	// The daily backups of the guests this node owns (step 9a-3c, D15):
+	// follows ha-read, stopped with the loops above.
+	daily := dailybackup.New(dailybackup.Options{Agent: agent, HA: haapi.NewClient(cfg.ClusterSocket), Quorum: ucopy.Quorum, Logger: log})
+	dailyDone := make(chan struct{})
+	go func() { defer close(dailyDone); daily.RunSchedule(upkeepCtx) }()
 	defer func() {
 		stopUpkeep()
 		<-upkeepDone
 		<-scheduleDone
+		<-dailyDone
 		repl.Stop()
 	}()
 
 	checks := map[string]models.HealthProbe{usercopy.CheckName: ucopy.Health, forward.CheckName: node.Health,
-		maintenance.CheckName: applier.Health, replrelay.CheckName: repl.Health}
+		maintenance.CheckName: applier.Health, replrelay.CheckName: repl.Health, dailybackup.CheckName: daily.Health}
 	if archive != nil {
 		checks[models.CheckAccessAuditArchive] = archive.Health
 	}
@@ -358,6 +365,7 @@ func runServer(ctx context.Context, args []string, e env) error {
 		Forward:        node,
 		Replication:    repl,
 		Backups:        agent,
+		BackupJobs:     daily,
 	}
 	handler := api.NewHandler(apiOpts)
 	// The node listener's handler shares the backends and the audit, and

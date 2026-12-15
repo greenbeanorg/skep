@@ -151,6 +151,12 @@ func (h *harness) node(name string) *tnode {
 		h.t.Fatal(err)
 	}
 	h.nodes = append(h.nodes, n)
+	// Cleanups run last-registered first. This one is registered after
+	// the node's TempDir, so it stops the node before Go removes that
+	// directory: newHarness's cleanup alone runs after the removal, while
+	// the node may still write under <dir>/state. stop is a no-op for a
+	// node already stopped.
+	h.t.Cleanup(func() { h.stop(n) })
 	return n
 }
 

@@ -125,6 +125,8 @@ var Operations = []Operation{
 	{"backups-list", http.MethodGet, "/backups", true, true, partBackups},
 	{"backup-create", http.MethodPost, "/backups", true, true, partBackups},
 	{"backup-restore", http.MethodPost, "/backups/restore", true, true, partBackups},
+	// Step 9a-3c, D9: the status read, open as the backup operations are.
+	{"backup-status", http.MethodPost, "/backups/status", true, true, partBackups},
 	// Set-aside copies (ADR 0014 amendment 6): open as the backups are.
 	{"set-aside-list", http.MethodGet, "/set-aside", true, true, partBackups},
 	{"set-aside-discard", http.MethodPost, "/set-aside/{id}/discard", true, true, partBackups},

@@ -53,6 +53,9 @@ type Ops struct {
 	// Backup is the ZFS and file side of guest backups (ADR 0014 B12,
 	// step 9a-3a); nil in the development fake.
 	Backup Backup
+	// State runs the three programs' db backup for the daily copy of
+	// Skep's own state (step 9a-3c, D12); nil in the development fake.
+	State StateDB
 }
 
 // ZFS creates, lists, and destroys the datasets of VMs inside the

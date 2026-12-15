@@ -154,6 +154,8 @@ var (
 		"GET /containers/{id}/replication", "PUT /containers/{id}/replication", "POST /containers/{id}/replication/run",
 		// A guest's backup (step 9a-3a, D20).
 		"POST /vms/{id}/backups", "POST /containers/{id}/backups",
+		// A guest's daily backup job (step 9a-3c, D23, D24).
+		"GET /vms/{id}/backup-job", "PUT /vms/{id}/backup-job", "GET /containers/{id}/backup-job", "PUT /containers/{id}/backup-job",
 	}
 	d1Node = []string{
 		"GET /tasks/{id}", "POST /tasks/{id}/cancel", "GET /system", "GET /tasks", "GET /vms", "POST /vms", "GET /containers",
@@ -181,7 +183,7 @@ func TestRouteScopes(t *testing.T) {
 			want[k] = sc
 		}
 	}
-	if len(want) != 54 { // 8 + 9 + 15 new, the six of step 8e-1, the hardware route, the console, six replication routes, two replica routes, four backup routes, two set-aside routes
+	if len(want) != 58 { // 8 + 9 + 15 new, the six of step 8e-1, the hardware route, the console, six replication routes, two replica routes, four backup routes, two set-aside routes, four backup-job routes
 		t.Fatalf("%d routes listed", len(want))
 	}
 	nodeHandler, recv, _, _ := nodeRig(t, shared(t), true)
@@ -556,7 +558,7 @@ func TestNodeHandlerWithoutQuorum(t *testing.T) {
 			}
 		}
 	}
-	if needs != 24 { // with the four replication writes (step 9a-2b), the replica discard (step 9a-2c), the restore (step 9a-3a) and the set-aside discard (amendment 6)
+	if needs != 26 { // with the four replication writes (step 9a-2b), the replica discard (step 9a-2c), the restore (step 9a-3a), the set-aside discard (amendment 6) and the two backup-job writes (step 9a-3c)
 		t.Errorf("%d forwardable routes need quorum", needs)
 	}
 	for _, c := range []struct {
@@ -626,7 +628,7 @@ func TestOriginGateOnForwardableRoutes(t *testing.T) {
 			gated = append(gated, rt)
 		}
 	}
-	if len(gated) != 24 { // with the four replication writes (step 9a-2b), the replica discard (step 9a-2c), the restore (step 9a-3a) and the set-aside discard (amendment 6)
+	if len(gated) != 26 { // with the four replication writes (step 9a-2b), the replica discard (step 9a-2c), the restore (step 9a-3a), the set-aside discard (amendment 6) and the two backup-job writes (step 9a-3c)
 		t.Fatalf("%d routes", len(gated))
 	}
 	// With quorum and a normal session each is forwarded.

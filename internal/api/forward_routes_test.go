@@ -36,6 +36,8 @@ type recAgent struct {
 	cts  map[string]models.Container
 	// console, when set, opens consoles; without it no VM runs.
 	console func(ctx context.Context, id string) (*websocket.Conn, error)
+	// backups are the backup requests, as sent (step 9a-3c, D21).
+	backups []models.BackupRequest
 }
 
 func (a *recAgent) DialConsole(ctx context.Context, id string) (*websocket.Conn, error) {
@@ -83,6 +85,9 @@ func (a *recAgent) Backups(ctx context.Context) (models.BackupList, error) {
 
 func (a *recAgent) Backup(ctx context.Context, req models.BackupRequest) (models.Task, error) {
 	a.rec(ctx, "Backup", req.GuestID)
+	a.mu.Lock()
+	a.backups = append(a.backups, req)
+	a.mu.Unlock()
 	return a.task(models.TaskGuestBackup, req.GuestID), nil
 }
 
@@ -351,7 +356,7 @@ func TestNodeParameterOnEveryNodeRoute(t *testing.T) {
 			agent := newRecAgent(fwSelf)
 			repl := &fakeRepl{}
 			r.h = NewHandler(Options{Backend: agent, Auth: e.authn, Users: e.users, Audit: e.access, AuditLog: e.access,
-				Logger: quietLog(), Forward: r.f, Replication: repl})
+				Logger: quietLog(), Forward: r.f, Replication: repl, BackupJobs: &fakeJobs{}})
 			c.set(r)
 			rq := request{method: rt.method, path: concretePath(rt) + "?node=" + c.node, role: auth.RoleAdmin}
 			if rt.method != http.MethodGet {
@@ -497,7 +502,7 @@ func TestEveryGuestRouteByOwner(t *testing.T) {
 			r := newFwRig(t, e)
 			agent := newRecAgent(fwSelf)
 			r.h = NewHandler(Options{Backend: agent, Auth: e.authn, Users: e.users, Audit: e.access, AuditLog: e.access,
-				Logger: quietLog(), Forward: r.f, Replication: &fakeRepl{}})
+				Logger: quietLog(), Forward: r.f, Replication: &fakeRepl{}, BackupJobs: &fakeJobs{}})
 			r.f.owners[fwGuest] = c.owner
 			if c.set != nil {
 				c.set(r)
@@ -508,6 +513,9 @@ func TestEveryGuestRouteByOwner(t *testing.T) {
 			}
 			if rt.method == http.MethodPut && strings.HasSuffix(rt.path, "/replication") {
 				rq.body = `{"target":null}`
+			}
+			if rt.method == http.MethodPut && strings.HasSuffix(rt.path, "/backup-job") {
+				rq.body = `{"enabled":false}`
 			}
 			rec := e.serve(r.h, rq)
 			want := c.forward && rt.fwd
@@ -638,6 +646,9 @@ func TestEveryRouteAcrossThreeNodes(t *testing.T) {
 		// a restore reads the node's list first.
 		"POST /vms/{id}/backups": "VM", "POST /containers/{id}/backups": "Container",
 		"GET /backups": "Backups", "POST /backups/restore": "Backups",
+		// The backup-job routes read the guest first (step 9a-3c).
+		"GET /vms/{id}/backup-job": "VM", "PUT /vms/{id}/backup-job": "VM",
+		"GET /containers/{id}/backup-job": "Container", "PUT /containers/{id}/backup-job": "Container",
 		"GET /ha/set-aside": "SetAsides", "POST /ha/set-aside/{id}/discard": "DiscardSetAside",
 	}
 	bodies := map[string]string{
@@ -647,6 +658,8 @@ func TestEveryRouteAcrossThreeNodes(t *testing.T) {
 		"PUT /vms/{id}/replication": `{"target":"langrishe"}`, "PUT /containers/{id}/replication": `{"target":"langrishe"}`,
 		"POST /backups/restore":           `{"backup_id":"` + fwBackup + `","mode":"new"}`,
 		"POST /ha/set-aside/{id}/discard": `{"guest_id":"` + fwGuest + `"}`,
+		"PUT /vms/{id}/backup-job":        `{"enabled":true,"keep":2}`,
+		"PUT /containers/{id}/backup-job": `{"enabled":false}`,
 	}
 	for _, rt := range newHandler(Options{}).routes() {
 		if !rt.fwd || rt.path == consolePath { // a stream: console_forward_test.go

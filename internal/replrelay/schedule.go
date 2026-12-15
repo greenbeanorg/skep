@@ -494,6 +494,10 @@ func classify(err error) (int, string) {
 		return outWait60, WaitDraining
 	case me.Code == httpkit.CodeNotFound:
 		return outDrop, models.ReasonNotFound
+	case me.Code == models.CodeResourceBusy:
+		// The agent's gate: another task holds the guest (step 9a-3c,
+		// D30). A wait, with the gate's words.
+		return outWait60, WaitBusy
 	case me.Code != models.CodeReplicationRefused:
 		return outFailed, me.Code
 	}

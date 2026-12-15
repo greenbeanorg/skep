@@ -124,6 +124,15 @@ func TestOutputKeepsPlainText(t *testing.T) {
 				Unfinished: []models.UnfinishedBackup{{Path: "y.skepbak.partial", SizeBytes: 3}}})
 		},
 		"backup list, none": func(w io.Writer) error { return printBackups(w, models.BackupList{}) },
+		"backup job show": func(w io.Writer) error {
+			return printBackupJob(w, guest{id, "web1"}, models.BackupJobView{Job: &models.BackupJobSetting{Keep: 2}, DailyHour: 4,
+				Schedule: &models.BackupJobSchedule{LastDaily: &models.BackupRun{TaskID: "t-6", Status: models.TaskFailed, StartedAt: &at, Reason: "directory_unsafe"},
+					FailuresInARow: 1, Waiting: "busy", WaitingMessage: "the guest is busy with task t-7"}}, "show", at)
+		},
+		"backup create, keep": func(w io.Writer) error {
+			printKeep(w, &models.BackupKeep{Keep: 1, Removed: []models.BackupKeepRemoved{{File: "x/web1-a.skepbak", BackupID: id, Bytes: 9}}, LeftAlone: 2})
+			return nil
+		},
 		"set-aside list": func(w io.Writer) error {
 			used := int64(7)
 			return printSetAsides(w, models.SetAsideList{Items: []models.SetAsideCopy{{ID: id, GuestID: id, GuestName: "web1", Kind: "vm",
@@ -172,7 +181,7 @@ func TestOutputKeepsPlainText(t *testing.T) {
 			calls += len(regexp.MustCompile(`output\(e, `).FindAll(b, -1))
 		}
 	}
-	if calls != 37 { // three replication printers (step 9a-2b), two replica printers (step 9a-2c), three backup printers (step 9a-3a), two set-aside printers
+	if calls != 38 { // three replication printers (step 9a-2b), two replica printers (step 9a-2c), three backup printers (step 9a-3a), two set-aside printers, the backup job printer (step 9a-3c)
 		t.Errorf("output is called %d times: add the new printer to these tests", calls)
 	}
 }

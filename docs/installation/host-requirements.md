@@ -281,6 +281,14 @@ agent reads it; the API can never change it):
   writable by root alone: see [Backups](../administration/backups.md).
   A build before backups refuses to start with it in the file: remove it
   before going back to such a build.
+- `backup.daily_hour`: the hour, 0 to 23 in UTC, from which this node's
+  daily backups (the guests' jobs and the copy of Skep's own state)
+  start each day. Unset means 2 (02:00 UTC). Any other value stops the
+  agent with an error that names the key. It is read at the agent's
+  start; the API cannot change it. It is not in the sample file, which
+  holds the built-in defaults only. A build before the daily backup job
+  refuses to start with it in the file: remove it before going back to
+  such a build.
 - Every other key has a default; the full list with defaults is
   `packaging/etc/agent.json.sample`.
 

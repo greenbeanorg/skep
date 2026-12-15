@@ -111,6 +111,10 @@ type Options struct {
 	// Backups is guest backups on this node's agent (step 9a-3a); nil
 	// answers the backup routes 404.
 	Backups BackupBackend
+	// BackupJobs is the daily backup job (step 9a-3c): dailybackup.Service.
+	// Nil answers the backup-job routes 404, and a backup by hand applies
+	// no keep N.
+	BackupJobs BackupJobs
 	// UI serves every path outside /api: the web interface
 	// (internal/webui). It sets its own security headers. Nil, the
 	// default, answers those paths with the JSON 404. An unknown path
@@ -147,6 +151,8 @@ type handler struct {
 	repl Replication
 	// backups is guest backups on this node's agent.
 	backups BackupBackend
+	// jobs is the daily backup job.
+	jobs BackupJobs
 	// self is this node's ID as its agent reports it (8e-1 fix F1).
 	self *selfNode
 }
@@ -257,7 +263,7 @@ func (h *handler) routes() []route {
 		{http.MethodDelete, "/users/{id}", auth.PermUserManage, nil, h.deleteUser, needsQuorum, scopeLocal, false},
 		{http.MethodGet, "/roles", auth.PermRoleRead, nil, h.listRoles, servedWithoutQuorum, scopeLocal, false},
 		{http.MethodGet, "/audit", auth.PermAuditRead, nil, h.listAudit, servedWithoutQuorum, scopeLocal, false},
-	}, append(append(append(h.vmRoutes(), h.templateRoutes()...), h.containerRoutes()...), append(append(append(h.clusterRoutes(), h.replicationRoutes()...), h.replicaRoutes()...), append(h.backupRoutes(), h.setAsideRoutes()...)...)...)...)
+	}, append(append(append(h.vmRoutes(), h.templateRoutes()...), h.containerRoutes()...), append(append(append(h.clusterRoutes(), h.replicationRoutes()...), h.replicaRoutes()...), append(append(h.backupRoutes(), h.backupJobRoutes()...), h.setAsideRoutes()...)...)...)...)
 }
 
 // NewHandler returns the API as an http.Handler, wrapped in the request ID,
@@ -324,6 +330,7 @@ func newHandler(opts Options) *handler {
 		checks: opts.Checks, log: log, tls: opts.TLS, proxies: opts.TrustedProxies, self: &selfNode{},
 	}
 	h.quorum, h.guests, h.streams, h.repl, h.backups = opts.Quorum, opts.Guests, opts.Streams, opts.Replication, opts.Backups
+	h.jobs = opts.BackupJobs
 	if b, ok := opts.Backend.(BackupBackend); ok && h.backups == nil {
 		// The agent client is the backup backend too.
 		h.backups = b

@@ -114,9 +114,10 @@ func TestAgentOperationTable(t *testing.T) {
 	// amendment 2, D18), the check and the clear (amendment 3, D15,
 	// D16), the status read (step 9a-2c, D1), and the three backup
 	// operations (amendment 5, step 9a-3a), and the two set-aside
-	// operations (amendment 6), root and API both.
-	if len(internalapi.Operations) != 61 {
-		t.Errorf("%d operations; the reviewed table has 61", len(internalapi.Operations))
+	// operations (amendment 6), and the backup status read (step 9a-3c,
+	// D9), root and API both.
+	if len(internalapi.Operations) != 62 {
+		t.Errorf("%d operations; the reviewed table has 62", len(internalapi.Operations))
 	}
 }
 

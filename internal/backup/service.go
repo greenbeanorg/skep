@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -69,6 +70,12 @@ type Options struct {
 	Directory string
 	// Bridges is network.bridges, for missing_bridges.
 	Bridges []string
+	// StateProblem is the daily copy of Skep's own state's text for the
+	// backup check (step 9a-3c, D13), "" while the last copy succeeded.
+	StateProblem func() string
+	// DailyHour is backup.daily_hour, reported by the status read (step
+	// 9a-3c, D9).
+	DailyHour int
 	// Checker checks the directory; the zero value is HostChecker.
 	Checker Checker
 	// Restore over the original (amendment 6). SetAsides is the set_aside
@@ -151,6 +158,9 @@ func checkBackup(p models.BackupRequest) error {
 	if !hostops.ValidID(p.GuestID) {
 		return errors.New("invalid guest ID")
 	}
+	if p.Keep != 0 && (p.Keep < models.MinBackupKeep || p.Keep > models.MaxBackupKeep) {
+		return fmt.Errorf("keep must be from %d to %d, or absent", models.MinBackupKeep, models.MaxBackupKeep)
+	}
 	return nil
 }
 
@@ -207,11 +217,17 @@ func (s *Service) LastCheck() models.DirectoryCheck {
 // Probe is the health check backup (D19): it reads the last outcome
 // only, never the file system.
 func (s *Service) Probe(context.Context) string {
-	c := s.LastCheck()
-	if c.Directory == "" || c.OK || c.At == nil {
-		return ""
+	var out []string
+	if c := s.LastCheck(); c.Directory != "" && !c.OK && c.At != nil {
+		out = append(out, "the backup directory "+c.Directory+" is not safe: "+c.Problem)
 	}
-	return "the backup directory " + c.Directory + " is not safe: " + c.Problem
+	// The last copy of Skep's own state (step 9a-3c, D13): memory only.
+	if s.o.StateProblem != nil {
+		if p := s.o.StateProblem(); p != "" {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, "; ")
 }
 
 // errNotConfigured is the refusal of a node with no directory.

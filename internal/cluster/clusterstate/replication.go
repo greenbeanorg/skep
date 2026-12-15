@@ -67,13 +67,17 @@ type GuestSettings struct {
 	GuestID      string         `json:"guest_id"`
 	Replication  *Replication   `json:"replication,omitempty"`
 	ReplicaReady []ReplicaReady `json:"replica_ready,omitempty"`
+	// BackupJob is the daily backup job (step 9a-3c, D2), nil when off.
+	BackupJob *BackupJob `json:"backup_job,omitempty"`
 }
 
-func (g GuestSettings) empty() bool { return g.Replication == nil && len(g.ReplicaReady) == 0 }
+func (g GuestSettings) empty() bool {
+	return g.Replication == nil && len(g.ReplicaReady) == 0 && g.BackupJob == nil
+}
 
 // isLevelTwoGuestType reports whether typ is one of level 2's guest types.
 func isLevelTwoGuestType(typ string) bool {
-	return typ == TypeGuestReplication || typ == TypeGuestReplicaReady
+	return typ == TypeGuestReplication || typ == TypeGuestReplicaReady || typ == TypeGuestBackupJob
 }
 
 // bridgeNameRE is an interface name as the agent's configuration accepts it
@@ -83,15 +87,19 @@ var bridgeNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,14}$`)
 // maxMissingBridges bounds missing_bridges.
 const maxMissingBridges = 64
 
-// applyLevelTwoGuest applies guest.replication and guest.replica_ready
-// version 1 by ADR 0014 B9's rules. The writer's node is the entry's
-// origin. Nothing else in the state changes.
+// applyLevelTwoGuest applies guest.replication, guest.replica_ready and
+// guest.backup_job version 1 by ADR 0014 B9's rules. The writer's node is
+// the entry's origin. Nothing else in the state changes: each rule keeps
+// the parts of a guest's settings it does not set.
 func (s *state) applyLevelTwoGuest(e Entry) (change, error) {
 	if s.settings == nil {
 		s.settings = map[string]GuestSettings{}
 	}
-	if e.Type == TypeGuestReplication {
+	switch e.Type {
+	case TypeGuestReplication:
 		return s.applyReplication(e)
+	case TypeGuestBackupJob:
+		return s.applyBackupJob(e)
 	}
 	return s.applyReplicaReady(e)
 }
@@ -127,7 +135,7 @@ func (s *state) applyReplication(e Entry) (change, error) {
 	if (cur.Replication == nil && next == nil) || (cur.Replication != nil && next != nil && *cur.Replication == *next) {
 		return change{unchanged: true}, nil
 	}
-	out := GuestSettings{GuestID: d.GuestID, Replication: next}
+	out := GuestSettings{GuestID: d.GuestID, Replication: next, BackupJob: cur.BackupJob}
 	oldTarget, newTarget := "", ""
 	if cur.Replication != nil {
 		oldTarget = cur.Replication.Target
@@ -170,7 +178,7 @@ func (s *state) applyReplicaReady(e Entry) (change, error) {
 	if len(rec.MissingBridges) == 0 {
 		rec.MissingBridges = nil
 	}
-	out := GuestSettings{GuestID: d.GuestID, Replication: cur.Replication}
+	out := GuestSettings{GuestID: d.GuestID, Replication: cur.Replication, BackupJob: cur.BackupJob}
 	for _, r := range cur.ReplicaReady {
 		if r.Target != d.Target {
 			out.ReplicaReady = append(out.ReplicaReady, r)
@@ -208,7 +216,7 @@ func (s *state) forgetSettings(guestID string) {
 func (s *state) forgetTarget(nodeID string) {
 	for _, id := range slices.Sorted(maps.Keys(s.settings)) {
 		cur := s.settings[id]
-		out := GuestSettings{GuestID: id, Replication: cur.Replication}
+		out := GuestSettings{GuestID: id, Replication: cur.Replication, BackupJob: cur.BackupJob}
 		if cur.Replication != nil && cur.Replication.Target == nodeID {
 			out.Replication = nil
 		}
@@ -258,7 +266,7 @@ func (s state) describeLevelTwoGuest(e Entry) (a AuditEntry) {
 // settingsEqual reports whether two settings maps hold the same values.
 func settingsEqual(a, b map[string]GuestSettings) bool {
 	return maps.EqualFunc(a, b, func(x, y GuestSettings) bool {
-		return x.GuestID == y.GuestID && equalReplication(x.Replication, y.Replication) &&
+		return x.GuestID == y.GuestID && equalReplication(x.Replication, y.Replication) && equalBackupJob(x.BackupJob, y.BackupJob) &&
 			slices.EqualFunc(x.ReplicaReady, y.ReplicaReady, func(p, q ReplicaReady) bool {
 				return p.Target == q.Target && p.Ready == q.Ready && p.Base == q.Base && slices.Equal(p.MissingBridges, q.MissingBridges)
 			})

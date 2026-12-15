@@ -10,13 +10,33 @@ import (
 
 // BackupGuest backs a guest up now into its node's backup directory and
 // returns the task; kind is "vm" or "container".
-func (c *Client) BackupGuest(ctx context.Context, kind, id string) (models.Task, error) {
+func (c *Client) BackupGuest(ctx context.Context, kind, id string) (models.BackupStarted, error) {
 	path := containerPath(id) + "/backups"
 	if kind == "vm" {
 		path = "/vms/" + url.PathEscape(id) + "/backups"
 	}
-	var out models.Task
+	var out models.BackupStarted
 	return out, c.do(ctx, http.MethodPost, path, nil, struct{}{}, &out)
+}
+
+// guestBackupJobPath is a guest's backup-job route.
+func guestBackupJobPath(kind, id string) string {
+	if kind == "vm" {
+		return "/vms/" + url.PathEscape(id) + "/backup-job"
+	}
+	return containerPath(id) + "/backup-job"
+}
+
+// BackupJob returns a guest's daily backup job and its schedule.
+func (c *Client) BackupJob(ctx context.Context, kind, id string) (models.BackupJobView, error) {
+	var out models.BackupJobView
+	return out, c.do(ctx, http.MethodGet, guestBackupJobPath(kind, id), nil, nil, &out)
+}
+
+// SetBackupJob sets a guest's daily backup job, or turns it off.
+func (c *Client) SetBackupJob(ctx context.Context, kind, id string, req models.BackupJobSetRequest) (models.BackupJobView, error) {
+	var out models.BackupJobView
+	return out, c.do(ctx, http.MethodPut, guestBackupJobPath(kind, id), nil, req, &out)
 }
 
 // Backups lists the backup files the node's backup directory holds.
