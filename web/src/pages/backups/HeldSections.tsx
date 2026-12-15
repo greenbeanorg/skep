@@ -17,7 +17,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogActions } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatBytes } from "@/lib/format";
-import { ReloadButton, useChange, utcAndLocal } from "@/pages/guests/common";
+import { ReloadButton, useBelowLevel2, useChange, utcAndLocal } from "@/pages/guests/common";
 
 import { FollowedTask, GuestName, TypedName, guestPage } from "./shared";
 
@@ -40,7 +40,8 @@ export function SetAsideSection({
   const [discarding, setDiscarding] = useState<SetAsideCopy | undefined>();
   const [task, setTask] = useState<Task | undefined>();
   const change = useChange(reload);
-  const mayDiscard = can(PERMISSIONS.haManage);
+  const below = useBelowLevel2();
+  const mayDiscard = !below && can(PERMISSIONS.haManage);
   return (
     <Card data-testid="setaside-section">
       <CardHeader className="flex flex-row items-center justify-between gap-2">
@@ -168,7 +169,8 @@ export function ReplicasSection({
   const [discarding, setDiscarding] = useState<NodeReplica | undefined>();
   const [task, setTask] = useState<Task | undefined>();
   const change = useChange(reload);
-  const mayDiscard = can(PERMISSIONS.haManage);
+  const below = useBelowLevel2();
+  const mayDiscard = !below && can(PERMISSIONS.haManage);
   return (
     <Card data-testid="replicas-section">
       <CardHeader className="flex flex-row items-center justify-between gap-2">

@@ -7,7 +7,7 @@ import { useState, type FormEvent } from "react";
 
 import { api, type ApiError } from "@/api/client";
 import { PERMISSIONS, type BackupFile, type BackupList, type ClusterGuest, type RestoreStarted, type StoragePoolList, type TaskDetail } from "@/api/types";
-import { useNodeQuery } from "@/app/node";
+import { NodeLink, useNodeQuery } from "@/app/node";
 import { useSession } from "@/app/session";
 import { InlineError } from "@/components/errors";
 import { Badge } from "@/components/ui/badge";
@@ -18,10 +18,9 @@ import { FieldText, Input, Label, Select } from "@/components/ui/input";
 import { Notice } from "@/components/ui/notice";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatBytes } from "@/lib/format";
-import { ReloadButton, useChange, utcAndLocal } from "@/pages/guests/common";
+import { ReloadButton, useBelowLevel2, useChange, utcAndLocal } from "@/pages/guests/common";
 
 import { FollowedTask, GuestName, TypedName, guestPage } from "./shared";
-import { NodeLink } from "@/app/node";
 
 /** The backup files with a header, newest first by creation; unparsable ones last, by path. */
 export function sortFiles(items: BackupFile[]): BackupFile[] {
@@ -66,7 +65,9 @@ export function FilesSection({
   const [restoring, setRestoring] = useState<{ file: BackupFile; mode: "new" | "over" } | undefined>();
   const [started, setStarted] = useState<{ r: RestoreStarted; done?: TaskDetail } | undefined>();
   const change = useChange(reload);
+  const below = useBelowLevel2();
   const mayRestore = (f: BackupFile) =>
+    !below &&
     can(PERMISSIONS.backupManage) && can(f.kind === "vm" ? PERMISSIONS.vmWrite : PERMISSIONS.containerWrite);
 
   const files = list ? sortFiles(list.items) : [];

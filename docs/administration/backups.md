@@ -394,6 +394,26 @@ A snapshot or template that a set-aside copy was cloned from cannot be
 deleted until the copy is discarded; the refusal names the copy and the
 discard command.
 
+## In the web interface
+
+A guest's page (VM or jail) has a **Backups** card: its daily backup job
+and keep N, the daily hour in UTC with your local time, the last daily
+backup, why the last one was refused, the next one or why it waits, and
+how many of its backup files its node's directory holds. With
+`backup:manage` it offers **Back up now**, **Set daily backup** (keep N
+from 1 to 365, 7 by default) and **Turn off** (no file is removed).
+
+**Backups and replicas**, in the navigation, shows one node at a time, the
+one chosen in the node selector: its directory's state, its backup files
+newest first with whether each guest still exists and which node owns
+it, its set-aside copies and the replicas it holds. From there, **Restore
+as new** and **Restore over** (the original; offered only on the node
+that owns the guest), and the **Discard** of a set-aside copy
+(`ha:manage`). A restore over the original and a discard each need the
+guest's name typed exactly. The daily hour and the backup directory are
+still set in `agent.json`, and a backup is still copied to another node
+by hand. See [the web interface](web-ui.md#replication-backups-and-set-aside-copies).
+
 ## Health
 
 The agent's health check `backup` reports the backup directory's last

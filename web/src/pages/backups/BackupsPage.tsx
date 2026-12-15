@@ -14,7 +14,7 @@ import { useNodeScope } from "@/app/nodescope";
 import { useSystem } from "@/app/system";
 import { PageHeader } from "@/components/page";
 import { Notice } from "@/components/ui/notice";
-import { LIST_REFRESH_MS } from "@/pages/guests/common";
+import { LEVEL_TEXT, LIST_REFRESH_MS, useBelowLevel2 } from "@/pages/guests/common";
 
 import { FilesSection } from "./FilesSection";
 import { ReplicasSection, SetAsideSection } from "./HeldSections";
@@ -55,12 +55,18 @@ export function BackupsPage() {
   }, [backups, setAside, replicas, guests]);
 
   const failing = failingChecks(system.data);
+  const below = useBelowLevel2();
   return (
     <>
       <PageHeader
         title={node ? `Backups and replicas on ${nodeName ?? node}` : "Backups and replicas"}
         description="The backup files of this node's backup directory, the set-aside copies it keeps, and the replicas it holds. One node at a time: choose another in the node selector."
       />
+      {below ? (
+        <Notice tone="info" title="Not available yet" className="mb-4" data-testid="level-note">
+          {LEVEL_TEXT}
+        </Notice>
+      ) : null}
       {failing.length > 0 ? (
         <Notice tone="warn" title="Needs attention" className="mb-4" data-testid="health-notice">
           {failing.map((c) => (

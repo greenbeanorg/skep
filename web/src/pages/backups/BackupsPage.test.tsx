@@ -516,6 +516,26 @@ describe("roles (D21)", () => {
   });
 });
 
+describe("below feature level 2 (D12)", () => {
+  it("the page says the level must be raised and offers no action", async () => {
+    fakeApi({
+      ...replies({
+        "GET /api/v1/backups": { status: 200, body: backupList([backupFile()]) },
+        "GET /api/v1/ha/set-aside": { status: 200, body: setAsideList([setAsideCopy()]) },
+        "GET /api/v1/replicas": { status: 200, body: replicaList([replica({ role: "left_over" })]) },
+      }),
+      "GET /api/v1/cluster": { status: 200, body: { ...CLUSTER2, feature_level: 1, max_feature_level: 2 } },
+    });
+    renderApp("/backups");
+    expect(await screen.findByTestId("level-note")).toHaveTextContent("raise it to 2 first");
+    await (await section("files-section")).findAllByTestId("file-row");
+    await (await section("replicas-section")).findAllByTestId("replica-row");
+    for (const name of ["Restore as new", "Restore over", "Discard"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+  });
+});
+
 describe("refresh (D6)", () => {
   it("each list is read again at once after an action on the page", async () => {
     const calls = fakeApi(
