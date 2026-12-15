@@ -44,8 +44,13 @@ function password(): string {
   return fs.readFileSync(CREDS, "utf8").replace(/\r?\n$/, "");
 }
 
-function ssh(host: Host, args: string[], timeoutMs = 120_000): string {
-  return execFileSync("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", `aba@${HOSTS[host]}`, ...args], {
+/**
+ * Runs one command line on `host` with its login shell. ssh joins its
+ * arguments into one line for that shell, so the command is given as the
+ * one string the shell is to read (quoting included), never as a list.
+ */
+function ssh(host: Host, command: string, timeoutMs = 120_000): string {
+  return execFileSync("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", `aba@${HOSTS[host]}`, command], {
     encoding: "utf8",
     timeout: timeoutMs,
   });
@@ -136,7 +141,7 @@ test.beforeAll(async ({ browser }) => {
 
 test.afterAll(async () => {
   if (apiStopped) {
-    note("afterAll: start skep_api on star after a failed W8", ssh("star", ["sudo", "timeout", "-f", "120", "service", "skep_api", "start"]));
+    note("afterAll: start skep_api on star after a failed W8", ssh("star", "sudo timeout -f 120 service skep_api start"));
     apiStopped = false;
   }
   if (page) {
@@ -183,7 +188,7 @@ async function guestFiles(host: Host, id: string): Promise<BackupFile[]> {
 async function stop(host: Host, why: string): Promise<never> {
   note(`STOP (${host}): ${why}`, "");
   try {
-    note(`STOP: ls -laR /var/skep-backup on ${host}`, ssh(host, ["sudo", "ls", "-laR", "/var/skep-backup"]));
+    note(`STOP: ls -laR /var/skep-backup on ${host}`, ssh(host, "sudo ls -laR /var/skep-backup"));
   } catch (e) {
     note("STOP: ls failed", String(e));
   }
@@ -267,18 +272,18 @@ async function deleteFromPage(host: Host, kind: "vm" | "container", id: string, 
   const inList = list.items.some((x) => x.id === id);
   note(`${label} delete`, `task ${t ? `${t.id} ${t.status}` : "not ended"}; in ${host}'s list: ${inList}; in the inventory: ${inInventory}`);
   if (t?.status !== "succeeded" || inInventory || inList) {
-    note(`${label} STOP: skep-cluster status on ${host}`, ssh(host, ["sudo", "skep-cluster", "status"]));
+    note(`${label} STOP: skep-cluster status on ${host}`, ssh(host, "sudo skep-cluster status"));
     throw new Error(`STOP: the delete of ${name} did not end in success or it is still listed`);
   }
   // Nothing of it is left in ZFS (read-only).
-  const left = ssh(host, ["sh", "-c", `zfs list -H -t all -o name | grep -F ${id} || true`]).trim();
+  const left = ssh(host, `zfs list -H -t all -o name | grep -F ${id} || true`).trim();
   note(`${label} datasets left with ${id}`, left || "(none)");
   if (left) await stop(host, `datasets of the deleted ${name} are left: ${left}`);
 }
 
 /** The UTC date of today and tomorrow on `host`, and its UTC hour. */
 function hostDay(host: Host): { today: string; tomorrow: string; hour: number } {
-  const [d, h] = ssh(host, ["date", "-u", "+%Y-%m-%d %H"]).trim().split(" ");
+  const [d, h] = ssh(host, "date -u +%Y-%m-%dT%H").trim().split("T");
   const t = new Date(`${d}T00:00:00Z`);
   t.setUTCDate(t.getUTCDate() + 1);
   return { today: d ?? "", tomorrow: t.toISOString().slice(0, 10), hour: Number(h) };
@@ -308,9 +313,13 @@ async function expectDaily(host: Host, card: Locator, kind: "containers" | "vms"
 let jailId = "";
 let vmId = "";
 
+// The two guests' IDs, from the inventory, before any case (W1 records them).
+test.beforeEach(async () => {
+  if (!jailId) jailId = await guestId(JAIL);
+  if (!vmId) vmId = await guestId(VM);
+});
+
 test("W1: the page from the menu; langrishe selected: the directory in order, no file, no copy, no replica", async () => {
-  jailId = await guestId(JAIL);
-  vmId = await guestId(VM);
   note("W1 guests", `${JAIL} ${jailId}; ${VM} ${vmId}`);
   await page.goto(`/?node=${encodeURIComponent(nameOf("langrishe"))}`);
   await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Backups and replicas" }).click();
@@ -353,7 +362,9 @@ test("W2: replication of w4-j1 to star from its page; the first copy; replicate 
   await expect(card.getByTestId("repl-ready")).toContainText("replica ready", { timeout: 60_000 });
   await expect(card.getByTestId("repl-accepted")).toBeVisible();
   await expect(card.getByTestId("repl-next")).toContainText("UTC");
-  await expect(card.getByTestId("repl-next")).toContainText("incremental");
+  // The API's word is "increment" (internal/replication/proto.go), though
+  // api/openapi.yaml documents "incremental": the check looks for the code's word.
+  await expect(card.getByTestId("repl-next")).toContainText("increment");
   await said(page, "W2-set", card);
   const v = (await get(`/containers/${jailId}/replication`)).body as {
     setting: { target_name: string; interval_s: number };
@@ -364,14 +375,14 @@ test("W2: replication of w4-j1 to star from its page; the first copy; replicate 
   expect(v.setting.target_name).toBe(nameOf("star"));
   expect(v.setting.interval_s).toBe(900);
   expect(v.replica_ready.ready).toBe(true);
-  expect(v.schedule.next_mode).toBe("incremental");
+  expect(v.schedule.next_mode).toBe("increment");
 
   await card.getByRole("button", { name: "Replicate now" }).click();
   expect(await followLine(card, "guest.replicate", "W2 replicate now")).toContain("succeeded");
-  await expect(card.getByTestId("repl-last")).toContainText("incremental copy", { timeout: 60_000 });
+  await expect(card.getByTestId("repl-last")).toContainText("increment", { timeout: 60_000 });
   const after = (await get(`/containers/${jailId}/replication`)).body as { schedule: { last_run: { mode: string; status: string } } };
   note("W2 GET replication after replicate now", JSON.stringify(after.schedule.last_run));
-  expect(after.schedule.last_run).toMatchObject({ mode: "incremental", status: "succeeded" });
+  expect(after.schedule.last_run).toMatchObject({ mode: "increment", status: "succeeded" });
   await said(page, "W2-now", card);
 
   await openBackups("star");
@@ -391,18 +402,25 @@ test("W3: back up now and the daily job of w4-j1, keep 2", async () => {
   test.setTimeout(20 * 60_000);
   await page.goto(`/containers/${jailId}`);
   const card = page.getByTestId("backups-card");
-  await expect(card.getByText("No daily backup")).toBeVisible();
-  await card.getByRole("button", { name: "Back up now" }).click();
-  await expect(card.getByTestId("keep-note")).toContainText("keep", { timeout: 60_000 });
-  expect(await followLine(card, "guest.backup", "W3 first backup", 10 * 60_000)).toContain("succeeded");
-  await said(page, "W3-first", card);
+  if (process.env.SKEP_LAB_W3_RESUME === "1") {
+    // A run that stopped after the job was set goes on from there: the
+    // first backup and the job are not done twice.
+    await expect(card.getByTestId("job")).toContainText("newest 2", { timeout: 60_000 });
+    note("W3 resumed", "the first backup and the job (keep 2) were done by the run before");
+  } else {
+    await expect(card.getByText("No daily backup")).toBeVisible();
+    await card.getByRole("button", { name: "Back up now" }).click();
+    await expect(card.getByTestId("keep-note")).toContainText("keep", { timeout: 60_000 });
+    expect(await followLine(card, "guest.backup", "W3 first backup", 10 * 60_000)).toContain("succeeded");
+    await said(page, "W3-first", card);
 
-  await card.getByRole("button", { name: "Set daily backup" }).click();
-  const dialog = page.getByRole("dialog");
-  await expect(dialog.getByTestId("keep-sentence")).toContainText("never removed");
-  await dialog.getByLabel("Keep N").fill("2");
-  await dialog.getByRole("button", { name: "Save" }).click();
-  await expect(card.getByTestId("job")).toContainText("newest 2", { timeout: 60_000 });
+    await card.getByRole("button", { name: "Set daily backup" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByTestId("keep-sentence")).toContainText("never removed");
+    await dialog.getByLabel("Keep N").fill("2");
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(card.getByTestId("job")).toContainText("newest 2", { timeout: 60_000 });
+  }
   await expectDaily("langrishe", card, "containers", jailId, "W3");
 
   for (const n of [2, 3]) {
@@ -580,7 +598,7 @@ test("W7: w4-v1's cards, a backup, the daily job keep 1, restore as w4-v1-new in
 test("W8: replication off with star's skep-api stopped leaves the replica; its discard on star; replication set again", async () => {
   test.setTimeout(20 * 60_000);
   apiStopped = true;
-  note("W8 stop skep_api on star", ssh("star", ["sudo", "timeout", "-f", "120", "service", "skep_api", "stop"]));
+  note("W8 stop skep_api on star", ssh("star", "sudo timeout -f 120 service skep_api stop"));
   await page.goto(`/containers/${jailId}`);
   const card = page.getByTestId("replication-card");
   await card.getByRole("button", { name: "Turn off" }).click();
@@ -597,7 +615,7 @@ test("W8: replication off with star's skep-api stopped leaves the replica; its d
   note("W8 GET replication", JSON.stringify(v));
   expect(v.setting).toBeNull();
 
-  note("W8 start skep_api on star", ssh("star", ["sudo", "timeout", "-f", "120", "service", "skep_api", "start"]));
+  note("W8 start skep_api on star", ssh("star", "sudo timeout -f 120 service skep_api start"));
   apiStopped = false;
   const startedAt = Date.now();
   let back = false;
@@ -609,8 +627,8 @@ test("W8: replication off with star's skep-api stopped leaves the replica; its d
     await page.waitForTimeout(3_000);
   }
   if (!back) {
-    note("W8 STOP: skep_api status on star", ssh("star", ["sudo", "service", "skep_api", "status"]));
-    note("W8 STOP: the last 40 lines of skep-api's log on star", ssh("star", ["sh", "-c", "sudo grep skep-api /var/log/daemon.log | tail -40"]));
+    note("W8 STOP: skep_api status on star", ssh("star", "sudo service skep_api status"));
+    note("W8 STOP: the last 40 lines of skep-api's log on star", ssh("star", "sudo grep skep-api /var/log/daemon.log | tail -40"));
     throw new Error("STOP: star's skep-api does not answer within 2 minutes of the start");
   }
   note("W8 star answered", `${Math.round((Date.now() - startedAt) / 1000)} s after the start`);

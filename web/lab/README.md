@@ -85,7 +85,9 @@ replicated or backed up yet:
   If W8 fails while star's `skep_api` is stopped, the test starts it.
 - **W9** the `set_aside` health notice on langrishe, none on smith.
 
-Every typed-name form is first tried with a wrong name. A backup file the
+`SKEP_LAB_W3_RESUME=1` continues W3 after a run that stopped once its
+job was set (the first backup and the job are not done again). Every
+typed-name form is first tried with a wrong name. A backup file the
 case did not expect to go, a set-aside copy other than the one named, or
 a dataset left by a deleted guest stops the test with the listings of the
 three nodes. It leaves in place: `w4-j1` (stopped, replicated to star,
