@@ -74,7 +74,9 @@
   "review fix F1" and "review fix G<n>"); step 9a-3 is now three steps,
   the third (9a-3c) the daily job. The passages it changes are marked
   "Amended (amendment 6)".
-- **Amendment 7 (2026-12-11)** is **Proposed**: step 9a-3c as built, the
+- **Amendment 7 (2026-12-11)** is **Accepted** (Andy, 2026-12-15, by
+  sending the prompt of the step's merge run, with the review's fixes of
+  section 7 and the finish run's F1): step 9a-3c as built, the
   daily backup job (`guest.backup_job`, the scheduler in the owner's
   `skep-api`, `GET` and `PUT …/backup-job`, the health check
   `backup_jobs`), keep N, the daily copy of Skep's own state
@@ -3688,9 +3690,11 @@ by sending the prompt of the merge run.
   Review fix F1 is accepted as built (G6), with the last run's deviations
   (cases F to I run after E's refusal, the driver's corrections).
 
-## Amendment 7 (2026-12-11, Proposed)
+## Amendment 7 (2026-12-11, Accepted)
 
-**Status: Proposed.** Written with the build of step 9a-3c, the daily
+**Status: Accepted** (Andy, 2026-12-15, by sending the prompt of the
+step's merge run, with the review's fixes of section 7 and the finish
+run's F1). Written with the build of step 9a-3c, the daily
 backup job, keep N and the daily copy of Skep's own state, from the step's
 fixed decisions D1 to D34 (the review chat's choices, which Andy approved
 by sending the step's prompt). The facts it rests on are in
