@@ -83,6 +83,10 @@
   (`node.state_backup`) and its part of the health check `backup`, from
   the step's fixed decisions D1 to D34. The passages it changes are
   marked "Amended (amendment 7)".
+- **Amendment 8 (2026-12-15)** is **Proposed**: step 9a-4 as built, the
+  web pages of 9a (replication and backups on a guest's page, the page
+  "Backups and replicas") and one field of `GET …/backup-job`,
+  `schedule.last_refusal`, from the step's fixed decisions D1 to D24.
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
   (code, documents, library; cited "probe facts X.n"),
@@ -3971,3 +3975,75 @@ will do (`keep`, or `keep_not_applied` with the reason); and the build's
 facts R6: the replication setting's write does not repeat on
 `outcome_unknown`, while the job's write (D24) repeats as the user copy
 does.
+
+## Amendment 8 (2026-12-15, Proposed)
+
+**Status: Proposed.** Written with the build of step 9a-4, the web pages
+of 9a, from the step's fixed decisions D1 to D24 (the review chat's
+choices, which Andy approved by sending the step's prompt). The facts it
+rests on are in [9a4-facts-20261215.md](0014-evidence/9a4-facts-20261215.md)
+(R1 to R11 and R7's table of refusal reasons).
+
+### 1. What step 9a-4 builds
+
+- **The web pages (D5 to D23).** A guest's page (VM and jail alike) gets
+  two cards. **Replication**: the setting, what the target last said of
+  its replica, the copy running now, the last and the last accepted
+  copy, the next copy or why it waits, the replica as the target answers
+  now; with `ha:manage` the actions set or change (a target chosen by
+  name among the other members, the interval in minutes), replicate now,
+  and turn off, the last two of which, and a change of target, are
+  confirmed with a tick box under "The replica on <node> is discarded".
+  **Backups**: the daily job (keep N), the node's daily hour in UTC with
+  the browser's local time, the last daily backup, the last refusal
+  (below), the next run or why it waits, and the guest's backup files in
+  its owner's directory; with `backup:manage` the actions back up now,
+  set the daily backup (keep 1 to 365) and turn it off. The menu entry
+  "Backups" becomes **"Backups and replicas"**, a page at `/backups` that
+  follows the node selector: the node's backup files (with restore as a
+  new guest and restore over the original), its set-aside copies (with
+  their discard), the replicas it holds (with the discard of a left-over
+  one), and a notice of the four health checks `backup`, `backup_jobs`,
+  `set_aside` and `replication` when one fails. Restore over the
+  original, the discard of a set-aside copy and the discard of a
+  left-over replica each need the guest's **name** typed exactly. A
+  button a role may not use is not shown; the server stays the
+  authority. Every refusal reason of R7's table has a text in the web;
+  an unknown one falls back to the server's words. No change request is
+  repeated by the client.
+- **D1. `schedule.last_refusal`** in `BackupJobView`: null, or `{at,
+  reason, message}`, the newest daily backup of the guest refused
+  **before a task existed** since this `skep-api` started (the reason is
+  `details.reason`, or the error's code when it has none; the words as
+  the agent gave them, at most 300 characters); null again once a daily
+  backup of the guest has finished after it, the rule the health check
+  `backup_jobs` already uses. Why: on the lab (step 9a-3c, case G) such a
+  refusal showed only as a count in `failures_in_a_row` and as a reason
+  in the node's health, so neither `skepctl` nor a page could say why.
+  It is kept in `skep-api`'s memory only (`internal/dailybackup`): a
+  restart of `skep_api` forgets it until the next try. A wait is not a
+  refusal. `skepctl vm|jail backup job show` prints it as "last refused:
+  <time> <reason>: <words>"; `--json` carries it.
+
+### 2. What does not change
+
+Nothing replicated, no entry type, no apply rule, no message between
+nodes, no agent operation and no other route. The agent,
+`internal/cluster`, `internal/forward`, `internal/replrelay` and
+`internal/setup` are unchanged. A client of an earlier build reads the new
+field as an unknown one and ignores it (facts R11).
+
+### 3. What is still not built
+
+- The daily hour is not editable in the web (it is the node's
+  `agent.json`); restore is on the page "Backups and replicas" only, not
+  on a guest's page; the lists show one node at a time.
+- Replication has the same gap D1 closes for backups: a copy refused
+  before a task shows in `GET …/replication` only as a count (facts,
+  "Counts and other facts"). Backlog.
+- `GET …/replication` answers `500 internal_error` when skep-cluster does
+  not answer (facts R5). Backlog.
+- The daily scheduler counts an unreachable agent (`agent_unavailable`)
+  as a refusal, not a wait (facts R7, a finding). Backlog.
+- Moves (9b-1), HA and the page "High availability" (9c).
+

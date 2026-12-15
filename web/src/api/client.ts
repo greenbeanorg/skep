@@ -54,6 +54,18 @@ import type {
   Cluster,
   ClusterGuestList,
   ClusterMaintenance,
+  BackupJobSetRequest,
+  BackupJobView,
+  BackupList,
+  BackupStarted,
+  GuestKind,
+  NodeReplicaList,
+  ReplicationSetRequest,
+  ReplicationSetResult,
+  ReplicationView,
+  RestoreRequest,
+  RestoreStarted,
+  SetAsideList,
 } from "./types";
 
 export const API_PREFIX = "/api/v1";
@@ -464,7 +476,37 @@ export const api = {
   clusterGuests: (o: ReadOptions = {}) => request<ClusterGuestList>("/cluster/guests", readOnly(o)),
   setMaintenance: (name: string, on: boolean) =>
     request<ClusterMaintenance>(`/cluster/members/${enc(name)}/maintenance`, { method: on ? "POST" : "DELETE" }),
+
+  // Replication and backups of a guest (ADR 0014, step 9a-4, D5). A guest's
+  // routes are served by its owner and take no node; each change is sent
+  // once and never repeated here (D7).
+  replication: (kind: GuestKind, id: string, o: ReadOptions = {}) =>
+    request<ReplicationView>(`${guestPath(kind, id)}/replication`, readOnly(o)),
+  setReplication: (kind: GuestKind, id: string, req: ReplicationSetRequest) =>
+    request<ReplicationSetResult>(`${guestPath(kind, id)}/replication`, { method: "PUT", body: req }),
+  runReplication: (kind: GuestKind, id: string) => request<Task>(`${guestPath(kind, id)}/replication/run`, { method: "POST" }),
+  backupGuest: (kind: GuestKind, id: string) => request<BackupStarted>(`${guestPath(kind, id)}/backups`, { method: "POST" }),
+  backupJob: (kind: GuestKind, id: string, o: ReadOptions = {}) =>
+    request<BackupJobView>(`${guestPath(kind, id)}/backup-job`, readOnly(o)),
+  setBackupJob: (kind: GuestKind, id: string, req: BackupJobSetRequest) =>
+    request<BackupJobView>(`${guestPath(kind, id)}/backup-job`, { method: "PUT", body: req }),
+
+  // What a node holds (D5): its backup files, the replicas it keeps and its
+  // set-aside copies, read and changed on that node (the node parameter).
+  backups: (o: NodeReadOptions = {}) => atNode<BackupList>("/backups", o.node, readOnly(o)),
+  restoreBackup: (req: RestoreRequest, node?: string) =>
+    atNode<RestoreStarted>("/backups/restore", node, { method: "POST", body: req }),
+  replicas: (o: NodeReadOptions = {}) => atNode<NodeReplicaList>("/replicas", o.node, readOnly(o)),
+  discardReplica: (guestId: string, node?: string) => atNode<Task>(`/replicas/${enc(guestId)}`, node, { method: "DELETE" }),
+  setAside: (o: NodeReadOptions = {}) => atNode<SetAsideList>("/ha/set-aside", o.node, readOnly(o)),
+  discardSetAside: (id: string, guestId: string, node?: string) =>
+    atNode<Task>(`/ha/set-aside/${enc(id)}/discard`, node, { method: "POST", body: { guest_id: guestId } }),
 };
+
+/** A guest's own path: /vms/{id} or /containers/{id}. */
+export function guestPath(kind: GuestKind, id: string): string {
+  return `${kind === "vm" ? "/vms" : "/containers"}/${enc(id)}`;
+}
 
 /**
  * The WebSocket address of a VM's serial console, on this origin. The

@@ -104,6 +104,26 @@ export type ClusterGuestList = Schemas["ClusterGuestList"];
 export type ClusterGuest = ClusterGuestList["items"][number];
 export type ClusterMaintenance = Schemas["ClusterMaintenance"];
 
+// Replication, backups, the daily job and set-aside copies (ADR 0014,
+// step 9a-4).
+export type ReplicationView = Schemas["ReplicationView"];
+export type ReplicationSetRequest = Schemas["ReplicationSetRequest"];
+export type ReplicationSetResult = Schemas["ReplicationSetResult"];
+export type NodeReplicaList = Schemas["NodeReplicaList"];
+export type NodeReplica = NodeReplicaList["items"][number];
+export type BackupStarted = Schemas["BackupStarted"];
+export type BackupResult = Schemas["BackupResult"];
+export type BackupJobView = Schemas["BackupJobView"];
+export type BackupJobSetRequest = Schemas["BackupJobSetRequest"];
+export type BackupList = Schemas["BackupList"];
+export type BackupFile = BackupList["items"][number];
+export type RestoreRequest = Schemas["RestoreRequest"];
+export type RestoreStarted = Schemas["RestoreStarted"];
+export type SetAsideList = Schemas["SetAsideList"];
+export type SetAsideCopy = SetAsideList["items"][number];
+/** The two kinds of guest, as the guest routes name them. */
+export type GuestKind = "vm" | "container";
+
 export type ErrorResponse = Schemas["ErrorResponse"];
 export type ErrorCode = ErrorResponse["error"]["code"];
 
@@ -140,6 +160,8 @@ export const PERMISSIONS = {
   containerPower: "container:power",
   containerSnapshot: "container:snapshot",
   clusterManage: "cluster:manage",
+  haManage: "ha:manage",
+  backupManage: "backup:manage",
   all: "*",
 } as const;
 

@@ -284,6 +284,25 @@ transit: a compromised `skep-api` could read or change a replica of a
 guest its node owns or is the target of. See the security notes in
 [ADR 0014](../decisions/0014-ha-and-backup.md) (amendment 3, section 4).
 
+## In the web interface
+
+A guest's page (VM or jail) has a **Replication** card: the target and
+interval, whether the replica is ready, the copy running now, the last
+and last accepted copies, "late", the next copy (full or incremental) or
+why it waits, the failures in a row, and the replica as the target
+reports it. With `ha:manage` it offers **Set up replication** or
+**Change** (the target chosen by name among the other members, the
+interval in minutes from 1 to 10080, 15 by default), **Replicate now** and
+**Turn off**. Turning off or changing the target needs a box ticked under
+"The replica on <node> is discarded"; when the old target could not be
+asked, the card links to that node's page where the left-over copy can be
+discarded.
+
+**Backups and replicas**, in the navigation, lists the replicas the node
+chosen in the node selector holds, each marked in use, left over or not
+known. Only a left-over replica can be discarded there (`ha:manage`), with
+the guest's name typed exactly. See [the web interface](web-ui.md#replication-backups-and-set-aside-copies).
+
 ## Audit
 
 The owner's access audit records `replication.set` and `replication.run`

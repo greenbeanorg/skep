@@ -112,14 +112,30 @@ type BackupJobSetting struct {
 // BackupJobSchedule is the owner's schedule of a guest's daily backup
 // (D23): the last daily backup, when the next is due (null while one runs
 // or the guest waits), why it waits and in words, and the failures in a
-// row.
+// row; and the last daily backup refused before a task existed (step
+// 9a-4, D1).
 type BackupJobSchedule struct {
-	LastDaily      *BackupRun `json:"last_daily"`
-	NextRunAt      *time.Time `json:"next_run_at"`
-	Waiting        string     `json:"waiting"`
-	WaitingMessage string     `json:"waiting_message"`
-	FailuresInARow int        `json:"failures_in_a_row"`
+	LastDaily      *BackupRun     `json:"last_daily"`
+	NextRunAt      *time.Time     `json:"next_run_at"`
+	Waiting        string         `json:"waiting"`
+	WaitingMessage string         `json:"waiting_message"`
+	FailuresInARow int            `json:"failures_in_a_row"`
+	LastRefusal    *BackupRefusal `json:"last_refusal"`
 }
+
+// BackupRefusal is a daily backup refused before a task existed (step
+// 9a-4, D1): when, details.reason (or the error's code when it has
+// none), and the refusal's words as the agent gave them, at most
+// MaxRefusalMessage bytes. Kept in skep-api's memory only.
+type BackupRefusal struct {
+	At      time.Time `json:"at"`
+	Reason  string    `json:"reason"`
+	Message string    `json:"message"`
+}
+
+// MaxRefusalMessage is how many characters of a refusal's words
+// BackupRefusal keeps.
+const MaxRefusalMessage = 300
 
 // BackupJobView is GET …/backup-job (D23), and PUT's answer with its
 // outcome (D24).

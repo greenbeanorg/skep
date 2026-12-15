@@ -194,8 +194,10 @@ job, the files keep N removed (or why keep N was not applied). `backup job
 set` gives a guest a daily backup at its node's `backup.daily_hour` (UTC)
 keeping its newest `--keep` backup files (1 to 365, default 7); `backup job
 off` ends it and removes no file; `backup job show` prints the job, the
-hour in UTC, the last daily backup and its outcome, and the next run or why
-it waits. `show` needs `vm:read` or `container:read` and works without
+hour in UTC, the last daily backup and its outcome, the last daily backup
+refused before a task existed ("last refused: <time> <reason>: <words>",
+when there is one: the only place besides the node's health where that
+reason is said), and the next run or why it waits. `show` needs `vm:read` or `container:read` and works without
 quorum; `set` and `off` need `backup:manage` and quorum. They need `backup:manage` and work
 without quorum. `backup list` prints the backup files a node's directory
 holds (`--node`, default the node you talk to): one line per file with its

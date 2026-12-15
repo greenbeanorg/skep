@@ -339,6 +339,48 @@ describe("the node parameter", () => {
       path: "/cluster/members/star/maintenance",
       call: () => api.setMaintenance("star", true),
     },
+    replication: {
+      takesNode: false,
+      method: "GET",
+      path: `/containers/${id}/replication`,
+      call: (n) => api.replication("container", id, opts(n)),
+    },
+    setReplication: {
+      takesNode: false,
+      method: "PUT",
+      path: `/vms/${id}/replication`,
+      call: () => api.setReplication("vm", id, { target: "star", interval_s: 900 }),
+    },
+    runReplication: {
+      takesNode: false,
+      method: "POST",
+      path: `/containers/${id}/replication/run`,
+      call: () => api.runReplication("container", id),
+    },
+    backupGuest: { takesNode: false, method: "POST", path: `/vms/${id}/backups`, call: () => api.backupGuest("vm", id) },
+    backupJob: { takesNode: false, method: "GET", path: `/vms/${id}/backup-job`, call: (n) => api.backupJob("vm", id, opts(n)) },
+    setBackupJob: {
+      takesNode: false,
+      method: "PUT",
+      path: `/containers/${id}/backup-job`,
+      call: () => api.setBackupJob("container", id, { enabled: false }),
+    },
+    backups: { takesNode: true, method: "GET", path: "/backups", call: (n) => api.backups({ node: n }) },
+    restoreBackup: {
+      takesNode: true,
+      method: "POST",
+      path: "/backups/restore",
+      call: (n) => api.restoreBackup({ backup_id: id, mode: "new" }, n),
+    },
+    replicas: { takesNode: true, method: "GET", path: "/replicas", call: (n) => api.replicas({ node: n }) },
+    discardReplica: { takesNode: true, method: "DELETE", path: `/replicas/${id}`, call: (n) => api.discardReplica(id, n) },
+    setAside: { takesNode: true, method: "GET", path: "/ha/set-aside", call: (n) => api.setAside({ node: n }) },
+    discardSetAside: {
+      takesNode: true,
+      method: "POST",
+      path: `/ha/set-aside/${snap}/discard`,
+      call: (n) => api.discardSetAside(snap, id, n),
+    },
   };
 
   it("lists every call of the client", () => {
@@ -362,13 +404,19 @@ describe("the node parameter", () => {
       .sort();
     expect(takes).toEqual(
       [
+        "backups",
         "cancelTask",
         "containers",
         "createContainer",
         "createVM",
         "datasets",
+        "discardReplica",
+        "discardSetAside",
         "media",
         "metrics",
+        "replicas",
+        "restoreBackup",
+        "setAside",
         "storagePools",
         "system",
         "task",
@@ -378,6 +426,33 @@ describe("the node parameter", () => {
         "vms",
       ].sort(),
     );
+  });
+
+  it("no guest, auth, users, roles, audit or cluster route takes the node (step 9a-4, V2)", () => {
+    const scoped = /^\/(vms|containers)\/|^\/(auth|users|roles|audit|cluster)(\/|\?|$)/;
+    for (const [name, row] of Object.entries(TABLE)) {
+      if (scoped.test(row.path)) expect([name, row.takesNode]).toEqual([name, false]);
+    }
+  });
+
+  it("a change is sent once with its body, byte for byte (step 9a-4, D5, D7)", async () => {
+    const fn = respond(200, {});
+    await api.setReplication("container", id, { target: "star", interval_s: 900 });
+    expect(lastInit(fn).body).toBe('{"target":"star","interval_s":900}');
+    await api.setReplication("vm", id, { target: null });
+    expect(lastInit(fn).body).toBe('{"target":null}');
+    await api.setBackupJob("vm", id, { enabled: true, keep: 7 });
+    expect(lastInit(fn).body).toBe('{"enabled":true,"keep":7}');
+    await api.discardSetAside(snap, id, "star");
+    expect(fn.mock.calls.at(-1)?.[0]).toBe(`/api/v1/ha/set-aside/${snap}/discard?node=star`);
+    expect(lastInit(fn).body).toBe(`{"guest_id":"${id}"}`);
+    await api.restoreBackup({ backup_id: id, mode: "over" }, "star");
+    expect(lastInit(fn).body).toBe(`{"backup_id":"${id}","mode":"over"}`);
+    expect(fn).toHaveBeenCalledTimes(5);
+    // A failed change is not sent again.
+    const failing = respond(503, { error: { code: "node_unreachable", message: "x", details: { outcome: "unknown" } } });
+    await api.runReplication("container", id).catch(() => undefined);
+    expect(failing).toHaveBeenCalledTimes(1);
   });
 
   it("encodes the node and keeps the other parameters", () => {

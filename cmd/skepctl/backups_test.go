@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -129,5 +130,37 @@ func TestPrintKeep(t *testing.T) {
 	printKeep(&b, &models.BackupKeep{Keep: 7, Removed: []models.BackupKeepRemoved{}})
 	if b.String() != "keep 7: nothing removed\n" {
 		t.Fatalf("printed %q", b.String())
+	}
+}
+
+// Step 9a-4, D2: backup job show prints the last refused daily backup as
+// one line when the view has one, and --json carries it as the API does.
+// A view without the field (a server of an earlier build) prints as before.
+func TestPrintBackupJobLastRefusal(t *testing.T) {
+	at := time.Date(2026, 12, 15, 2, 0, 0, 0, time.UTC)
+	v := models.BackupJobView{GuestID: "g1", Job: &models.BackupJobSetting{Keep: 2}, DailyHour: 2,
+		Schedule: &models.BackupJobSchedule{FailuresInARow: 1, LastRefusal: &models.BackupRefusal{At: at,
+			Reason: "directory_unsafe", Message: "the backup directory is not safe"}}}
+	var b strings.Builder
+	if err := printBackupJob(&b, guest{"g1", "web1"}, v, "show", at); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "last refused: 2026-12-15T02:00:00Z directory_unsafe: the backup directory is not safe\n") {
+		t.Fatalf("printed %q", b.String())
+	}
+	var j bytes.Buffer
+	if err := output(env{stdout: &j}, true, v, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(j.String(), `"last_refusal": {`) || !strings.Contains(j.String(), `"reason": "directory_unsafe"`) {
+		t.Fatalf("json %s", j.String())
+	}
+	var old models.BackupJobView
+	if err := json.Unmarshal([]byte(`{"guest_id":"g1","job":{"keep":2},"daily_hour":2,"schedule":{"last_daily":null,"next_run_at":null,"waiting":"","waiting_message":"","failures_in_a_row":0}}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	b.Reset()
+	if err := printBackupJob(&b, guest{"g1", "web1"}, old, "show", at); err != nil || strings.Contains(b.String(), "last refused") {
+		t.Fatalf("an earlier server's view: %v %q", err, b.String())
 	}
 }

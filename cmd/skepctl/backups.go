@@ -221,6 +221,9 @@ func printBackupJob(w io.Writer, g guest, v models.BackupJobView, sub string, no
 	} else if v.Job != nil {
 		fmt.Fprintln(w, "last daily backup: none yet")
 	}
+	if r := sc.LastRefusal; r != nil {
+		fmt.Fprintf(w, "last refused: %s %s: %s\n", r.At.UTC().Format(time.RFC3339), clean(r.Reason), clean(r.Message))
+	}
 	if sc.FailuresInARow > 0 {
 		fmt.Fprintf(w, "failures in a row: %d\n", sc.FailuresInARow)
 	}

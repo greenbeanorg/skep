@@ -24,6 +24,7 @@ import { formatBytes, formatDateTime } from "@/lib/format";
 
 import { SerialConsole } from "./SerialConsole";
 import { CLONE_IDENTITY_NOTE, SnapshotsCard } from "./SnapshotsCard";
+import { GuestCopyCards } from "@/pages/guests/GuestCopyCards";
 import { hasConsole, isActive, vmErrorHint } from "./vm";
 
 const ACTION_LABEL: Record<VMActionName, string> = {
@@ -308,6 +309,7 @@ function VMView({ vm }: { vm: Query<VM> }) {
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         {v.provisioned ? <SnapshotsCard vm={v} onTask={setTask} /> : null}
+        {v.provisioned ? <GuestCopyCards kind="vm" id={v.id} name={v.name} /> : null}
       </div>
 
       <Dialog

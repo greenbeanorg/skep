@@ -3232,6 +3232,13 @@ export interface components {
                 waiting: string;
                 waiting_message: string;
                 failures_in_a_row: number;
+                /** @description The newest daily backup of the guest that was refused before a task existed, since this skep-api started: when, details.reason (or the error's code when it has none) and the refusal's words as the agent gave them, at most 300 characters. Null when there is none, and null again once a daily backup of the guest has finished after it. Kept in skep-api's memory only: a restart of skep-api forgets it until the next try. A wait (busy, node_draining, maintenance, agent_unreachable) is not a refusal: it is in waiting. Absent from the answer of a build before step 9a-4. */
+                last_refusal?: {
+                    /** Format: date-time */
+                    at: string;
+                    reason: string;
+                    message: string;
+                } | null;
             } | null;
             /** @enum {string} */
             outcome?: "applied" | "unchanged";

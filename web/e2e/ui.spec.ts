@@ -8,6 +8,15 @@ import { ADMIN, ADMIN_STATE, ensureViewer, EXPIRING, VIEWER_STATE } from "./auth
 // Every page is also photographed in both themes, for review. The tests
 // that are not about the login reuse the run's shared logins (e2e/auth.ts).
 
+/**
+ * A guest page's Backups card reads GET …/backup-job. On this stack the
+ * agent has no backup operation (backups need FreeBSD and ZFS), so the read
+ * answers 409 backup_refused and the card says so in words.
+ */
+function backupJobRefusal(url: string, text: string): boolean {
+  return /status of 409/.test(text) && /^\/api\/v1\/(vms|containers)\/[^/]+\/backup-job$/.test(new URL(url, "https://x").pathname);
+}
+
 /** Collects CSP violations and console errors for the lifetime of a page. */
 function watch(page: Page): { violations: string[]; errors: string[] } {
   const violations: string[] = [];
@@ -22,7 +31,14 @@ function watch(page: Page): { violations: string[]; errors: string[] } {
     if (text.includes("Content Security Policy") || text.includes("CSP violation")) violations.push(text);
     // The browser logs every non-2xx response as an error; an expected
     // 401 (the session check before login, a wrong password) is not one.
-    else if (msg.type() === "error" && !/status of 401/.test(text)) errors.push(text);
+    // Nor is the 409 of a guest's backup-job read on this stack, whose
+    // agent has no backup operation (checked below to be backup_refused).
+    else if (msg.type() === "error" && !/status of 401/.test(text) && !backupJobRefusal(msg.location().url, text)) errors.push(text);
+  });
+  page.on("response", async (r) => {
+    if (r.status() !== 409 || !backupJobRefusal(r.url(), "status of 409")) return;
+    const code = ((await r.json().catch(() => ({}))) as { error?: { code?: string } }).error?.code;
+    if (code !== "backup_refused") errors.push(`GET ${r.url()} answered 409 ${code ?? "without a code"}`);
   });
   page.on("pageerror", (err) => errors.push(String(err)));
   return { violations, errors };
@@ -279,6 +295,10 @@ test.describe("as the administrator", () => {
     // The detail page of the new VM.
     await expect(page.getByRole("heading", { name: "e2e-vm" })).toBeVisible();
     await expect(page.getByText("test-install.iso")).toBeVisible();
+    // The two cards of step 9a-4: not replicated; backups refused on this
+    // stack in the server's words, the rest of the page unaffected.
+    await expect(page.getByTestId("not-replicated")).toBeVisible();
+    await expect(page.getByTestId("backups-card")).toContainText("backups are not available on this host");
     await expect(page.getByRole("button", { name: "Start" })).toBeVisible({ timeout: 15_000 });
     await page.getByRole("button", { name: "Start" }).click();
     await expect(page.getByText("running", { exact: true }).first()).toBeVisible({ timeout: 15_000 });
