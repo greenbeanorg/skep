@@ -551,12 +551,6 @@ func (r modelRelay) ActivationCheck(ctx context.Context, _, id, base string) (mo
 
 func (r modelRelay) Peers(string, string) (bool, error) { return false, nil }
 
-func (w *world) breakIs(b string) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.breaks == b
-}
-
 // restartAgent is the agent after a crash: a new service on the same
 // database and disk, and its start sweep. The caller holds mn.lock.
 func (mn *mnode) restartAgent() {
@@ -660,10 +654,6 @@ func newWorld(t *testing.T, seed int64, breaks string, d dbs) *world {
 
 // runSeed is D39 for one seed: the move with faults, then the settling
 // with none, then the end checks. It returns the failure, or "".
-func runSeed(t *testing.T, seed int64, breaks string, d dbs) string {
-	f, _ := runSeedOutcome(t, seed, breaks, d)
-	return f
-}
 
 func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, outcome string) {
 	w := newWorld(t, seed, breaks, d)
