@@ -118,6 +118,19 @@ func (w *world) refused(typ string) bool {
 }
 
 // intn is the random source under the world's lock.
+// delayed rolls p for an entry that commits later and, when it does,
+// counts it in pending under the same lock: once faults are off no Add
+// can race the settle phase's pending.Wait.
+func (w *world) delayed(p float64) (time.Duration, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.faults || w.rng.Float64() >= p {
+		return 0, false
+	}
+	w.pending.Add(1)
+	return time.Duration(w.rng.Intn(20)) * time.Millisecond, true
+}
+
 func (w *world) intn(n int) int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -267,11 +280,9 @@ func (h modelHA) Write(ctx context.Context, req haapi.WriteRequest) (haapi.Write
 	if err != nil {
 		return haapi.WriteResult{}, &haapi.Error{HTTPStatus: 400, Code: "invalid_request", Message: err.Error()}
 	}
-	if w.roll(0.05) {
+	if delay, ok := w.delayed(0.05); ok {
 		// The entry is in the leader's log and commits later, after
 		// whatever else comes first: the answer is unknown now.
-		delay := time.Duration(w.intn(20)) * time.Millisecond
-		w.pending.Add(1)
 		go func() {
 			defer w.pending.Done()
 			time.Sleep(delay)
@@ -1000,9 +1011,18 @@ func (w *world) onA(t *testing.T, detail string) {
 	t.Helper()
 	ctx := context.Background()
 	a := w.nodes[0]
+	// settled is true once the leave row is cancelled; the mover starts
+	// the guest right after that, so its start is waited for here.
+	deadline := time.Now().Add(5 * time.Second)
 	exists, running, _ := modelAgent{a}.Guest(ctx, w.kind, w.guest)
+	for (!exists || !running) && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+		exists, running, _ = modelAgent{a}.Guest(ctx, w.kind, w.guest)
+	}
+	w.mu.Lock()
 	g, _ := w.m.GuestByID(w.guest)
 	s, _ := w.m.GuestSettings(w.guest)
+	w.mu.Unlock()
 	if !exists || !running || g.Owner != a.n.id {
 		t.Fatalf("the guest is not running on A: exists %v running %v owner %s", exists, running, g.Owner)
 	}
