@@ -212,8 +212,12 @@ func (s *Service) Rows(ctx context.Context) ([]models.GuestMoveRow, error) {
 	defer s.mu.Unlock()
 	out := []models.GuestMoveRow{}
 	for _, r := range list {
-		out = append(out, models.GuestMoveRow{GuestID: r.GuestID, Kind: r.Kind, State: r.State, MoveID: r.MoveID,
-			ClusterID: r.ClusterID, Since: r.Since, Running: s.running[r.GuestID], Problem: s.problems[r.GuestID]})
+		row := models.GuestMoveRow{GuestID: r.GuestID, Kind: r.Kind, State: r.State, MoveID: r.MoveID,
+			ClusterID: r.ClusterID, WasRunning: r.WasRunning, Since: r.Since, Running: s.running[r.GuestID], Problem: s.problems[r.GuestID]}
+		if r.Base != nil {
+			row.Base = r.Base.Snapshot
+		}
+		out = append(out, row)
 	}
 	return out, nil
 }

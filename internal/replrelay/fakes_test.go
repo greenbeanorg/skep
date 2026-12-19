@@ -208,6 +208,10 @@ func (f *fakeAgent) DialSend(ctx context.Context, taskID string) (*websocket.Con
 	f.rec(ctx, "DialSend")
 	return f.dial(ctx)
 }
+func (f *fakeAgent) CheckActivation(ctx context.Context, id, base string) (models.MoveCheck, error) {
+	f.rec(ctx, "CheckActivation")
+	return models.MoveCheck{GuestID: id}, nil
+}
 func (f *fakeAgent) DialReceive(ctx context.Context, id string) (*websocket.Conn, error) {
 	f.rec(ctx, "DialReceive")
 	return f.dial(ctx)

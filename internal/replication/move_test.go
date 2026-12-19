@@ -2,6 +2,7 @@ package replication
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -208,4 +209,22 @@ func waitAttach(a *node, id string) (func(Conn), error) {
 		time.Sleep(2 * time.Millisecond)
 	}
 	return nil, err
+}
+
+// D28: an agent that holds the guest, or a move row of it, and no replica
+// record answers converting; one with neither answers not found.
+func TestReplicaReadConverting(t *testing.T) {
+	ctx := context.Background()
+	a, b := pair(t)
+	r, err := a.svc.Replica(ctx, guestA)
+	if err != nil || r.State != models.ReplicaConverting {
+		t.Fatalf("the owner: %+v %v", r, err)
+	}
+	if _, err := b.svc.Replica(ctx, guestA); !errors.Is(err, models.ErrNotFound) {
+		t.Fatalf("no record, no guest: %v", err)
+	}
+	b.svc.SetMoves(&fakeMoves{rows: map[string]bool{guestA: true}})
+	if r, err := b.svc.Replica(ctx, guestA); err != nil || r.State != models.ReplicaConverting {
+		t.Fatalf("a move row: %+v %v", r, err)
+	}
 }

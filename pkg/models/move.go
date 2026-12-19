@@ -61,6 +61,7 @@ const (
 	ReasonWrongBase       = "wrong_base"
 	ReasonConverting      = "converting"
 	ReasonQuorum          = "no_quorum"
+	ReasonNotCurrent      = "not_current"
 )
 
 // MoveRefused is a move_refused refusal (409).
@@ -132,14 +133,93 @@ type GuestMoveResult struct {
 
 // GuestMoveRow is an agent's move row as its list gives it (health, D33).
 type GuestMoveRow struct {
-	GuestID   string    `json:"guest_id"`
-	Kind      string    `json:"kind"`
-	State     string    `json:"state"`
-	MoveID    string    `json:"move_id"`
-	ClusterID string    `json:"cluster_id"`
-	Since     time.Time `json:"since"`
+	GuestID   string `json:"guest_id"`
+	Kind      string `json:"kind"`
+	State     string `json:"state"`
+	MoveID    string `json:"move_id"`
+	ClusterID string `json:"cluster_id"`
+	// WasRunning is whether the guest ran when the move began; Base is the
+	// snapshot of the move's last copy, "" before one.
+	WasRunning bool      `json:"was_running"`
+	Base       string    `json:"base,omitempty"`
+	Since      time.Time `json:"since"`
 	// Running says whether a task of the move is running now.
 	Running bool `json:"running"`
 	// Problem names why the start sweep could not finish it, or "".
 	Problem string `json:"problem,omitempty"`
 }
+
+// Steps of a move as GET …/move names them (D29).
+const (
+	MoveStepMarking       = "marking"
+	MoveStepCopying       = "copying"
+	MoveStepStopping      = "stopping"
+	MoveStepLastCopy      = "last_copy"
+	MoveStepConfirming    = "confirming"
+	MoveStepChangingOwner = "changing_owner"
+	MoveStepActivating    = "activating"
+	MoveStepStarting      = "starting"
+	MoveStepConverting    = "converting"
+	MoveStepAborting      = "aborting"
+)
+
+// MoveRequest is POST …/move's body (D29): the node to move to, by ID or
+// name, and whether the guest's own snapshots may be discarded.
+type MoveRequest struct {
+	To               string `json:"to"`
+	DiscardSnapshots bool   `json:"discard_snapshots,omitempty"`
+}
+
+// MoveStarted is POST …/move's answer (202).
+type MoveStarted struct {
+	MoveID             string   `json:"move_id"`
+	GuestID            string   `json:"guest_id"`
+	From               string   `json:"from"`
+	To                 string   `json:"to"`
+	WasRunning         bool     `json:"was_running"`
+	MediaDropped       []string `json:"media_dropped"`
+	SnapshotsDiscarded int      `json:"snapshots_discarded"`
+}
+
+// MoveAbortRequest is POST …/move/abort's body.
+type MoveAbortRequest struct {
+	MoveID string `json:"move_id"`
+}
+
+// MoveAbortStarted is POST …/move/abort's answer (202).
+type MoveAbortStarted struct {
+	MoveID  string `json:"move_id"`
+	GuestID string `json:"guest_id"`
+}
+
+// LastMove is the last move of a guest as the cluster state records it.
+type LastMove struct {
+	MoveID string `json:"move_id"`
+	From   string `json:"from"`
+	To     string `json:"to"`
+	Result string `json:"result"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// MoveView is GET …/move's answer (D29).
+type MoveView struct {
+	GuestID string `json:"guest_id"`
+	Moving  bool   `json:"moving"`
+	MoveID  string `json:"move_id,omitempty"`
+	From    string `json:"from,omitempty"`
+	To      string `json:"to,omitempty"`
+	// Step and Message say what the move does now; Since is when the
+	// step began. Empty when this node runs no step of it.
+	Step              string     `json:"step,omitempty"`
+	Message           string     `json:"message,omitempty"`
+	Since             *time.Time `json:"since,omitempty"`
+	ActivationPending bool       `json:"activation_pending"`
+	LastMove          *LastMove  `json:"last_move"`
+	// StartFailed says the last move completed but the guest did not
+	// start on its new node.
+	StartFailed bool `json:"start_failed"`
+}
+
+// MoveDetailStartFailed is a completed move's detail when the start on
+// the new node failed (D24).
+const MoveDetailStartFailed = "start_failed"

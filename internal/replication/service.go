@@ -281,6 +281,20 @@ func (s *Service) Replica(ctx context.Context, guestID string) (models.Replica, 
 	case err != nil:
 		return models.Replica{}, err
 	case !ok:
+		// D28 (amendment 9): no record while this agent holds the guest or
+		// a move row: the old owner of a move has not yet converted its
+		// copy. The new owner waits; it never sends a full copy for it.
+		held, herr := s.opts.Store.GuestExists(ctx, guestID)
+		if herr != nil {
+			return models.Replica{}, herr
+		}
+		moving, merr := s.moving(ctx, guestID)
+		if merr != nil {
+			return models.Replica{}, merr
+		}
+		if held || moving {
+			return models.Replica{GuestID: guestID, State: models.ReplicaConverting, MACAddresses: []string{}, MissingBridges: []string{}}, nil
+		}
 		return models.Replica{}, fmt.Errorf("replica %s: %w", guestID, models.ErrNotFound)
 	}
 	return s.view(r), nil

@@ -216,8 +216,10 @@ func (s *Service) convert(ctx context.Context, guestID string) (int, error) {
 	} else if err := s.o.Ops.Jails.RemoveJailRun(guestID); err != nil {
 		return 0, err
 	}
+	// The record names no origin: this agent does not know the new owner;
+	// its first copy names itself.
 	rec := database.ReplicaRecord{GuestID: guestID, Kind: row.Kind, State: models.ReplicaReady, Base: row.Base,
-		Definition: row.Definition, MACs: def.MACAddresses, OriginNode: s.o.NodeID, ReceivedAt: s.o.Now()}
+		Definition: row.Definition, MACs: def.MACAddresses, ReceivedAt: s.o.Now()}
 	err = s.o.Store.Finish(ctx, guestID, row.MoveID, models.MoveConverting, func(ctx context.Context, tx *sql.Tx) error {
 		if err := database.PutReplicaTx(ctx, tx, rec); err != nil {
 			return err

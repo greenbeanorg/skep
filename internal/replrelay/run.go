@@ -30,16 +30,22 @@ func refused(reason, msg string) error { return models.ReplicationRefused(reason
 type prepared struct {
 	guest  haapi.Guest
 	target peerapi.Peer
+	moveID string
 }
 
 // check is D11's step 1: every condition, before anything changes.
-func (s *Service) check(ctx context.Context, kind, guestID string) (prepared, error) {
+//
+// moveID is "" for a user's or the scheduler's run, which is refused while
+// the guest moves (D28); a move's own copy names the move under way.
+func (s *Service) check(ctx context.Context, kind, guestID, moveID string) (prepared, error) {
 	if !s.quorum() {
 		return prepared{}, auth.NoQuorum(auth.OutcomeNotWritten, "this node has no quorum: no replication starts; nothing was written")
 	}
 	a, err := s.read(ctx)
 	if err != nil {
-		return prepared{}, err
+		// D31 (amendment 9): skep-cluster did not answer.
+		s.log.Warn("replication: skep-cluster did not answer", "guest_id", guestID, "error", err)
+		return prepared{}, auth.NoQuorum(auth.OutcomeNotWritten, "skep-cluster did not answer: no replication starts; nothing was written")
 	}
 	if a.FeatureLevel < 2 {
 		return prepared{}, refused(models.ReasonLevel, haapi.LevelText)
@@ -53,6 +59,12 @@ func (s *Service) check(ctx context.Context, kind, guestID string) (prepared, er
 	}
 	if g.Replication == nil {
 		return prepared{}, refused(models.ReasonNotConfigured, "the guest has no replication setting")
+	}
+	switch {
+	case moveID == "" && g.Busy():
+		return prepared{}, refused(models.ReasonMoving, "the guest is moving; it is copied by the move until the move has ended")
+	case moveID != "" && (g.Moving == nil || g.Moving.MoveID != moveID):
+		return prepared{}, refused(models.ReasonMoving, "the move named is not under way")
 	}
 	peers, fresh := s.o.Nodes.PeersNow()
 	if !fresh || !peers.Current {
@@ -189,7 +201,7 @@ func (s *Service) Run(ctx context.Context, kind, guestID string) (models.Task, e
 	if err := s.reserve(guestID); err != nil {
 		return models.Task{}, err
 	}
-	pre, err := s.check(ctx, kind, guestID)
+	pre, err := s.check(ctx, kind, guestID, "")
 	var t models.Task
 	if err == nil {
 		t, err = s.start(ctx, pre, kind, guestID)
@@ -209,11 +221,61 @@ func (s *Service) start(ctx context.Context, pre prepared, kind, guestID string)
 	return s.submit(ctx, pre, kind, guestID, r)
 }
 
+// RunMove is a planned move's copy (D23 steps 4 and 6): Run's checks for
+// the move under way, then a copy that must be an increment onto the
+// target's ready replica; it carries the move ID to the agent, which
+// records the copy's base in the move row. It waits for a run of the guest
+// going here first (a scheduled copy under way).
+func (s *Service) RunMove(ctx context.Context, kind, guestID, moveID string) (models.Task, error) {
+	for {
+		if err := s.reserve(guestID); err == nil {
+			break
+		} else if refusalReason(err) != models.ReasonBusy || s.isStopped() {
+			return models.Task{}, err
+		}
+		select {
+		case <-ctx.Done():
+			return models.Task{}, ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	pre, err := s.check(ctx, kind, guestID, moveID)
+	var t models.Task
+	if err == nil {
+		var r models.TargetReplica
+		r, err = s.targetBase(ctx, pre.target, guestID)
+		switch {
+		case err != nil:
+		case r.State != models.ReplicaReady || r.Base == nil:
+			err = refused(models.ReasonFullCopyNeeded, "the target has no ready replica: the move's copy would be a full copy")
+		default:
+			pre.moveID = moveID
+			t, err = s.submit(ctx, pre, kind, guestID, r)
+		}
+	}
+	if err != nil {
+		s.release(guestID)
+		return models.Task{}, err
+	}
+	return t, nil
+}
+
+func (s *Service) isStopped() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stopped
+}
+
 // submit is the rest of start once the target's base is known: the
 // agent's guest.replicate with that base, and the relay in a goroutine
 // that releases the guest's slot when the task has ended.
 func (s *Service) submit(ctx context.Context, pre prepared, kind, guestID string, r models.TargetReplica) (models.Task, error) {
-	req := models.ReplicateRequest{Kind: kind, GuestID: guestID}
+	if r.State == models.ReplicaConverting {
+		// D28: the target is the old owner of a move that has not yet
+		// converted its copy. Wait; never a full copy because of it.
+		return models.Task{}, refused(models.ReasonConverting, "the target still holds the guest it is turning into a replica")
+	}
+	req := models.ReplicateRequest{Kind: kind, GuestID: guestID, MoveID: pre.moveID}
 	if r.State == models.ReplicaReady && r.Base != nil {
 		req.Base = r.Base
 	}
@@ -327,3 +389,70 @@ func (s *Service) waitTask(ctx context.Context, taskID string) {
 		}
 	}
 }
+
+// TargetReplica asks node to for its replica of the guest (a planned
+// move, D23 steps 1 and 7).
+func (s *Service) TargetReplica(ctx context.Context, to, guestID string) (models.TargetReplica, error) {
+	p, perr := s.peer(to)
+	if perr != nil {
+		return models.TargetReplica{}, perr
+	}
+	return s.targetReplica(ctx, p, guestID)
+}
+
+// ActivationCheck asks node to whether it could activate its replica of
+// the guest now (D18), at base when base is set. Its refusal comes back as
+// activation_refused with its reason.
+func (s *Service) ActivationCheck(ctx context.Context, to, guestID, base string) (models.MoveCheck, error) {
+	var out models.MoveCheck
+	p, perr := s.peer(to)
+	if perr != nil {
+		return out, perr
+	}
+	body := map[string]string{}
+	if base != "" {
+		body["base"] = base
+	}
+	b, _ := json.Marshal(body)
+	res := s.o.Nodes.ForwardNode(ctx, p, forward.NodeRequest{Method: http.MethodPost,
+		URI: forward.NodePrefix + "replicas/" + url.PathEscape(guestID) + "/activation-check", RequestID: httpkit.RequestID(ctx), Body: b})
+	if res.Err != nil {
+		return out, res.Err
+	}
+	if res.Status != http.StatusOK {
+		var e models.ErrorResponse
+		_ = json.Unmarshal(res.Body, &e)
+		reason, _ := e.Error.Details["reason"].(string)
+		return out, models.ActivationRefused(cmp(reason, e.Error.Code), "the target refused: "+e.Error.Message, map[string]any{"status": res.Status})
+	}
+	if err := json.Unmarshal(res.Body, &out); err != nil || out.GuestID != guestID {
+		return out, fmt.Errorf("replication: the target's answer cannot be read")
+	}
+	return out, nil
+}
+
+// ServeActivationCheck is the target's side of D18: its agent's check.
+func (s *Service) ServeActivationCheck(ctx context.Context, origin, envelope, guestID, base string) (models.MoveCheck, error) {
+	return s.o.Agent.CheckActivation(replicationCaller(ctx, origin, envelope), guestID, base)
+}
+
+// Peers is a planned move's check of the two nodes (D23 step 1): whether
+// either is in maintenance, and why the target cannot be used now.
+func (s *Service) Peers(self, to string) (bool, error) {
+	peers, fresh := s.o.Nodes.PeersNow()
+	if !fresh || !peers.Current {
+		return false, errors.New("this node has no current peer list")
+	}
+	a, _ := peers.Find(self)
+	b, _ := peers.Find(to)
+	if a.Maintenance || b.Maintenance {
+		return true, nil
+	}
+	if _, perr := s.peer(to); perr != nil {
+		return false, errors.New(perr.Message)
+	}
+	return false, nil
+}
+
+// ResolveNode is a node by ID or name (resolveTarget's rules).
+func (s *Service) ResolveNode(ref, self string) (string, error) { return s.resolveTarget(ref, self) }
