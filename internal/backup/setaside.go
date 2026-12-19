@@ -686,7 +686,7 @@ func (s *Service) SetAsideProbe(ctx context.Context) string {
 		case r.State == models.SetAsideKept:
 			n++
 			if len(kept) < 5 {
-				kept = append(kept, r.GuestName+" ("+r.SetAsideAt.UTC().Format(time.RFC3339)+")")
+				kept = append(kept, r.GuestName+" ("+r.SetAsideAt.UTC().Format("2006-01-02 15:04")+" UTC)")
 			}
 		case !s.live(ctx, r.TaskID):
 			left = append(left, r.GuestName+" ("+r.ID+")")

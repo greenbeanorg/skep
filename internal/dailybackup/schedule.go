@@ -354,6 +354,10 @@ func classify(err error) (why string, every time.Duration, failed bool) {
 		return WaitDraining, WaitBusy60, false
 	case me.Code == auth.CodeNoQuorum:
 		return WaitAgent, WaitAgent15, false
+	case me.Code == models.CodeAgentUnavailable:
+		// The agent client's own error (review fix F2): a wait, as an
+		// agent that does not answer is (step 9a-3c).
+		return WaitAgent, WaitAgent15, false
 	case me.Code == models.CodeBackupRefused && me.Details["reason"] == models.ReasonBusy:
 		return WaitBusy, WaitBusy60, false
 	}

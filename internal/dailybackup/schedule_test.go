@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/greenbeanorg/skep/internal/agentclient"
 	"github.com/greenbeanorg/skep/internal/agentproto"
 	"github.com/greenbeanorg/skep/internal/audit"
 	"github.com/greenbeanorg/skep/internal/backup"
@@ -379,13 +380,17 @@ func TestWaitingIsNotFailing(t *testing.T) {
 		{"draining", &models.Error{Code: models.CodeNodeDraining, Message: "draining for upgrade", Details: map[string]any{"reason": "upgrade"}}, WaitDraining, 60 * time.Second},
 		{"maintenance", &models.Error{Code: models.CodeNodeDraining, Message: "in maintenance", Details: map[string]any{"reason": models.ReasonMaintenance}}, WaitMaintenance, 60 * time.Second},
 		{"agent down", errors.New("dial unix /var/run/skep/agent.sock: connection refused"), WaitAgent, 15 * time.Second},
+		// Review fix F2: the agent client's own error is a wait too.
+		{"agent unavailable", agentclient.ErrUnavailable, WaitAgent, 15 * time.Second},
+		{"agent unavailable, not sent", errors.Join(agentclient.ErrUnavailable, agentclient.ErrNotSent), WaitAgent, 15 * time.Second},
 	} {
 		r := newRig(t)
 		r.at(2*time.Hour - time.Minute) // first seen, read
 		r.agent.refuse = c.err
 		r.at(2 * time.Hour)
 		v, _ := r.svc.View(ctxUser(), "container", guestA)
-		if v.Schedule.Waiting != c.why || v.Schedule.WaitingMessage == "" || v.Schedule.NextRunAt != nil || v.Schedule.FailuresInARow != 0 {
+		if v.Schedule.Waiting != c.why || v.Schedule.WaitingMessage == "" || v.Schedule.NextRunAt != nil || v.Schedule.FailuresInARow != 0 ||
+			v.Schedule.LastRefusal != nil {
 			t.Errorf("%s: %+v", c.name, v.Schedule)
 			continue
 		}
