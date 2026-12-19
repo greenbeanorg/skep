@@ -1,0 +1,1287 @@
+package guestmove
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math/rand"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/greenbeanorg/skep/internal/agentproto"
+	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
+	"github.com/greenbeanorg/skep/internal/cluster/haapi"
+	"github.com/greenbeanorg/skep/internal/guestmover"
+	"github.com/greenbeanorg/skep/internal/hostops"
+	"github.com/greenbeanorg/skep/internal/tasks"
+	"github.com/greenbeanorg/skep/pkg/models"
+)
+
+// The model of a planned move (D39): the real state machine, two agents'
+// real move services over a real database and fake ZFS, and a real mover
+// on each node. Entries, answers, tasks and processes are lost, repeated
+// or delayed, and either side is restarted, as a seeded random chooses.
+// After every change the invariants are checked; at the end, with every
+// fault off, the guest must be on exactly one node, startable, with its
+// settings, and the inventory must agree.
+
+const modelCluster = "7d1c2a9e-1b0f-4f3e-9a51-2c6b8e0d4f10"
+
+// world is one run of the model.
+type world struct {
+	t    *testing.T
+	seed int64
+
+	mu  sync.Mutex // guards rng, faults and the cluster
+	rng *rand.Rand
+	// faults turns every fault off when false; breaks names a temporary
+	// break of V11.
+	faults bool
+	breaks string
+
+	m   *clusterstate.Machine
+	idx uint64
+	// changed is closed and replaced at each applied entry.
+	changed chan struct{}
+
+	kind, guest string
+	nodes       [2]*mnode
+	failed      string
+	trace       []string
+	outcome     string
+	// hook runs after each committed entry (the scenarios' events);
+	// lostAfter names an entry type whose answer is lost once after it
+	// is applied; notCurrent makes every answer not current.
+	hook       func(typ string, data json.RawMessage)
+	lostAfter  string
+	notCurrent bool
+	// stale is an older answer served once to a node, by name;
+	// refuseTask refuses that many submissions of a task type.
+	stale      map[string]*haapi.Answer
+	refuseTask map[string]int
+	// pending is the entries delayed in flight.
+	pending sync.WaitGroup
+}
+
+func (w *world) note(format string, args ...any) {
+	w.mu.Lock()
+	w.trace = append(w.trace, time.Now().Format("05.000")+" "+fmt.Sprintf(format, args...))
+	w.mu.Unlock()
+}
+
+// mnode is one node: its agent's move service and its mover.
+type mnode struct {
+	w    *world
+	n    *node
+	peer *mnode
+	name string
+
+	// lock is the world's agent lock: every agent operation of either
+	// node holds it, so that the invariants read both agents whole.
+	lock  *sync.Mutex
+	tasks map[string]models.TaskDetail
+	tseq  int
+
+	// last is the answer this node read last (under w.mu).
+	last haapi.Answer
+
+	mover *guestmover.Mover
+	stop  context.CancelFunc
+	done  chan struct{}
+}
+
+// roll is true with probability p while faults are on.
+func (w *world) roll(p float64) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.faults && w.rng.Float64() < p
+}
+
+// refused counts down a scenario's refusals of a task type.
+func (w *world) refused(typ string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.refuseTask[typ] > 0 {
+		w.refuseTask[typ]--
+		return true
+	}
+	return false
+}
+
+// intn is the random source under the world's lock.
+func (w *world) intn(n int) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.rng.Intn(n)
+}
+
+func (w *world) fail(format string, args ...any) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.failed == "" {
+		w.failed = fmt.Sprintf(format, args...)
+		if testing.Verbose() {
+			w.failed += "\n\t" + strings.Join(w.trace, "\n\t")
+		}
+	}
+}
+
+// entry encodes and applies one entry; the caller holds w.mu.
+func (w *world) apply(typ, op, actor, origin string, data any) (clusterstate.Result, error) {
+	e, err := clusterstate.NewEntry(typ, op, actor, origin, data)
+	if err != nil {
+		return clusterstate.Result{}, err
+	}
+	b, err := e.Encode()
+	if err != nil {
+		return clusterstate.Result{}, err
+	}
+	w.idx++
+	r := w.m.Apply(w.idx, b)
+	if r.Err == nil && !r.Duplicate {
+		close(w.changed)
+		w.changed = make(chan struct{})
+	}
+	return r, r.Err
+}
+
+// setup builds the cluster: both nodes members, the guest owned by the
+// first, replicated to the second with its replica ready, level 2.
+func (w *world) setup() {
+	a, b := w.nodes[0].n.id, w.nodes[1].n.id
+	pin := func(c byte) string { return "sha256:" + strings.Repeat(string(c), 64) }
+	w.m = clusterstate.New()
+	w.changed = make(chan struct{})
+	steps := []struct {
+		typ  string
+		data any
+	}{
+		{clusterstate.TypeClusterInit, clusterstate.ClusterInit{ClusterID: modelCluster,
+			Member: clusterstate.Member{ID: a, Name: "smith", Address: "10.0.0.1:8444", Pin: pin('a'), State: clusterstate.StateMember}}},
+		{clusterstate.TypePendingCreate, clusterstate.PendingCreate{NodeID: b, Name: "langrishe", Address: "10.0.0.2:8444", Pin: pin('b'), ExpiresAt: 100}},
+		{clusterstate.TypeMemberJoin, clusterstate.MemberJoin{NodeID: b, Pin: pin('b'), At: 10}},
+		{clusterstate.TypeMemberPromoted, clusterstate.MemberPromoted{NodeID: b}},
+		{clusterstate.TypeGuestAdd, clusterstate.GuestAdd{ID: w.guest, Kind: map[string]string{hostops.OwnerVM: clusterstate.KindVM,
+			hostops.OwnerContainer: clusterstate.KindContainer}[w.kind], Name: "g", TaskID: "a0000000-0000-4000-8000-000000000001", Owner: a, At: 1900000200}},
+		{clusterstate.TypeClusterFeatureLevel, clusterstate.ClusterFeatureLevel{Level: 2, At: 77}},
+	}
+	for i, s := range steps {
+		if _, err := w.apply(s.typ, "setup-"+strconv.Itoa(i), clusterstate.ActorSystem, a, s.data); err != nil {
+			w.t.Fatalf("setup %d: %v", i, err)
+		}
+	}
+	if _, err := w.apply(clusterstate.TypeGuestReplication, "setup-r", "user:andy", a,
+		clusterstate.GuestReplication{GuestID: w.guest, Target: b, IntervalS: 900}); err != nil {
+		w.t.Fatal(err)
+	}
+	base := w.nodes[1].n.recBase(w.guest)
+	if _, err := w.apply(clusterstate.TypeGuestReplicaReady, "setup-rr", haapi.ActorReplication, b,
+		clusterstate.GuestReplicaReady{GuestID: w.guest, Target: b, Ready: true, Base: base}); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (n *node) recBase(id string) string {
+	r, ok, _ := n.recs.Replica(context.Background(), id)
+	if !ok || r.Base == nil {
+		return ""
+	}
+	return r.Base.Snapshot
+}
+
+// The cluster as one node's skep-api sees it (guestmover.HA).
+
+type modelHA struct{ mn *mnode }
+
+func (h modelHA) answer() haapi.Answer {
+	w := h.mn.w
+	v := w.m.HA(h.mn.n.id)
+	a := haapi.Answer{ClusterID: v.ClusterID, NodeID: h.mn.n.id, FeatureLevel: v.FeatureLevel, Index: v.Index, Current: true, Guests: []haapi.Guest{}}
+	for _, g := range v.Guests {
+		a.Guests = append(a.Guests, haapi.Guest{ID: g.Guest.ID, Kind: g.Guest.Kind, Name: g.Guest.Name, Owner: g.Guest.Owner,
+			Replication: g.Settings.Replication, ReplicaReady: g.Settings.ReplicaReady, BackupJob: g.Settings.BackupJob,
+			Moving: g.Settings.Moving, Activation: g.Settings.Activation, LastMove: g.Settings.LastMove})
+	}
+	return a
+}
+
+func (h modelHA) Read(ctx context.Context, after uint64, wait time.Duration) (haapi.Answer, error) {
+	w := h.mn.w
+	if w.roll(0.03) {
+		return haapi.Answer{}, haapi.ErrNoAnswer
+	}
+	w.mu.Lock()
+	if old := w.stale[h.mn.name]; old != nil {
+		delete(w.stale, h.mn.name)
+		w.mu.Unlock()
+		return *old, nil
+	}
+	a := h.answer()
+	ch := w.changed
+	if w.faults && h.mn.last.Index > 0 && w.rng.Float64() < 0.1 {
+		// This node's copy of the state is behind, and current.
+		a = h.mn.last
+	}
+	h.mn.last = a
+	w.mu.Unlock()
+	if wait > 0 && a.Index <= after {
+		t := time.NewTimer(min(wait, 20*time.Millisecond))
+		select {
+		case <-ch:
+		case <-t.C:
+		case <-ctx.Done():
+		}
+		t.Stop()
+		w.mu.Lock()
+		a = h.answer()
+		w.mu.Unlock()
+	}
+	w.mu.Lock()
+	notCurrent := w.notCurrent
+	w.mu.Unlock()
+	if notCurrent || w.roll(0.05) {
+		a.Current, a.Guests = false, nil
+	}
+	return a, nil
+}
+
+func (h modelHA) Write(ctx context.Context, req haapi.WriteRequest) (haapi.WriteResult, error) {
+	w, node := h.mn.w, h.mn.n.id
+	if !haapi.ValidMoveActor(req.Type, req.Actor, req.Data) {
+		w.fail("ha-write refused the actor %s of %s", req.Actor, req.Type)
+		return haapi.WriteResult{}, &haapi.Error{HTTPStatus: 400, Code: "invalid_request"}
+	}
+	if w.roll(0.05) {
+		return haapi.WriteResult{}, &haapi.Error{HTTPStatus: 503, Code: "outcome_unknown", Message: "lost before"}
+	}
+	data, err := haapi.Entry(req.Type, req.Data, node)
+	if err != nil {
+		return haapi.WriteResult{}, &haapi.Error{HTTPStatus: 400, Code: "invalid_request", Message: err.Error()}
+	}
+	if w.roll(0.05) {
+		// The entry is in the leader's log and commits later, after
+		// whatever else comes first: the answer is unknown now.
+		delay := time.Duration(w.intn(20)) * time.Millisecond
+		w.pending.Add(1)
+		go func() {
+			defer w.pending.Done()
+			time.Sleep(delay)
+			h.commit(req, data, "delayed ")
+		}()
+		return haapi.WriteResult{}, &haapi.Error{HTTPStatus: 503, Code: "outcome_unknown", Message: "in flight"}
+	}
+	r, err := h.commit(req, data, "")
+	w.mu.Lock()
+	lost := err == nil && w.lostAfter == req.Type
+	if lost {
+		w.lostAfter = ""
+	}
+	hook := w.hook
+	w.mu.Unlock()
+	if err == nil && hook != nil {
+		hook(req.Type, req.Data)
+	}
+	if lost {
+		return haapi.WriteResult{}, &haapi.Error{HTTPStatus: 503, Code: "outcome_unknown", Message: "lost after (scenario)"}
+	}
+	if w.roll(0.05) {
+		return haapi.WriteResult{}, &haapi.Error{HTTPStatus: 503, Code: "outcome_unknown", Message: "lost after"}
+	}
+	if err != nil {
+		return haapi.WriteResult{}, &haapi.Error{HTTPStatus: 409, Code: clusterstate.RefusalCode(err), Message: err.Error()}
+	}
+	out := haapi.WriteResult{Index: r.Index, Outcome: haapi.WriteApplied}
+	if r.Duplicate {
+		out.Outcome = haapi.WriteDuplicate
+	}
+	return out, nil
+}
+
+// commit applies one entry and checks the invariants after it.
+func (h modelHA) commit(req haapi.WriteRequest, data any, how string) (clusterstate.Result, error) {
+	w, node := h.mn.w, h.mn.n.id
+	w.mu.Lock()
+	r, err := w.apply(req.Type, "ha:"+node+":"+req.OpID, req.Actor, node, data)
+	w.mu.Unlock()
+	w.note("%s %swrite %s %s: dup=%v err=%v", h.mn.name, how, req.Type, string(req.Data), r.Duplicate, err)
+	if err == nil {
+		h.mn.lock.Lock()
+		w.check("entry " + req.Type)
+		h.mn.lock.Unlock()
+	}
+	return r, err
+}
+
+// The agent as the mover uses it (guestmover.Agent): each call takes the
+// node's lock; a task may crash at a ZFS step, and the agent then starts
+// again and sweeps.
+
+type modelAgent struct{ mn *mnode }
+
+var crashSteps = []string{"drop", "protect", "rename", "owner", "rollback", "rundir", "interfaces",
+	"a-drop", "a-props", "a-rename", "a-inherit", "a-mount", "a-quota", "a-vars"}
+
+func (a modelAgent) finish(err error, res any) models.Task {
+	mn := a.mn
+	mn.tseq++
+	id := "t" + strconv.Itoa(mn.tseq)
+	d := models.TaskDetail{Task: models.Task{ID: id, Status: models.TaskSucceeded, Result: res}}
+	if err != nil {
+		d.Status = models.TaskFailed
+		d.Error = &models.TaskError{Code: "error", Message: err.Error()}
+		var me *models.Error
+		if errors.As(err, &me) {
+			d.Error.Code, d.Error.Details = me.Code, me.Details
+		}
+	}
+	mn.tasks[id] = d
+	return d.Task
+}
+
+func (a modelAgent) SubmitMove(ctx context.Context, typ string, req models.GuestMoveRequest) (models.Task, error) {
+	mn := a.mn
+	if mn.w.roll(0.05) || mn.w.refused(typ) {
+		return models.Task{}, &models.Error{Code: models.CodeAgentUnavailable, Message: "lost"}
+	}
+	mn.lock.Lock()
+	defer mn.lock.Unlock()
+	payload, _ := json.Marshal(req)
+	if err := mn.n.svc.Gate(ctx, tasks.Request{Type: typ, ResourceType: req.Kind, ResourceID: req.GuestID, Payload: payload}); err != nil {
+		return models.Task{}, err
+	}
+	run := map[string]func(context.Context, tasks.Task, tasks.Reporter) (any, error){
+		models.TaskGuestLeave: mn.n.svc.runLeave, models.TaskGuestLeaveCancel: mn.n.svc.runCancel,
+		models.TaskGuestActivate: mn.n.svc.runActivate, models.TaskGuestToReplica: mn.n.svc.runToReplica,
+	}[typ]
+	crashed := false
+	if mn.w.roll(0.15) {
+		mn.w.mu.Lock()
+		step := crashSteps[mn.w.rng.Intn(len(crashSteps))]
+		mn.w.mu.Unlock()
+		mn.n.disk.mu.Lock()
+		mn.n.disk.crash = step
+		mn.n.disk.mu.Unlock()
+	}
+	// A task is the agent's: it does not end when the asking skep-api
+	// stops.
+	res, err := run(context.Background(), tasks.Task{Type: typ, Payload: payload}, nil)
+	mn.w.note("%s task %s base=%s: %v", mn.name, typ, req.Base, err)
+	mn.n.disk.mu.Lock()
+	mn.n.disk.crash = ""
+	mn.n.disk.mu.Unlock()
+	if errors.Is(err, errCrash) {
+		crashed = true
+	}
+	mn.w.check("task " + typ)
+	if crashed {
+		mn.restartAgent()
+	}
+	return a.finish(err, res), nil
+}
+
+func (a modelAgent) CheckMove(ctx context.Context, req models.GuestMoveRequest) (models.MoveCheck, error) {
+	a.mn.lock.Lock()
+	defer a.mn.lock.Unlock()
+	return a.mn.n.svc.CheckLeave(ctx, req)
+}
+
+func (a modelAgent) MoveRows(ctx context.Context) ([]models.GuestMoveRow, error) {
+	a.mn.lock.Lock()
+	defer a.mn.lock.Unlock()
+	return a.mn.n.svc.Rows(ctx)
+}
+
+func (a modelAgent) Task(_ context.Context, id string) (models.TaskDetail, error) {
+	a.mn.lock.Lock()
+	defer a.mn.lock.Unlock()
+	if d, ok := a.mn.tasks[id]; ok {
+		return d, nil
+	}
+	return models.TaskDetail{}, models.ErrNotFound
+}
+
+func (a modelAgent) Guest(_ context.Context, kind, id string) (bool, bool, error) {
+	g := a.mn.n.guests
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	_, v := g.vms[id]
+	_, c := g.cts[id]
+	return v || c, g.running[id], nil
+}
+
+func (a modelAgent) action(ctx context.Context, kind, id, typ string, running bool) (models.Task, error) {
+	mn := a.mn
+	mn.lock.Lock()
+	defer mn.lock.Unlock()
+	if err := mn.n.svc.Gate(ctx, tasks.Request{Type: typ, ResourceType: kind, ResourceID: id, Payload: []byte(`{}`)}); err != nil {
+		return models.Task{}, err
+	}
+	g := mn.n.guests
+	g.mu.Lock()
+	_, v := g.vms[id]
+	_, c := g.cts[id]
+	if v || c {
+		g.running[id] = running
+	}
+	g.mu.Unlock()
+	mn.w.note("%s %s", mn.name, typ)
+	mn.w.check(typ)
+	if !v && !c {
+		return a.finish(models.ErrNotFound, nil), nil
+	}
+	return a.finish(nil, nil), nil
+}
+
+func (a modelAgent) Start(ctx context.Context, kind, id string) (models.Task, error) {
+	typ := models.TaskContainerStart
+	if kind == hostops.OwnerVM {
+		typ = models.TaskVMStart
+	}
+	return a.action(ctx, kind, id, typ, true)
+}
+
+func (a modelAgent) Stop(ctx context.Context, kind, id string, force bool) (models.Task, error) {
+	typ := models.TaskContainerStop
+	if kind == hostops.OwnerVM {
+		typ = models.TaskVMStop
+		if force {
+			typ = models.TaskVMForceStop
+		}
+	}
+	return a.action(ctx, kind, id, typ, false)
+}
+
+func (a modelAgent) NextMode(_ context.Context, _, id string, base *models.ReplicaBase) (string, error) {
+	a.mn.lock.Lock()
+	defer a.mn.lock.Unlock()
+	if t := a.mn.n.disk.trees[id]; t != nil && base != nil && t.place == "guest" {
+		for _, s := range t.snaps {
+			if s.short == base.Snapshot && s.guids[""] == base.GUIDs[""] {
+				return "increment", nil
+			}
+		}
+	}
+	return "full", nil
+}
+
+// The relay (guestmover.Relay): a copy from this node to its peer, as
+// replication makes it, through both agents' locks.
+
+type modelRelay struct{ mn *mnode }
+
+func (r modelRelay) RunMove(ctx context.Context, kind, id, moveID string) (models.Task, error) {
+	src, dst := r.mn, r.mn.peer
+	src.w.note("%s copy %s", src.name, moveID)
+	if src.w.roll(0.05) {
+		return models.Task{}, models.ReplicationRefused(models.ReasonTargetUnusable, "lost", nil)
+	}
+	src.lock.Lock()
+	defer src.lock.Unlock()
+	payload, _ := json.Marshal(map[string]string{"move_id": moveID})
+	if err := src.n.svc.Gate(ctx, tasks.Request{Type: models.TaskGuestReplicate, ResourceType: "replication", ResourceID: id, Payload: payload}); err != nil {
+		return models.Task{}, err
+	}
+	rec, ok, _ := dst.n.recs.Replica(ctx, id)
+	src.n.disk.mu.Lock()
+	defer src.n.disk.mu.Unlock()
+	dst.n.disk.mu.Lock()
+	defer dst.n.disk.mu.Unlock()
+	st := src.n.disk.trees[id]
+	dt := dst.n.disk.trees[id]
+	if !ok || rec.State != models.ReplicaReady || rec.Base == nil || st == nil || st.place != "guest" || dt == nil || dt.place != "replica" {
+		return modelAgent{src}.finish(models.ReplicationRefused(models.ReasonNotReady, "no increment possible", nil), nil), nil
+	}
+	if moving, _ := dst.n.svc.HasRow(ctx, id); moving {
+		return modelAgent{src}.finish(models.ReplicationRefused(models.ReasonMoving, "the target is moving", nil), nil), nil
+	}
+	i := slices.IndexFunc(st.snaps, func(s fsnap) bool { return s.short == rec.Base.Snapshot })
+	if i < 0 {
+		return modelAgent{src}.finish(models.ReplicationRefused(models.ReasonWrongBase, "no base", nil), nil), nil
+	}
+	n, _ := hostops.ParseReplicationName(st.snaps[len(st.snaps)-1].short)
+	short := fmt.Sprintf("skep-repl-%d", n+1)
+	g := guids(st.rels, strconv.FormatInt(n+1, 10)+"-"+src.name)
+	var keep []fsnap
+	for _, s := range st.snaps {
+		if !s.repl {
+			keep = append(keep, s)
+		}
+	}
+	st.snaps = append(keep, fsnap{short: short, guids: g, repl: true, held: true})
+	dt.snaps = []fsnap{{short: short, guids: g, held: true}}
+	base := models.ReplicaBase{Snapshot: short, GUIDs: g}
+	rec.Base = &base
+	if err := dst.n.recs.PutReplica(ctx, rec); err != nil {
+		return models.Task{}, err
+	}
+	if err := src.n.svc.SetBase(ctx, id, moveID, base); err != nil {
+		return modelAgent{src}.finish(err, nil), nil
+	}
+	return modelAgent{src}.finish(nil, models.ReplicateResult{GuestID: id, Mode: "increment", Base: base}), nil
+}
+
+func (r modelRelay) Running(string) string { return "" }
+
+func (r modelRelay) TargetReplica(ctx context.Context, _, id string) (models.TargetReplica, error) {
+	dst := r.mn.peer
+	dst.lock.Lock()
+	defer dst.lock.Unlock()
+	rec, ok, _ := dst.n.recs.Replica(ctx, id)
+	if ok {
+		return models.TargetReplica{GuestID: id, State: rec.State, Base: rec.Base, MissingBridges: []string{}}, nil
+	}
+	return models.TargetReplica{GuestID: id, State: "none", MissingBridges: []string{}}, nil
+}
+
+func (r modelRelay) ActivationCheck(ctx context.Context, _, id, base string) (models.MoveCheck, error) {
+	dst := r.mn.peer
+	dst.lock.Lock()
+	defer dst.lock.Unlock()
+	return dst.n.svc.CheckActivation(ctx, id, base)
+}
+
+func (r modelRelay) Peers(string, string) (bool, error) { return false, nil }
+
+func (w *world) breakIs(b string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.breaks == b
+}
+
+// restartAgent is the agent after a crash: a new service on the same
+// database and disk, and its start sweep. The caller holds mn.lock.
+func (mn *mnode) restartAgent() {
+	mn.w.note("%s agent restart", mn.name)
+	mn.n.restart()
+	if err := mn.n.svc.Sweep(context.Background()); err != nil {
+		mn.w.fail("sweep on %s: %v", mn.name, err)
+	}
+	mn.w.check("restart " + mn.name)
+}
+
+func (mn *mnode) startMover() {
+	mn.w.note("%s mover start", mn.name)
+	mn.mover = guestmover.New(guestmover.Options{HA: modelHA{mn}, Agent: modelAgent{mn}, Relay: modelRelay{mn},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), RetryEvery: 3 * time.Millisecond, StallAfter: time.Hour,
+		PollWait: 10 * time.Millisecond, Poll: time.Millisecond})
+	ctx, cancel := context.WithCancel(context.Background())
+	mn.stop, mn.done = cancel, make(chan struct{})
+	go func(m *guestmover.Mover, done chan struct{}) { defer close(done); m.Follow(ctx) }(mn.mover, mn.done)
+}
+
+func (mn *mnode) stopMover() {
+	mn.stop()
+	<-mn.done
+	mn.mover.Stop()
+}
+
+// check is the invariants after every change (D39): at most one agent
+// would start the guest, and no dataset was destroyed.
+func (w *world) check(after string) {
+	ctx := context.Background()
+	startable, running := 0, 0
+	for _, mn := range w.nodes {
+		g := mn.n.guests
+		g.mu.Lock()
+		_, v := g.vms[w.guest]
+		_, c := g.cts[w.guest]
+		r := g.running[w.guest] && (v || c)
+		g.mu.Unlock()
+		row, hasRow, err := mn.n.moves.Get(ctx, w.guest)
+		if err != nil {
+			w.fail("after %s: reading %s's row: %v", after, mn.name, err)
+		}
+		if (v || c) && !hasRow {
+			startable++
+		}
+		if r {
+			running++
+		}
+		if r && hasRow && row.State != models.MoveLeaving {
+			w.fail("after %s: %s runs the guest with a %s row", after, mn.name, row.State)
+		}
+		mn.n.disk.mu.Lock()
+		destroyed := len(mn.n.disk.destroyed)
+		mn.n.disk.mu.Unlock()
+		if destroyed > 0 {
+			w.fail("after %s: %s destroyed a dataset", after, mn.name)
+		}
+	}
+	if startable > 1 || running > 1 {
+		w.fail("after %s: %d agents would start the guest, %d run it", after, startable, running)
+	}
+	copies := 0
+	for _, mn := range w.nodes {
+		mn.n.disk.mu.Lock()
+		if t := mn.n.disk.trees[w.guest]; t != nil && t.place != "" && len(t.snaps) > 0 {
+			copies++
+		}
+		mn.n.disk.mu.Unlock()
+	}
+	if copies == 0 {
+		w.fail("after %s: no complete copy is left", after)
+	}
+}
+
+// dbs are a worker's two databases, wiped for each seed.
+type dbs struct{ a, b *sql.DB }
+
+// newWorld is one seed's run on wiped nodes.
+func newWorld(t *testing.T, seed int64, breaks string, d dbs) *world {
+	w := &world{t: t, seed: seed, rng: rand.New(rand.NewSource(seed)), faults: true, breaks: breaks}
+	a, b := nodeOn(t, "smith", d.a), nodeOn(t, "langrishe", d.b)
+	agents := &sync.Mutex{}
+	w.nodes = [2]*mnode{{w: w, n: a, name: "a", lock: agents, tasks: map[string]models.TaskDetail{}},
+		{w: w, n: b, name: "b", lock: agents, tasks: map[string]models.TaskDetail{}}}
+	w.nodes[0].peer, w.nodes[1].peer = w.nodes[1], w.nodes[0]
+	if seed%4 == 0 {
+		w.kind, w.guest = hostops.OwnerVM, vmID
+		a.addVM([]byte("vars"))
+		b.replicaOf(a, hostops.OwnerVM, vmID, baseOf([]string{"", "disk0"}, "skep-repl-5", "5"))
+		a.guests.running[vmID] = seed%8 == 0
+	} else {
+		w.kind, w.guest = hostops.OwnerContainer, jailID
+		a.addJail()
+		b.replicaOf(a, hostops.OwnerContainer, jailID, baseOf([]string{""}, "skep-repl-3", "3"))
+		a.guests.running[jailID] = seed%3 != 0
+	}
+	w.setup()
+	return w
+}
+
+// runSeed is D39 for one seed: the move with faults, then the settling
+// with none, then the end checks. It returns the failure, or "".
+func runSeed(t *testing.T, seed int64, breaks string, d dbs) string {
+	f, _ := runSeedOutcome(t, seed, breaks, d)
+	return f
+}
+
+func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, outcome string) {
+	w := newWorld(t, seed, breaks, d)
+	defer func() { outcome = w.outcome }()
+	for _, mn := range w.nodes {
+		mn.startMover()
+	}
+	a := w.nodes[0]
+	ctx := context.Background()
+	wasRunning := a.n.guests.running[w.guest]
+	_, err := a.mover.Start(moveCtx(ctx), w.kind, w.guest, models.MoveRequest{To: w.nodes[1].n.id})
+	started := err == nil
+	// The faults go on for a while, with restarts and an operator's abort.
+	steps := 5 + w.intn(40)
+	for i := 0; i < steps; i++ {
+		time.Sleep(time.Millisecond)
+		switch w.intn(12) {
+		case 0:
+			mn := w.nodes[w.intn(2)]
+			mn.stopMover()
+			mn.startMover()
+		case 1:
+			mn := w.nodes[w.intn(2)]
+			mn.lock.Lock()
+			mn.restartAgent()
+			mn.lock.Unlock()
+		case 2:
+			if v, err := a.mover.Show(ctx, w.kind, w.guest); err == nil && v.Moving {
+				_, _ = a.mover.Abort(moveCtx(ctx), w.kind, w.guest, v.MoveID)
+			}
+		case 3:
+			w.removeWhileBusy()
+		}
+	}
+	w.mu.Lock()
+	w.faults = false
+	w.mu.Unlock()
+	w.pending.Wait()
+	// No fault: everything settles.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if f := w.failure(); f != "" {
+			break
+		}
+		if w.settled() {
+			break
+		}
+		w.upkeep()
+		// Each agent's sweep loop (once a minute on a real agent).
+		for _, mn := range w.nodes {
+			mn.lock.Lock()
+			if err := mn.n.svc.Sweep(context.Background()); err != nil {
+				w.fail("sweep on %s: %v", mn.name, err)
+			}
+			mn.w.check("sweep " + mn.name)
+			mn.lock.Unlock()
+		}
+		if time.Now().After(deadline) {
+			w.fail("not settled: %s", w.describe())
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	for _, mn := range w.nodes {
+		mn.stopMover()
+	}
+	if f := w.failure(); f != "" {
+		return f, ""
+	}
+	w.end(started, wasRunning)
+	w.outcome = "refused"
+	if s, _ := w.m.GuestSettings(w.guest); s.LastMove != nil {
+		w.outcome = s.LastMove.Result + "/" + s.LastMove.Detail
+	}
+	return w.failure(), ""
+}
+
+// removeWhileBusy is an operator's delete racing the move: guest.remove
+// while the state shows the guest moving or its activation pending. The
+// state machine must refuse it (D5).
+func (w *world) removeWhileBusy() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s, _ := w.m.GuestSettings(w.guest)
+	g, ok := w.m.GuestByID(w.guest)
+	if !ok || !s.Busy() {
+		return
+	}
+	if _, err := w.apply(clusterstate.TypeGuestRemove, "rm-"+strconv.FormatUint(w.idx, 10), clusterstate.ActorSystem, g.Owner,
+		clusterstate.GuestRemove{ID: w.guest, Owner: g.Owner}); err == nil {
+		w.failed = cmpOr(w.failed, "guest.remove was applied while the guest moved")
+	}
+}
+
+// upkeep is the target's replication upkeep: a ready replica record on the
+// target the state names, not yet said ready, is said ready.
+func (w *world) upkeep() {
+	ctx := context.Background()
+	w.mu.Lock()
+	s, _ := w.m.GuestSettings(w.guest)
+	w.mu.Unlock()
+	if s.Replication == nil || len(s.ReplicaReady) > 0 {
+		return
+	}
+	for _, mn := range w.nodes {
+		if mn.n.id != s.Replication.Target {
+			continue
+		}
+		mn.lock.Lock()
+		rec, ok, _ := mn.n.recs.Replica(ctx, w.guest)
+		mn.lock.Unlock()
+		if !ok || rec.State != models.ReplicaReady || rec.Base == nil {
+			return
+		}
+		raw, _ := json.Marshal(haapi.ReadyData{GuestID: w.guest, Ready: true, Base: rec.Base.Snapshot, MissingBridges: []string{}})
+		_, _ = modelHA{mn}.Write(ctx, haapi.WriteRequest{Type: clusterstate.TypeGuestReplicaReady, OpID: "ready-" + rec.Base.Snapshot,
+			Actor: haapi.ActorReplication, Data: raw})
+	}
+}
+
+func cmpOr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// moveCtx is a user's request, as skep-api's routes carry it.
+func moveCtx(ctx context.Context) context.Context {
+	return agentproto.WithCaller(ctx, agentproto.Caller{ActorID: "u-1", ActorName: "andy", RequestID: "r1"})
+}
+
+func getenv(k string) string { return os.Getenv(k) }
+
+func (w *world) failure() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.failed
+}
+
+// settled: no move, no activation, no row, no task of the move running.
+func (w *world) settled() bool {
+	w.mu.Lock()
+	s, _ := w.m.GuestSettings(w.guest)
+	w.mu.Unlock()
+	if s.Moving != nil || s.Activation != nil || len(s.ReplicaReady) == 0 {
+		return false
+	}
+	for _, mn := range w.nodes {
+		mn.lock.Lock()
+		_, has, _ := mn.n.moves.Get(context.Background(), w.guest)
+		mn.lock.Unlock()
+		if has {
+			return false
+		}
+	}
+	return true
+}
+
+func (w *world) describe() string {
+	w.mu.Lock()
+	s, _ := w.m.GuestSettings(w.guest)
+	g, _ := w.m.GuestByID(w.guest)
+	w.mu.Unlock()
+	out := fmt.Sprintf("owner %s repl %+v ready %+v moving %+v activation %+v last %+v;", g.Owner, s.Replication, s.ReplicaReady, s.Moving, s.Activation, s.LastMove)
+	for _, mn := range w.nodes {
+		row, has, _ := mn.n.moves.Get(context.Background(), w.guest)
+		rec, hasRec, _ := mn.n.recs.Replica(context.Background(), w.guest)
+		mn.n.disk.mu.Lock()
+		tree := fmt.Sprintf("%+v", mn.n.disk.trees[w.guest])
+		mn.n.disk.mu.Unlock()
+		exists, running, _ := modelAgent{mn}.Guest(context.Background(), w.kind, w.guest)
+		out += fmt.Sprintf(" %s=%s guest %v running %v row %v %s, record %v %s base %+v, tree %s, health %q;", mn.name, mn.n.id, exists, running,
+			has, row.State, hasRec, rec.State, rec.Base, tree, mn.mover.Health(context.Background()))
+	}
+	return out
+}
+
+// end is D39's end: the guest on exactly one node, startable, with its
+// settings, and the inventory agrees.
+func (w *world) end(started, wasRunning bool) {
+	ctx := context.Background()
+	g, ok := w.m.GuestByID(w.guest)
+	s, _ := w.m.GuestSettings(w.guest)
+	if !ok {
+		w.fail("the inventory lost the guest")
+		return
+	}
+	var holder *mnode
+	for _, mn := range w.nodes {
+		exists, _, _ := modelAgent{mn}.Guest(ctx, w.kind, w.guest)
+		if exists {
+			if holder != nil {
+				w.fail("both nodes hold the guest")
+				return
+			}
+			holder = mn
+		}
+	}
+	if holder == nil {
+		w.fail("no node holds the guest")
+		return
+	}
+	if holder.n.id != g.Owner {
+		w.fail("the inventory says %s owns the guest, %s holds it", g.Owner, holder.name)
+	}
+	other := holder.peer
+	t := holder.n.disk.trees[w.guest]
+	if t == nil || t.place != "guest" || !t.owner || t.replicaOf {
+		w.fail("the holder's tree is not startable: %+v", t)
+	}
+	if s.Replication == nil || s.Replication.Target != other.n.id || s.Replication.IntervalS != 900 {
+		w.fail("the replication setting does not name the other node: %+v", s.Replication)
+	} else if rr := s.ReplicaReady; len(rr) != 1 || rr[0].Target != other.n.id || !rr[0].Ready {
+		w.fail("the other node's replica is not said ready: %+v", rr)
+	}
+	if ot := other.n.disk.trees[w.guest]; ot == nil || ot.place != "replica" {
+		w.fail("the other node's copy is not a replica: %+v", ot)
+	} else if rec, ok, _ := other.n.recs.Replica(ctx, w.guest); !ok || rec.State != models.ReplicaReady {
+		w.fail("the other node has no ready replica record")
+	}
+	if _, ok, _ := holder.n.recs.Replica(ctx, w.guest); ok {
+		w.fail("the holder keeps a replica record")
+	}
+	if !started && holder != w.nodes[0] {
+		w.fail("a move that was refused moved the guest")
+	}
+	_ = wasRunning
+}
+
+// D39 (V11): the model at 2,000 seeds; SKEP_MOVE_SEEDS asks for more.
+func TestMoveModel(t *testing.T) {
+	seeds := 2000
+	if testing.Short() {
+		seeds = 200
+	}
+	if v, err := strconv.Atoi(getenv("SKEP_MOVE_SEEDS")); err == nil && v > 0 {
+		seeds = v
+	}
+	first := int64(1)
+	if v, err := strconv.ParseInt(getenv("SKEP_MOVE_SEED_FROM"), 10, 64); err == nil {
+		first = v
+	}
+	runModel(t, first, seeds, "")
+}
+
+func runModel(t *testing.T, first int64, seeds int, breaks string) []int64 {
+	var mu sync.Mutex
+	var failed []int64
+	outcomes := map[string]int{}
+	workers := 8
+	next := make(chan int64)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		d := dbs{a: newNode(t, "smith").db, b: newNode(t, "langrishe").db}
+		go func() {
+			defer wg.Done()
+			for seed := range next {
+				f, o := runSeedOutcome(t, seed, breaks, d)
+				mu.Lock()
+				outcomes[o]++
+				mu.Unlock()
+				if f != "" {
+					mu.Lock()
+					failed = append(failed, seed)
+					mu.Unlock()
+					if breaks == "" {
+						t.Errorf("seed %d: %s", seed, f)
+					}
+				}
+			}
+		}()
+	}
+	for s := first; s < first+int64(seeds); s++ {
+		next <- s
+	}
+	close(next)
+	wg.Wait()
+	t.Logf("%d seeds from %d: outcomes %v", seeds, first, outcomes)
+	return failed
+}
+
+// ReplicaBase is this node's replica's base. Only V11's break (c) asks:
+// a mover that activates with no activation pending has no base from the
+// state.
+func (a modelAgent) ReplicaBase(id string) string {
+	a.mn.lock.Lock()
+	defer a.mn.lock.Unlock()
+	return a.mn.n.recBase(id)
+}
+
+// scenario is one fixed run with no random fault: a running jail on A,
+// replicated to B.
+func scenario(t *testing.T) *world {
+	t.Helper()
+	w := newWorld(t, 1, "", dbs{a: newNode(t, "smith").db, b: newNode(t, "langrishe").db})
+	w.faults = false
+	if w.kind != hostops.OwnerContainer || !w.nodes[0].n.guests.running[w.guest] {
+		t.Fatal("seed 1 is not a running jail")
+	}
+	return w
+}
+
+// settle waits, with every mover running, for the guest to be at rest.
+func (w *world) settle(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !w.settled() {
+		if f := w.failure(); f != "" {
+			t.Fatal(f)
+		}
+		if time.Now().After(deadline) {
+			w.mu.Lock()
+			trace := strings.Join(w.trace, "\n\t")
+			w.mu.Unlock()
+			t.Fatalf("not settled: %s\n\t%s", w.describe(), trace)
+		}
+		w.upkeep()
+		time.Sleep(2 * time.Millisecond)
+	}
+	if f := w.failure(); f != "" {
+		t.Fatal(f)
+	}
+}
+
+func (w *world) stopMovers() {
+	for _, mn := range w.nodes {
+		mn.stopMover()
+	}
+}
+
+// nameClash gives B another jail of the guest's name (D17).
+func (w *world) nameClash() {
+	g := w.nodes[1].n.guests
+	g.mu.Lock()
+	g.cts["f0000000-0000-4000-8000-000000000003"] = models.Container{ID: "f0000000-0000-4000-8000-000000000003", Name: "web1"}
+	g.mu.Unlock()
+}
+
+// onA is the end state of a move that did not happen: the guest on A,
+// running, no row, owner A, the move ended aborted with detail.
+func (w *world) onA(t *testing.T, detail string) {
+	t.Helper()
+	ctx := context.Background()
+	a := w.nodes[0]
+	exists, running, _ := modelAgent{a}.Guest(ctx, w.kind, w.guest)
+	g, _ := w.m.GuestByID(w.guest)
+	s, _ := w.m.GuestSettings(w.guest)
+	if !exists || !running || g.Owner != a.n.id {
+		t.Fatalf("the guest is not running on A: exists %v running %v owner %s", exists, running, g.Owner)
+	}
+	if detail == "" {
+		if s.LastMove != nil {
+			t.Fatalf("a move was recorded: %+v", s.LastMove)
+		}
+	} else if s.LastMove == nil || s.LastMove.Result != clusterstate.MoveAborted || s.LastMove.Detail != detail {
+		t.Fatalf("last move %+v, want aborted %s", s.LastMove, detail)
+	}
+	for _, mn := range w.nodes {
+		if _, has, _ := mn.n.moves.Get(ctx, w.guest); has {
+			t.Fatalf("%s keeps a move row", mn.name)
+		}
+	}
+	if rec, ok, _ := w.nodes[1].n.recs.Replica(ctx, w.guest); !ok || rec.State != models.ReplicaReady {
+		t.Fatal("B's replica is gone")
+	}
+}
+
+// V7: a D18 clash on the target ends the move, before guest.moving
+// (nothing is written) and after it (the abort), and the guest runs on A.
+func TestMoveActivationClash(t *testing.T) {
+	ctx := context.Background()
+	t.Run("before", func(t *testing.T) {
+		w := scenario(t)
+		w.nameClash()
+		for _, mn := range w.nodes {
+			mn.startMover()
+		}
+		defer w.stopMovers()
+		idx := w.idx
+		_, err := w.nodes[0].mover.Start(moveCtx(ctx), w.kind, w.guest, models.MoveRequest{To: w.nodes[1].n.id})
+		wantRefusal(t, err, models.CodeActivationRefused, models.ReasonNameInUse)
+		if w.idx != idx {
+			t.Fatal("a refused move wrote an entry")
+		}
+		w.onA(t, "")
+	})
+	t.Run("after started", func(t *testing.T) {
+		w := scenario(t)
+		w.hook = func(typ string, data json.RawMessage) {
+			if typ == clusterstate.TypeGuestMoving && strings.Contains(string(data), `"started"`) {
+				w.nameClash()
+			}
+		}
+		for _, mn := range w.nodes {
+			mn.startMover()
+		}
+		defer w.stopMovers()
+		if _, err := w.nodes[0].mover.Start(moveCtx(ctx), w.kind, w.guest, models.MoveRequest{To: w.nodes[1].n.id}); err != nil {
+			t.Fatal(err)
+		}
+		w.settle(t)
+		w.onA(t, "activation_refused")
+	})
+}
+
+// countingAgent fails the test on any task while armed.
+type countingAgent struct {
+	modelAgent
+	t     *testing.T
+	armed *bool
+	mu    *sync.Mutex
+}
+
+func (c countingAgent) SubmitMove(ctx context.Context, typ string, req models.GuestMoveRequest) (models.Task, error) {
+	c.mu.Lock()
+	armed := *c.armed
+	c.mu.Unlock()
+	if armed {
+		c.t.Errorf("%s was asked from a state that is not current", typ)
+	}
+	return c.modelAgent.SubmitMove(ctx, typ, req)
+}
+
+func (c countingAgent) Start(ctx context.Context, kind, id string) (models.Task, error) {
+	c.mu.Lock()
+	armed := *c.armed
+	c.mu.Unlock()
+	if armed {
+		c.t.Errorf("a start was asked from a state that is not current")
+	}
+	return c.modelAgent.Start(ctx, kind, id)
+}
+
+// V8: unknown outcomes and restarts.
+func TestMoveUnknownAndRestart(t *testing.T) {
+	ctx := context.Background()
+	// The owner entry is applied, its answer lost, and A's skep-api stops
+	// at once: the new A finds owner B, converts its copy; B activates.
+	t.Run("owner answer lost", func(t *testing.T) {
+		w := scenario(t)
+		w.lostAfter = clusterstate.TypeGuestOwner
+		a := w.nodes[0]
+		w.hook = func(typ string, _ json.RawMessage) {
+			if typ == clusterstate.TypeGuestOwner {
+				go func() { a.stopMover(); a.startMover() }()
+			}
+		}
+		for _, mn := range w.nodes {
+			mn.startMover()
+		}
+		defer w.stopMovers()
+		if _, err := a.mover.Start(moveCtx(ctx), w.kind, w.guest, models.MoveRequest{To: w.nodes[1].n.id}); err != nil {
+			t.Fatal(err)
+		}
+		w.settle(t)
+		w.end(true, true)
+		if f := w.failure(); f != "" {
+			t.Fatal(f)
+		}
+		g, _ := w.m.GuestByID(w.guest)
+		if g.Owner != w.nodes[1].n.id {
+			t.Fatal("the guest did not move")
+		}
+		if _, running, _ := (modelAgent{w.nodes[1]}).Guest(ctx, w.kind, w.guest); !running {
+			t.Fatal("the guest does not run on B")
+		}
+	})
+	// The started entry's answer is lost and A's skep-api stops before
+	// the leave: the new A finds a move it does not run, and aborts it.
+	t.Run("started answer lost", func(t *testing.T) {
+		w := scenario(t)
+		w.lostAfter = clusterstate.TypeGuestMoving
+		a := w.nodes[0]
+		w.hook = func(typ string, _ json.RawMessage) {
+			if typ == clusterstate.TypeGuestMoving {
+				w.mu.Lock()
+				w.hook = nil
+				w.mu.Unlock()
+				go func() { a.stopMover(); a.startMover() }()
+			}
+		}
+		for _, mn := range w.nodes {
+			mn.startMover()
+		}
+		defer w.stopMovers()
+		_, _ = a.mover.Start(moveCtx(ctx), w.kind, w.guest, models.MoveRequest{To: w.nodes[1].n.id})
+		w.settle(t)
+		w.onA(t, "restarted")
+	})
+	// A leave row left by a skep-api that stopped mid-move, and a state
+	// that is not current: nothing is cancelled, converted or started
+	// until the state is current; then the move aborts and the guest runs
+	// on A again.
+	t.Run("no cancel from a state not current", func(t *testing.T) {
+		w := scenario(t)
+		a := w.nodes[0]
+		raw, _ := json.Marshal(map[string]any{"guest_id": w.guest, "move_id": "c0000000-0000-4000-8000-0000000000c1", "phase": "started",
+			"to": w.nodes[1].n.id, "was_running": true})
+		if _, err := (modelHA{a}).Write(moveCtx(ctx), haapi.WriteRequest{Type: clusterstate.TypeGuestMoving, OpID: "s1", Actor: "user:andy", Data: raw}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := (modelAgent{a}).SubmitMove(ctx, models.TaskGuestLeave, models.GuestMoveRequest{Kind: w.kind, GuestID: w.guest,
+			MoveID: "c0000000-0000-4000-8000-0000000000c1", ClusterID: modelCluster}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := (modelAgent{a}).Stop(ctx, w.kind, w.guest, false); err != nil {
+			t.Fatal(err)
+		}
+		// The last copy: the row has a base, so a converter would act.
+		if tk, err := (modelRelay{a}).RunMove(ctx, w.kind, w.guest, "c0000000-0000-4000-8000-0000000000c1"); err != nil || a.tasks[tk.ID].Status != models.TaskSucceeded {
+			t.Fatalf("copy: %v %+v", err, a.tasks[tk.ID])
+		}
+		if rows, _ := a.n.svc.Rows(ctx); len(rows) != 1 || rows[0].Base == "" {
+			t.Fatalf("the row has no base: %+v", rows)
+		}
+		w.notCurrent = true
+		armed, mu := true, &sync.Mutex{}
+		a.mover = guestmover.New(guestmover.Options{HA: modelHA{a}, Agent: countingAgent{modelAgent{a}, t, &armed, mu}, Relay: modelRelay{a},
+			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), RetryEvery: 3 * time.Millisecond, StallAfter: time.Hour,
+			PollWait: 10 * time.Millisecond, Poll: time.Millisecond})
+		actx, cancel := context.WithCancel(ctx)
+		a.stop, a.done = cancel, make(chan struct{})
+		go func() { defer close(a.done); a.mover.Follow(actx) }()
+		w.nodes[1].startMover()
+		defer w.stopMovers()
+		time.Sleep(300 * time.Millisecond)
+		if _, has, _ := a.n.moves.Get(ctx, w.guest); !has {
+			t.Fatal("the leave row went while the state was not current")
+		}
+		mu.Lock()
+		armed = false
+		mu.Unlock()
+		w.mu.Lock()
+		w.notCurrent = false
+		w.mu.Unlock()
+		w.settle(t)
+		w.onA(t, "restarted")
+	})
+}
+
+// Two reads in flight at once can come back out of order: an answer older
+// than one the mover has seen is never acted on. Here A's read right after
+// its guest.owner applied answers the state from before the move began
+// (owner A, no move): it must not take that for an abort that won.
+func TestMoveOlderAnswer(t *testing.T) {
+	ctx := context.Background()
+	w := scenario(t)
+	a := w.nodes[0]
+	before := modelHA{a}.answer()
+	w.stale = map[string]*haapi.Answer{}
+	w.hook = func(typ string, _ json.RawMessage) {
+		if typ == clusterstate.TypeGuestOwner {
+			w.mu.Lock()
+			w.stale["a"] = &before
+			w.hook = nil
+			w.mu.Unlock()
+		}
+	}
+	for _, mn := range w.nodes {
+		mn.startMover()
+	}
+	defer w.stopMovers()
+	if _, err := a.mover.Start(moveCtx(ctx), w.kind, w.guest, models.MoveRequest{To: w.nodes[1].n.id}); err != nil {
+		t.Fatal(err)
+	}
+	w.settle(t)
+	w.end(true, true)
+	if f := w.failure(); f != "" {
+		t.Fatal(f)
+	}
+	if g, _ := w.m.GuestByID(w.guest); g.Owner != w.nodes[1].n.id {
+		t.Fatal("the guest did not move")
+	}
+}
+
+// A's skep-api restarts after B's activation, before A converted, and its
+// first answer still shows the move under way: it takes the move up, its
+// abort loses to the owner change, and it converts with the base of its
+// agent's leave row (the activation that carried the base is gone).
+func TestMoveTakenUpAfterTheActivation(t *testing.T) {
+	ctx := context.Background()
+	w := scenario(t)
+	a := w.nodes[0]
+	var during haapi.Answer
+	w.stale = map[string]*haapi.Answer{}
+	w.refuseTask = map[string]int{models.TaskGuestToReplica: 1 << 30}
+	w.hook = func(typ string, data json.RawMessage) {
+		switch {
+		case typ == clusterstate.TypeGuestMoving && strings.Contains(string(data), `"started"`):
+			w.mu.Lock()
+			during = modelHA{a}.answer()
+			w.mu.Unlock()
+		case typ == clusterstate.TypeGuestActivated:
+			w.mu.Lock()
+			w.hook = nil
+			w.mu.Unlock()
+			go func() {
+				a.stopMover()
+				w.mu.Lock()
+				w.refuseTask = nil
+				w.stale["a"] = &during
+				w.mu.Unlock()
+				a.startMover()
+			}()
+		}
+	}
+	for _, mn := range w.nodes {
+		mn.startMover()
+	}
+	defer w.stopMovers()
+	if _, err := a.mover.Start(moveCtx(ctx), w.kind, w.guest, models.MoveRequest{To: w.nodes[1].n.id}); err != nil {
+		t.Fatal(err)
+	}
+	w.settle(t)
+	w.end(true, true)
+	if f := w.failure(); f != "" {
+		t.Fatal(f)
+	}
+}

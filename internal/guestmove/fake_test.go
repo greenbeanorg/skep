@@ -525,6 +525,18 @@ func newNode(t *testing.T, name string) *node {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE fake_guests (id TEXT PRIMARY KEY, kind TEXT NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
+	return nodeOn(t, name, db)
+}
+
+// nodeOn is a node on an open database whose rows of a move, replicas and
+// guests are wiped: a fresh disk and service, the same node ID.
+func nodeOn(t *testing.T, name string, db *sql.DB) *node {
+	ctx := context.Background()
+	for _, table := range []string{"guest_moves", "replicas", "fake_guests"} {
+		if _, err := db.ExecContext(ctx, "DELETE FROM "+table); err != nil {
+			t.Fatal(err)
+		}
+	}
 	nodeID, err := database.EnsureLocalNode(ctx, db, name)
 	if err != nil {
 		t.Fatal(err)
