@@ -83,7 +83,9 @@
   (`node.state_backup`) and its part of the health check `backup`, from
   the step's fixed decisions D1 to D34. The passages it changes are
   marked "Amended (amendment 7)".
-- **Amendment 8 (2026-12-15)** is **Proposed**: step 9a-4 as built, the
+- **Amendment 8 (2026-12-15)** is **Accepted** (Andy, 2026-12-19, by
+  sending the prompt of the step's merge run, with the review's fixes of
+  section 4): step 9a-4 as built, the
   web pages of 9a (replication and backups on a guest's page, the page
   "Backups and replicas") and one field of `GET …/backup-job`,
   `schedule.last_refusal`, from the step's fixed decisions D1 to D24.
@@ -3976,9 +3978,12 @@ facts R6: the replication setting's write does not repeat on
 `outcome_unknown`, while the job's write (D24) repeats as the user copy
 does.
 
-## Amendment 8 (2026-12-15, Proposed)
+## Amendment 8 (2026-12-15, Accepted)
 
-**Status: Proposed.** Written with the build of step 9a-4, the web pages
+**Status: Accepted** (Andy, 2026-12-19, by sending the prompt of the
+step's merge run, with the review's fixes of section 4 and the build
+run's three decisions for review as section 4 gives them). Written with
+the build of step 9a-4, the web pages
 of 9a, from the step's fixed decisions D1 to D24 (the review chat's
 choices, which Andy approved by sending the step's prompt). The facts it
 rests on are in [9a4-facts-20261215.md](0014-evidence/9a4-facts-20261215.md)
