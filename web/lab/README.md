@@ -94,6 +94,28 @@ three nodes. It leaves in place: `w4-j1` (stopped, replicated to star,
 keep 2, one set-aside copy) and `w4-v1` (keep 1) with their files. Run it
 only when all of that is approved.
 
+`fixes.lab.ts` checks step 9a-4's review fixes (ADR 0014 amendment 8,
+"The review's fixes") on what `backup.lab.ts` leaves, cases X1 to X3,
+each a single pass, one login to smith:
+
+- **X1** on `w4-j1`'s page: the Replication card names star, 15 minutes,
+  "replica ready" and "(an incremental copy)"; **Replicate now** once,
+  its task followed to success; "Last copy" then says "incremental copy"
+  and "succeeded"; the API's `last_run` is `increment`, `succeeded`;
+  star's replica of `w4-j1` is "in use" with no discard.
+- **X2** the texts: `w4-v1`'s "newest 1 backup file", `w4-j1`'s "newest
+  2 backup files" and its template "none"; langrishe's directory line
+  ("is in order", "Checked", no "))"), its notice "Set-aside copies" with
+  the agent's words and a time in UTC, the set-aside row's name on one
+  line; no notice on smith; "No containers on smith…".
+- **X3** `w4-j1`'s Usage card opened on smith: its text, the browser's
+  console, its failed requests and its `metrics` answers are recorded; it
+  must show the jail's disk use, not "cannot be reached".
+
+It changes nothing but the one copy of X1, and stops when a backup file,
+set-aside copy or replica held before is gone, or one is added. Run it
+only when "Replicate now" on `w4-j1` is approved.
+
 ## What it needs
 
 - ssh as `aba` to the three hosts with passwordless `sudo` (the status
@@ -131,6 +153,7 @@ and node before any guest exists, backup after the guests are made):
 ```sh
 web/lab/run.sh cluster.lab.ts node.lab.ts
 web/lab/run.sh backup.lab.ts
+web/lab/run.sh fixes.lab.ts
 ```
 
 One file:
