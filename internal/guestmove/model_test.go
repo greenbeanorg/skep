@@ -70,6 +70,8 @@ type world struct {
 	refuseTask map[string]int
 	// pending is the entries delayed in flight.
 	pending sync.WaitGroup
+	// poll is the movers' PollWait: 10 ms unless a scenario sets it.
+	poll time.Duration
 }
 
 func (w *world) note(format string, args ...any) {
@@ -129,6 +131,15 @@ func (w *world) delayed(p float64) (time.Duration, bool) {
 	}
 	w.pending.Add(1)
 	return time.Duration(w.rng.Intn(20)) * time.Millisecond, true
+}
+
+func (w *world) pollWait() time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.poll == 0 {
+		return 10 * time.Millisecond
+	}
+	return w.poll
 }
 
 func (w *world) intn(n int) int {
@@ -229,6 +240,12 @@ func (h modelHA) answer() haapi.Answer {
 
 func (h modelHA) Read(ctx context.Context, after uint64, wait time.Duration) (haapi.Answer, error) {
 	w := h.mn.w
+	// skep-cluster's handler takes whole seconds from 0 to haapi.MaxWait
+	// and refuses more (D38: the fake refuses what the real peer does).
+	if wait < 0 || wait/time.Second*time.Second > haapi.MaxWait {
+		w.fail("ha-read was asked to wait %v, more than skep-cluster allows", wait)
+		return haapi.Answer{}, &haapi.Error{HTTPStatus: 400, Code: "invalid_request", Message: "wait a number of seconds from 0 to 5"}
+	}
 	if w.roll(0.03) {
 		return haapi.Answer{}, haapi.ErrNoAnswer
 	}
@@ -577,7 +594,7 @@ func (mn *mnode) startMover() {
 	mn.w.note("%s mover start", mn.name)
 	mn.mover = guestmover.New(guestmover.Options{HA: modelHA{mn}, Agent: modelAgent{mn}, Relay: modelRelay{mn},
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), RetryEvery: 3 * time.Millisecond, StallAfter: time.Hour,
-		PollWait: 10 * time.Millisecond, Poll: time.Millisecond})
+		PollWait: mn.w.pollWait(), Poll: time.Millisecond})
 	ctx, cancel := context.WithCancel(context.Background())
 	mn.stop, mn.done = cancel, make(chan struct{})
 	go func(m *guestmover.Mover, done chan struct{}) { defer close(done); m.Follow(ctx) }(mn.mover, mn.done)
@@ -1220,6 +1237,36 @@ func TestMoveUnknownAndRestart(t *testing.T) {
 // than one the mover has seen is never acted on. Here A's read right after
 // its guest.owner applied answers the state from before the move began
 // (owner A, no move): it must not take that for an abort that won.
+// The movers with skep-api's own ha-read wait (guestmover.PollWait, and a
+// longer one asked, which New brings down to it): the fake refuses a wait
+// skep-cluster refuses, so a wait above haapi.MaxWait fails here as it
+// did on the lab, where every long-poll read was refused and the move
+// stalled at marking.
+func TestMoveWithProductionPollWait(t *testing.T) {
+	for _, asked := range []time.Duration{guestmover.PollWait, 10 * time.Second} {
+		t.Run(asked.String(), func(t *testing.T) {
+			ctx := context.Background()
+			w := scenario(t)
+			w.poll = asked
+			for _, mn := range w.nodes {
+				mn.startMover()
+			}
+			defer w.stopMovers()
+			if _, err := w.nodes[0].mover.Start(moveCtx(ctx), w.kind, w.guest, models.MoveRequest{To: w.nodes[1].n.id}); err != nil {
+				t.Fatal(err)
+			}
+			w.settle(t)
+			w.end(true, true)
+			if f := w.failure(); f != "" {
+				t.Fatal(f)
+			}
+			if s, _ := w.m.GuestSettings(w.guest); s.LastMove == nil || s.LastMove.Result != clusterstate.MoveCompleted {
+				t.Fatalf("the move did not complete: %+v", s.LastMove)
+			}
+		})
+	}
+}
+
 func TestMoveOlderAnswer(t *testing.T) {
 	ctx := context.Background()
 	w := scenario(t)

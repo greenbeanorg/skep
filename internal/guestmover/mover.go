@@ -85,7 +85,9 @@ type Options struct {
 const (
 	RetryEvery = 30 * time.Second
 	StallAfter = 10 * time.Minute
-	PollWait   = 10 * time.Second
+	// PollWait is skep-cluster's longest ha-read wait: a longer one is
+	// refused (400), so every long-poll read would fail.
+	PollWait = haapi.MaxWait
 )
 
 // Mover is the planned moves of one skep-api.
@@ -135,7 +137,7 @@ func New(o Options) *Mover {
 	if o.StallAfter <= 0 {
 		o.StallAfter = StallAfter
 	}
-	if o.PollWait <= 0 {
+	if o.PollWait <= 0 || o.PollWait > haapi.MaxWait {
 		o.PollWait = PollWait
 	}
 	if o.Poll <= 0 {
