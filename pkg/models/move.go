@@ -1,0 +1,145 @@
+package models
+
+import "time"
+
+// A planned move of a guest to its replication target (ADR 0014 B11,
+// amendment 9).
+
+// States of an agent's move row (D9).
+const (
+	// MoveLeaving: the guest is still this node's and may run; it cannot
+	// be started, changed, backed up, snapshotted or deleted.
+	MoveLeaving = "leaving"
+	// MoveActivating: the replica is being made the guest (on the new
+	// owner).
+	MoveActivating = "activating"
+	// MoveConverting: the guest is being made a replica (on the old owner).
+	MoveConverting = "converting"
+)
+
+// Task types of a move (D11).
+const (
+	TaskGuestLeave       = "guest.leave"
+	TaskGuestLeaveCancel = "guest.leave.cancel"
+	TaskGuestActivate    = "guest.activate"
+	TaskGuestToReplica   = "guest.to_replica"
+)
+
+// GuestMoving is what a guest's list and read say while the agent holds a
+// move row of it.
+type GuestMoving struct {
+	State  string `json:"state"`
+	MoveID string `json:"move_id"`
+}
+
+// Error codes of a move (D29, D17).
+const (
+	CodeMoveRefused       = "move_refused"
+	CodeActivationRefused = "activation_refused"
+)
+
+// Reasons of move_refused, activation_refused and of a gate's
+// resource_busy (D10, D12, D17, D23, D29).
+const (
+	ReasonMoving          = "moving"
+	ReasonActivating      = "activating"
+	ReasonReplicaPool     = "replica_pool"
+	ReasonHasSnapshots    = "has_snapshots"
+	ReasonNotTarget       = "not_target"
+	ReasonFullCopyNeeded  = "full_copy_needed"
+	ReasonTooLate         = "too_late"
+	ReasonNoMove          = "no_move"
+	ReasonNotReady        = "not_ready"
+	ReasonInterfaceInUse  = "interface_in_use"
+	ReasonNameInUse       = "name_in_use"
+	ReasonPlaceTaken      = "place_taken"
+	ReasonFirmwareMissing = "firmware_missing"
+	ReasonBhyve           = "bhyve_unavailable"
+	ReasonQuarantined     = "quarantined"
+	ReasonFailed          = "failed"
+	ReasonReplicaPresent  = "replica_present"
+	ReasonWrongBase       = "wrong_base"
+	ReasonConverting      = "converting"
+	ReasonQuorum          = "no_quorum"
+)
+
+// MoveRefused is a move_refused refusal (409).
+func MoveRefused(reason, msg string, details map[string]any) *Error {
+	d := map[string]any{"reason": reason}
+	for k, v := range details {
+		d[k] = v
+	}
+	return &Error{Code: CodeMoveRefused, Message: msg, Details: d}
+}
+
+// ActivationRefused is an activation_refused refusal (409).
+func ActivationRefused(reason, msg string, details map[string]any) *Error {
+	d := map[string]any{"reason": reason}
+	for k, v := range details {
+		d[k] = v
+	}
+	return &Error{Code: CodeActivationRefused, Message: msg, Details: d}
+}
+
+// MoveBusy is the gate's resource_busy refusal of a task on a moving
+// guest (D10).
+func MoveBusy(kind, id, state, moveID string) *Error {
+	return &Error{Code: CodeResourceBusy,
+		Message: "the " + kind + " " + id + " is moving (" + state + "); it cannot be started, changed, backed up, snapshotted or deleted until the move has ended",
+		Details: map[string]any{"reason": ReasonMoving, "move_id": moveID, "state": state}}
+}
+
+// MoveCheck is the answer of a move's check on the old owner (D12).
+type MoveCheck struct {
+	GuestID            string   `json:"guest_id"`
+	Kind               string   `json:"kind"`
+	Running            bool     `json:"running"`
+	MediaDropped       []string `json:"media_dropped"`
+	SnapshotsDiscarded int      `json:"snapshots_discarded"`
+	Snapshots          []string `json:"snapshots"`
+}
+
+// GuestMoveRequest is the body of a move's agent tasks and checks (D11).
+type GuestMoveRequest struct {
+	Kind    string `json:"kind"`
+	GuestID string `json:"guest_id"`
+	MoveID  string `json:"move_id"`
+	// ClusterID is the cluster the move belongs to (guest.leave, D27).
+	ClusterID string `json:"cluster_id,omitempty"`
+	// DiscardSnapshots: the operator agreed that the guest's snapshots
+	// other than Skep's replication snapshots are destroyed (D12).
+	DiscardSnapshots bool `json:"discard_snapshots,omitempty"`
+	// Base is the final replication snapshot's name (guest.to_replica,
+	// guest.activate, the activation check).
+	Base string `json:"base,omitempty"`
+}
+
+// GuestMoveResult is a move task's result.
+type GuestMoveResult struct {
+	GuestID      string   `json:"guest_id"`
+	Kind         string   `json:"kind"`
+	MoveID       string   `json:"move_id"`
+	State        string   `json:"state,omitempty"`
+	WasRunning   bool     `json:"was_running"`
+	Changed      bool     `json:"changed"`
+	MediaDropped []string `json:"media_dropped,omitempty"`
+	// TemplateID and ClonedFrom are what the guest came from on its old
+	// owner; neither is kept on the new one (D16).
+	TemplateID         string `json:"template_id,omitempty"`
+	ClonedFrom         string `json:"cloned_from,omitempty"`
+	SnapshotsDiscarded int    `json:"snapshots_discarded,omitempty"`
+}
+
+// GuestMoveRow is an agent's move row as its list gives it (health, D33).
+type GuestMoveRow struct {
+	GuestID   string    `json:"guest_id"`
+	Kind      string    `json:"kind"`
+	State     string    `json:"state"`
+	MoveID    string    `json:"move_id"`
+	ClusterID string    `json:"cluster_id"`
+	Since     time.Time `json:"since"`
+	// Running says whether a task of the move is running now.
+	Running bool `json:"running"`
+	// Problem names why the start sweep could not finish it, or "".
+	Problem string `json:"problem,omitempty"`
+}

@@ -278,7 +278,7 @@ func runServer(ctx context.Context, args []string, e env) error {
 	members := memberapi.NewClient(cfg.ClusterSocket)
 	inventory := guestinv.New(guestapi.NewClient(cfg.ClusterSocket), log)
 	reconciler := guestinv.NewReconciler(guestinv.ReconcilerOptions{
-		Agent: agent, Inventory: inventory, Quorum: ucopy.Quorum, Logger: log,
+		Agent: agent, Inventory: inventory, HA: haapi.NewClient(cfg.ClusterSocket), Quorum: ucopy.Quorum, Logger: log,
 		NodeID: func(ctx context.Context) (string, error) {
 			v, err := members.Status(ctx)
 			return v.NodeID, err
