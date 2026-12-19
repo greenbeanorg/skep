@@ -58,7 +58,8 @@ func (s *state) applyBackupJob(e Entry) (change, error) {
 	if equalBackupJob(cur.BackupJob, next) {
 		return change{unchanged: true}, nil
 	}
-	out := GuestSettings{GuestID: d.GuestID, Replication: cur.Replication, ReplicaReady: cur.ReplicaReady, BackupJob: next}
+	out := cur
+	out.GuestID, out.BackupJob = d.GuestID, next
 	s.setSettings(out)
 	return change{}, nil
 }

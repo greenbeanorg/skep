@@ -37,6 +37,11 @@ const MaxWait = 5 * time.Second
 // a name no username can have.
 const ActorReplication = "skep:replication"
 
+// ActorMove is the actor of a planned move's entries that Skep writes by
+// itself (step 9b-1a, D7): guest.owner, guest.activated, guest.moving
+// ended completed, and an abort that no user asked for.
+const ActorMove = "skep:move"
+
 // Guest is one guest of an ha-read answer.
 type Guest struct {
 	ID    string `json:"id"`
@@ -51,7 +56,16 @@ type Guest struct {
 	// A skep-api of an earlier build ignores it (the client decodes
 	// leniently).
 	BackupJob *clusterstate.BackupJob `json:"backup_job"`
+	// Moving, Activation and LastMove are a planned move's (step 9b-1a,
+	// D7): the move under way, the activation pending on the new owner,
+	// and the last move. Nil when there is none.
+	Moving     *clusterstate.Moving     `json:"moving"`
+	Activation *clusterstate.Activation `json:"activation"`
+	LastMove   *clusterstate.LastMove   `json:"last_move"`
 }
+
+// Busy reports whether the guest is moving or its activation is pending.
+func (g Guest) Busy() bool { return g.Moving != nil || g.Activation != nil }
 
 // Ready returns what target last said of its replica, and whether it said
 // anything.
@@ -114,6 +128,44 @@ type BackupJobData struct {
 	Keep    int64  `json:"keep"`
 }
 
+// MovingData is the data of a guest.moving write (step 9b-1a, D1): the
+// origin is the writer's node.
+type MovingData struct {
+	GuestID    string `json:"guest_id"`
+	MoveID     string `json:"move_id"`
+	Phase      string `json:"phase"`
+	To         string `json:"to,omitempty"`
+	WasRunning bool   `json:"was_running,omitempty"`
+	Result     string `json:"result,omitempty"`
+	Detail     string `json:"detail,omitempty"`
+}
+
+// OwnerData is the data of a guest.owner write (D2): from is the writer's
+// node, never the body's.
+type OwnerData struct {
+	GuestID string `json:"guest_id"`
+	To      string `json:"to"`
+	Reason  string `json:"reason"`
+	MoveID  string `json:"move_id"`
+	Base    string `json:"base"`
+}
+
+// ActivatedData is the data of a guest.activated write (D3).
+type ActivatedData struct {
+	GuestID string `json:"guest_id"`
+	MoveID  string `json:"move_id"`
+}
+
+// IsWriteType reports whether ha-write takes entries of typ.
+func IsWriteType(typ string) bool {
+	switch typ {
+	case clusterstate.TypeGuestReplication, clusterstate.TypeGuestReplicaReady, clusterstate.TypeGuestBackupJob,
+		clusterstate.TypeGuestMoving, clusterstate.TypeGuestOwner, clusterstate.TypeGuestActivated:
+		return true
+	}
+	return false
+}
+
 // WriteRequest is ha-write's body (D2). It names no origin and no time.
 type WriteRequest struct {
 	Type      string          `json:"type"`
@@ -159,8 +211,35 @@ func ValidActor(typ, actor string) bool {
 		return userActorRE.MatchString(actor)
 	case clusterstate.TypeGuestReplicaReady:
 		return actor == ActorReplication
+	case clusterstate.TypeGuestMoving:
+		return userActorRE.MatchString(actor) || actor == ActorMove
+	case clusterstate.TypeGuestOwner, clusterstate.TypeGuestActivated:
+		return actor == ActorMove
 	}
 	return false
+}
+
+// ValidMoveActor is D7's rule for guest.moving, which depends on the
+// data: started is user:NAME; ended aborted is user:NAME or skep:move;
+// ended completed is skep:move only. Other types answer ValidActor's.
+func ValidMoveActor(typ, actor string, data json.RawMessage) bool {
+	if !ValidActor(typ, actor) {
+		return false
+	}
+	if typ != clusterstate.TypeGuestMoving {
+		return true
+	}
+	var d MovingData
+	if strict(data, &d) != nil {
+		return false
+	}
+	switch {
+	case d.Phase == clusterstate.MovePhaseStarted:
+		return userActorRE.MatchString(actor)
+	case d.Phase == clusterstate.MovePhaseEnded && d.Result == clusterstate.MoveCompleted:
+		return actor == ActorMove
+	}
+	return true
 }
 
 // ValidOpID is the caller's part of an operation ID.
@@ -203,6 +282,24 @@ func Entry(typ string, data json.RawMessage, node string) (any, error) {
 			return nil, err
 		}
 		return clusterstate.GuestBackupJob{GuestID: d.GuestID, Enabled: d.Enabled, Keep: d.Keep}, nil
+	case clusterstate.TypeGuestMoving:
+		var d MovingData
+		if err := strict(data, &d); err != nil {
+			return nil, err
+		}
+		return clusterstate.GuestMoving(d), nil
+	case clusterstate.TypeGuestOwner:
+		var d OwnerData
+		if err := strict(data, &d); err != nil {
+			return nil, err
+		}
+		return clusterstate.GuestOwner{GuestID: d.GuestID, From: node, To: d.To, Reason: d.Reason, MoveID: d.MoveID, Base: d.Base}, nil
+	case clusterstate.TypeGuestActivated:
+		var d ActivatedData
+		if err := strict(data, &d); err != nil {
+			return nil, err
+		}
+		return clusterstate.GuestActivated(d), nil
 	}
 	return nil, errors.New("not a level-2 guest entry type")
 }

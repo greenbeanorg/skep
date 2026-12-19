@@ -80,7 +80,8 @@ func (s *Service) HARead(ctx context.Context, after uint64, wait time.Duration) 
 	}
 	for _, g := range ha.Guests {
 		a.Guests = append(a.Guests, haapi.Guest{ID: g.Guest.ID, Kind: g.Guest.Kind, Name: g.Guest.Name, Owner: g.Guest.Owner,
-			Replication: g.Settings.Replication, ReplicaReady: g.Settings.ReplicaReady, BackupJob: g.Settings.BackupJob})
+			Replication: g.Settings.Replication, ReplicaReady: g.Settings.ReplicaReady, BackupJob: g.Settings.BackupJob,
+			Moving: g.Settings.Moving, Activation: g.Settings.Activation, LastMove: g.Settings.LastMove})
 	}
 	return a, nil
 }
@@ -118,11 +119,12 @@ func (s *Service) HAWrite(ctx context.Context, req haapi.WriteRequest) (haapi.Wr
 // checkHAWrite is D2's and D3's form: one of the three types, an
 // operation ID, the actor its type allows, data.
 func checkHAWrite(req haapi.WriteRequest) error {
-	if (req.Type != clusterstate.TypeGuestReplication && req.Type != clusterstate.TypeGuestReplicaReady &&
-		req.Type != clusterstate.TypeGuestBackupJob) ||
-		!haapi.ValidOpID(req.OpID) || !haapi.ValidActor(req.Type, req.Actor) || len(req.RequestID) > 128 || len(req.Data) == 0 {
+	if !haapi.IsWriteType(req.Type) || !haapi.ValidOpID(req.OpID) || len(req.RequestID) > 128 || len(req.Data) == 0 ||
+		!haapi.ValidMoveActor(req.Type, req.Actor, req.Data) {
 		return &localapi.OpError{HTTPStatus: http.StatusBadRequest, Code: raftnet.CodeInvalidRequest,
-			Message: "ha-write needs guest.replication or guest.backup_job (actor user:NAME) or guest.replica_ready (actor skep:replication), an operation ID and data; nothing was written"}
+			Message: "ha-write needs guest.replication or guest.backup_job (actor user:NAME), guest.replica_ready (actor skep:replication), " +
+				"or a move's guest.moving (started by user:NAME, aborted by user:NAME or skep:move, completed by skep:move), " +
+				"guest.owner or guest.activated (skep:move), an operation ID and data; nothing was written"}
 	}
 	return nil
 }

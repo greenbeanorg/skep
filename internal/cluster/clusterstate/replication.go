@@ -69,15 +69,27 @@ type GuestSettings struct {
 	ReplicaReady []ReplicaReady `json:"replica_ready,omitempty"`
 	// BackupJob is the daily backup job (step 9a-3c, D2), nil when off.
 	BackupJob *BackupJob `json:"backup_job,omitempty"`
+	// Moving, Activation and LastMove are a planned move's (step 9b-1a,
+	// D4): the move under way, the activation pending on the new owner,
+	// and the last move's outcome.
+	Moving     *Moving     `json:"moving,omitempty"`
+	Activation *Activation `json:"activation,omitempty"`
+	LastMove   *LastMove   `json:"last_move,omitempty"`
 }
 
 func (g GuestSettings) empty() bool {
-	return g.Replication == nil && len(g.ReplicaReady) == 0 && g.BackupJob == nil
+	return g.Replication == nil && len(g.ReplicaReady) == 0 && g.BackupJob == nil && g.Moving == nil && g.Activation == nil &&
+		g.LastMove == nil
 }
 
 // isLevelTwoGuestType reports whether typ is one of level 2's guest types.
 func isLevelTwoGuestType(typ string) bool {
-	return typ == TypeGuestReplication || typ == TypeGuestReplicaReady || typ == TypeGuestBackupJob
+	return typ == TypeGuestReplication || typ == TypeGuestReplicaReady || typ == TypeGuestBackupJob || isMoveType(typ)
+}
+
+// isMoveType reports whether typ is one of a planned move's types.
+func isMoveType(typ string) bool {
+	return typ == TypeGuestMoving || typ == TypeGuestOwner || typ == TypeGuestActivated
 }
 
 // bridgeNameRE is an interface name as the agent's configuration accepts it
@@ -91,7 +103,7 @@ const maxMissingBridges = 64
 // guest.backup_job version 1 by ADR 0014 B9's rules. The writer's node is
 // the entry's origin. Nothing else in the state changes: each rule keeps
 // the parts of a guest's settings it does not set.
-func (s *state) applyLevelTwoGuest(e Entry) (change, error) {
+func (s *state) applyLevelTwoGuest(e Entry, index uint64) (change, error) {
 	if s.settings == nil {
 		s.settings = map[string]GuestSettings{}
 	}
@@ -100,6 +112,12 @@ func (s *state) applyLevelTwoGuest(e Entry) (change, error) {
 		return s.applyReplication(e)
 	case TypeGuestBackupJob:
 		return s.applyBackupJob(e)
+	case TypeGuestMoving:
+		return s.applyMoving(e, index)
+	case TypeGuestOwner:
+		return s.applyOwner(e, index)
+	case TypeGuestActivated:
+		return s.applyActivated(e)
 	}
 	return s.applyReplicaReady(e)
 }
@@ -130,12 +148,18 @@ func (s *state) applyReplication(e Entry) (change, error) {
 	default:
 		next = &Replication{Target: d.Target, IntervalS: d.IntervalS}
 	}
-	// No move exists before step 9b: B9's "the guest is not moving" holds.
+	// B9: refused while the guest is moving or its activation is pending
+	// (step 9b-1a, D5). No such state exists at level 1.
 	cur := s.settings[d.GuestID]
+	if cur.Busy() {
+		return change{}, refuse(CodeMoving, "the guest %s is moving or its activation is pending; change its replication when the move has ended", d.GuestID)
+	}
 	if (cur.Replication == nil && next == nil) || (cur.Replication != nil && next != nil && *cur.Replication == *next) {
 		return change{unchanged: true}, nil
 	}
-	out := GuestSettings{GuestID: d.GuestID, Replication: next, BackupJob: cur.BackupJob}
+	// Each rule copies the present value and changes its own part (D4).
+	out := cur
+	out.GuestID, out.Replication, out.ReplicaReady = d.GuestID, next, nil
 	oldTarget, newTarget := "", ""
 	if cur.Replication != nil {
 		oldTarget = cur.Replication.Target
@@ -178,7 +202,8 @@ func (s *state) applyReplicaReady(e Entry) (change, error) {
 	if len(rec.MissingBridges) == 0 {
 		rec.MissingBridges = nil
 	}
-	out := GuestSettings{GuestID: d.GuestID, Replication: cur.Replication, BackupJob: cur.BackupJob}
+	out := cur
+	out.GuestID, out.ReplicaReady = d.GuestID, nil
 	for _, r := range cur.ReplicaReady {
 		if r.Target != d.Target {
 			out.ReplicaReady = append(out.ReplicaReady, r)
@@ -216,7 +241,8 @@ func (s *state) forgetSettings(guestID string) {
 func (s *state) forgetTarget(nodeID string) {
 	for _, id := range slices.Sorted(maps.Keys(s.settings)) {
 		cur := s.settings[id]
-		out := GuestSettings{GuestID: id, Replication: cur.Replication, BackupJob: cur.BackupJob}
+		out := cur
+		out.GuestID, out.ReplicaReady = id, nil
 		if cur.Replication != nil && cur.Replication.Target == nodeID {
 			out.Replication = nil
 		}
@@ -267,10 +293,16 @@ func (s state) describeLevelTwoGuest(e Entry) (a AuditEntry) {
 func settingsEqual(a, b map[string]GuestSettings) bool {
 	return maps.EqualFunc(a, b, func(x, y GuestSettings) bool {
 		return x.GuestID == y.GuestID && equalReplication(x.Replication, y.Replication) && equalBackupJob(x.BackupJob, y.BackupJob) &&
+			equalPtr(x.Moving, y.Moving) && equalPtr(x.Activation, y.Activation) && equalPtr(x.LastMove, y.LastMove) &&
 			slices.EqualFunc(x.ReplicaReady, y.ReplicaReady, func(p, q ReplicaReady) bool {
 				return p.Target == q.Target && p.Ready == q.Ready && p.Base == q.Base && slices.Equal(p.MissingBridges, q.MissingBridges)
 			})
 	})
+}
+
+// equalPtr compares two optional values of a comparable struct.
+func equalPtr[T comparable](a, b *T) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
 }
 
 func equalReplication(a, b *Replication) bool {
