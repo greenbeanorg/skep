@@ -555,6 +555,23 @@ func (s *ContainerStore) ReplaceTx(ctx context.Context, tx *sql.Tx, nodeID strin
 }
 
 // Delete removes a container's row and, by trigger, its snapshot rows.
+// DeleteTx deletes a container's row in tx (a move's last transaction on
+// the old owner); its NICs go by cascade, its snapshot rows by trigger.
+func (s *ContainerStore) DeleteTx(ctx context.Context, tx *sql.Tx, id string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM containers WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("database: delete container: %w", err)
+	}
+	return nil
+}
+
+// ProvisionTx marks a container provisioned in tx (a move's activation).
+func (s *ContainerStore) ProvisionTx(ctx context.Context, tx *sql.Tx, id string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE containers SET provisioned = 1 WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("database: mark container provisioned: %w", err)
+	}
+	return nil
+}
+
 func (s *ContainerStore) Delete(ctx context.Context, id string) error {
 	return s.exec(ctx, "delete container", id, `DELETE FROM containers WHERE id = ?`, id)
 }

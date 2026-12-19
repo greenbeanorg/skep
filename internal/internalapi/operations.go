@@ -43,6 +43,7 @@ const (
 	partEngine     = "engine"
 	partReplicas   = "replication"
 	partBackups    = "backup"
+	partMoves      = "moves"
 )
 
 // Operations is the whole internal API. Every route is registered from
@@ -130,6 +131,16 @@ var Operations = []Operation{
 	// Set-aside copies (ADR 0014 amendment 6): open as the backups are.
 	{"set-aside-list", http.MethodGet, "/set-aside", true, true, partBackups},
 	{"set-aside-discard", http.MethodPost, "/set-aside/{id}/discard", true, true, partBackups},
+
+	// A planned move (ADR 0014 amendment 9, D11, D12, D17): the four tasks
+	// and the two checks, open to root and the API account.
+	{"move-leave", http.MethodPost, "/moves/leave", true, true, partMoves},
+	{"move-leave-cancel", http.MethodPost, "/moves/leave-cancel", true, true, partMoves},
+	{"move-activate", http.MethodPost, "/moves/activate", true, true, partMoves},
+	{"move-to-replica", http.MethodPost, "/moves/to-replica", true, true, partMoves},
+	{"move-check", http.MethodPost, "/moves/check", true, true, partMoves},
+	{"moves-list", http.MethodGet, "/moves", true, true, partMoves},
+	{"replica-activation-check", http.MethodPost, "/replicas/{id}/activation-check", true, true, partMoves},
 }
 
 // EngineBackend is the task engine's drain, its maintenance mode and its

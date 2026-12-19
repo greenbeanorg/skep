@@ -182,6 +182,11 @@ func (s *Service) runReplicate(ctx context.Context, task tasks.Task, report task
 		if err != nil {
 			return nil, err
 		}
+		if p.MoveID != "" && s.opts.Moves != nil {
+			if err := s.opts.Moves.SetBase(ctx, p.GuestID, p.MoveID, *hdr.Base); err != nil {
+				return nil, err
+			}
+		}
 		return models.ReplicateResult{GuestID: p.GuestID, Mode: mode, Bytes: res, Seconds: time.Since(started).Seconds(),
 			Base: *hdr.Base, Destroyed: destroyed}, nil
 	case outcomeUnknown:

@@ -56,6 +56,9 @@ type Ops struct {
 	// State runs the three programs' db backup for the daily copy of
 	// Skep's own state (step 9a-3c, D12); nil in the development fake.
 	State StateDB
+	// Moves is a planned move's ZFS side (ADR 0014 amendment 9); nil in
+	// the development fake.
+	Moves Moves
 }
 
 // ZFS creates, lists, and destroys the datasets of VMs inside the

@@ -33,6 +33,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/console"
 	"github.com/greenbeanorg/skep/internal/containers"
 	"github.com/greenbeanorg/skep/internal/database"
+	"github.com/greenbeanorg/skep/internal/guestmove"
 	"github.com/greenbeanorg/skep/internal/hardware"
 	"github.com/greenbeanorg/skep/internal/hostops"
 	"github.com/greenbeanorg/skep/internal/hypervisor/bhyve"
@@ -203,6 +204,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// has not settled, before a task exists (amendment 6, review fix G2):
 	// backups is set below, before the engine starts.
 	var backups *backup.Service
+	// A planned move's gate (ADR 0014 amendment 9, D10): moves is set
+	// below, before the engine starts.
+	var moves *guestmove.Service
 	engine, err := tasks.New(tasks.Options{
 		Store:            taskStore,
 		Audit:            database.NewAuditLog(db),
@@ -211,8 +215,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		QueueSize:        cfg.Tasks.QueueSize,
 		Maintenance:      maintenance,
 		MaintenanceStore: maintenanceStore,
-		Gate:             func(ctx context.Context, req tasks.Request) error { return backups.Unsettled(ctx, req) },
-		Logger:           log,
+		Gate: func(ctx context.Context, req tasks.Request) error {
+			if err := backups.Unsettled(ctx, req); err != nil {
+				return err
+			}
+			return moves.Gate(ctx, req)
+		},
+		Logger: log,
 	})
 	if err != nil {
 		return err
@@ -319,6 +328,36 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 	}
 	guards = guestGuards{repl: replicas, backups: backups}
+	// A planned move's agent side (ADR 0014 amendment 9): the intent rows,
+	// the gate, the checks and the four tasks.
+	moves = guestmove.New(guestmove.Options{
+		Engine:   engine,
+		Ops:      host,
+		Store:    database.NewMoveStore(db),
+		Replicas: database.NewReplicaStore(db),
+		Rows: guestmove.StoreRows{DB: db, VMs: database.NewVMStore(db), Containers: database.NewContainerStore(db),
+			NodeID: nodeID, DatasetRoot: cfg.Storage.DatasetRoot},
+		Guests:  guestRows{vms: database.NewVMStore(db), containers: database.NewContainerStore(db)},
+		NodeID:  nodeID,
+		Pool:    cfg.Replication.Pool,
+		Bridges: cfg.Network.Bridges,
+		Running: func(ctx context.Context, kind, id string) (bool, error) {
+			active, _, err := guestActive(ctx, engineBhyve, host, kind, id)
+			return active, err
+		},
+		Busy: backups.MoveBusy,
+		Bhyve: func(ctx context.Context) error {
+			if caps := engineBhyve.Capabilities(ctx); !caps.Available {
+				return errors.New(caps.Reason)
+			}
+			return nil
+		},
+		Logger: log,
+	})
+	if err := moves.Register(); err != nil {
+		return err
+	}
+	replicas.SetMoves(moves)
 	vms, err := vm.New(vm.Options{
 		Console:      consoles,
 		NodeID:       nodeID,
@@ -598,6 +637,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err := replicas.Sweep(ctx); err != nil {
 		log.Error("could not sweep the replicas", "error", err)
 	}
+	// The moves a crash left part way, after the replicas and before the
+	// socket is served (ADR 0014 amendment 9, D20); then once a minute.
+	if err := moves.Sweep(ctx); err != nil {
+		log.Error("could not sweep the moves", "error", err)
+	}
+	go moves.SweepLoop(ctx)
 	// A backup directory inside a mounted dataset of Skep's is refused
 	// (D2); then the scratch of backups and restores a crash left, and the
 	// directory's first check (D3, D10).
@@ -633,6 +678,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Engine:         engine,
 		Replication:    replicas,
 		Backups:        backups,
+		Moves:          moves,
 		APIUIDs:        apiUIDs,
 		RequestTimeout: cfg.Socket.RequestTimeout.Std(),
 		Logger:         log,

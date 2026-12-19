@@ -127,6 +127,23 @@ func nullJSON(v any, isNil bool) (any, error) {
 // PutReplica writes a record whole, in one statement: a state and its base
 // and definition change together (D14).
 func (s *ReplicaStore) PutReplica(ctx context.Context, r ReplicaRecord) error {
+	return putReplica(ctx, s.db, r)
+}
+
+// PutReplicaTx is PutReplica inside tx (a move's last transaction).
+func PutReplicaTx(ctx context.Context, tx *sql.Tx, r ReplicaRecord) error {
+	return putReplica(ctx, tx, r)
+}
+
+// DeleteReplicaTx is DeleteReplica inside tx.
+func DeleteReplicaTx(ctx context.Context, tx *sql.Tx, guestID string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM replicas WHERE guest_id = ?`, guestID); err != nil {
+		return fmt.Errorf("database: delete replica %s: %w", guestID, err)
+	}
+	return nil
+}
+
+func putReplica(ctx context.Context, db execer, r ReplicaRecord) error {
 	base, err := nullJSON(r.Base, r.Base == nil)
 	if err != nil {
 		return err
@@ -150,7 +167,7 @@ func (s *ReplicaStore) PutReplica(ctx context.Context, r ReplicaRecord) error {
 	if !r.ReceivedAt.IsZero() {
 		recvAt = formatTime(r.ReceivedAt)
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO replicas (`+replicaColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err = db.ExecContext(ctx, `INSERT INTO replicas (`+replicaColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (guest_id) DO UPDATE SET kind = excluded.kind, state = excluded.state, base = excluded.base,
 		definition = excluded.definition, mac_addresses = excluded.mac_addresses, pending = excluded.pending,
 		origin_node = excluded.origin_node, received_at = excluded.received_at, bytes = excluded.bytes`,
