@@ -99,9 +99,9 @@ show no data.
 | Cluster | The cluster as this node sees it: members, leader, epoch, feature level, health, clocks, pins, pending admissions, removals and rotations under way, the guest inventory with a duplicate-name badge (every present guest links to its page, whichever node owns it), and maintenance on and off with `cluster:manage`. Admit, withdraw, remove and the feature-level raise are `skepctl cluster` commands. See [the cluster guide](cluster.md#in-the-web-interface) |
 | Nodes | Every member: name, state, voter, maintenance, and the build and health read from that node (a member that cannot answer shows why, and the others are not held back); each links to the node's hardware page: processor, memory, bhyve, QEMU, OpenZFS pools, discovery warnings |
 | Virtual machines | The VM list (state, drift, provisioning); create (one disk, install media, one NIC); a VM's details, power actions, media attach and detach, delete, its serial console, and its snapshots (take, roll back, delete, clone, with the note that a clone is the same guest), and its Replication and Backups cards (below). See [Virtual machines](virtual-machines.md) |
-| Containers | The jail list (state, template, addressing); create from a built template (name, hostname, NICs with DHCP or a static IPv4 address and gateway, nameservers when no NIC uses DHCP, root's SSH key (only for a template with `has_sshd`), the System V IPC and lock-memory options, the limits); a jail's details, start, stop, restart, edit (a stopped jail, `container:write`: hostname, options, and limits at any time; before the first start also NICs, nameservers, and the SSH key; after it only each NIC's bridge), delete, the task's progress and its error with a hint, the console log, its limits, its current use from `/metrics`, and its snapshots (take, roll back with the confirmation to destroy newer ones, delete) and clones, and its Replication and Backups cards (below). Each limit says what it does on FreeBSD: memory is soft (a resident-memory target, not a cap), CPU is approximate, the file-table limit counts descriptor-table slots, locked memory is what `mlock` may lock. Without RACCT (`containers.rctl` false in `GET /system`) the page says so and the RCTL limits are disabled. A clone of a jail with a static address asks for new addressing; one that has started cannot be cloned, and the page says why. See [Jails](jails.md) |
+| Containers | The jail list (state, template, addressing); create from a built template (name, hostname, NICs with DHCP or a static IPv4 address and gateway, nameservers when no NIC uses DHCP, root's SSH key (only for a template with `has_sshd`), the System V IPC and lock-memory options, the limits); a jail's details, start, stop, restart, edit (a stopped jail, `container:write`: hostname, options, and limits at any time; before the first start also NICs, nameservers, and the SSH key; after it only each NIC's bridge), delete, the task's progress and its error with a hint, the console log, its limits, its current use from `/metrics`, and its snapshots (take, roll back with the confirmation to destroy newer ones, delete) and clones, and its Replication and Backups cards (below). Each limit says what it does on FreeBSD: memory is soft (a resident-memory target, not a cap), CPU is approximate, the file-table limit counts descriptor-table slots, locked memory is what `mlock` may lock. Without RACCT (`containers.rctl` false in `GET /system`) the page says so and the RCTL limits are disabled. A clone of a jail with a static address asks for new addressing; one that has started cannot be cloned, and the page says why. A jail restored from a backup, or a clone of one, is tied to no template: its template reads "none". See [Jails](jails.md) |
 | Storage | Each allow-listed pool with its capacity against the `storage_capacity` thresholds and any locked datasets; the current disk, CPU, and memory use of each VM; the dataset inventory with owners. See [Storage](storage.md) |
-| Backups and replicas | For the selected node: its backup directory's state, its backup files (restore as a new guest, or over the original), the set-aside copies it keeps and the replicas it holds (each with its discard), and a notice when one of the health checks `backup`, `backup_jobs`, `set_aside` or `replication` fails. See [below](#replication-backups-and-set-aside-copies) |
+| Backups and replicas | For the selected node: its backup directory's state, its backup files (restore as a new guest, or over the original), the set-aside copies it keeps and the replicas it holds (each with its discard), and a notice when one of the health checks `backup`, `backup_jobs`, `set_aside` or `replication` fails, named "Backup directory", "Daily backups", "Set-aside copies" and "Replication", each with the server's words. See [below](#replication-backups-and-set-aside-copies) |
 | Tasks (under Monitoring) | Task list with a status filter and paging; task detail with its events; cancel (`task:cancel`) |
 | Users and permissions | Users (create, edit, enable and disable, set password, delete), roles and their permissions, the access audit log |
 | Settings | About this node: version and build, the API certificate, session lifetimes, the theme |
@@ -129,9 +129,12 @@ guest's setting (the target node by name and the interval), whether the
 replica on the target is ready (or the bridges it lacks there), the copy
 running now (a link to its task), the last copy and its outcome, the
 last accepted copy and its age, "late", the next copy and whether it is
-full or incremental, or why it waits, the failures in a row, and the
+"a full copy" or "an incremental copy" (the API's `next_mode` is `full`
+or `increment`), or why it waits, the failures in a row, and the
 replica as the target reports it (or why the target could not be
-asked). With `ha:manage` it offers:
+asked). A failed copy's error is said in words, with its code and reason
+after it. Until the target has reported on the replica, the card says
+"nothing yet (the target reports within about half a minute of a copy)". With `ha:manage` it offers:
 
 - **Set up replication** or **Change**: the target is chosen by name
   among the members other than the guest's owner, each marked when it is
@@ -150,13 +153,17 @@ says that nothing was written; a first copy or a clear that could not be
 started is said in the server's words.
 
 **A guest's Backups card** shows its daily backup job ("Daily, keeping
-its newest N backup files", or "No daily backup"), the daily hour in UTC
+its newest N backup files", "its newest 1 backup file", or "No daily
+backup"), the daily hour in UTC
 with your local time beside it, the last daily backup, why the last
 daily backup was refused before it started (see [backups](backups.md#the-daily-backup-job)),
 the next one or why it waits, the failures in a row, and how many of
 this guest's backup files its node's directory holds, with the newest
-one's time and a link to that node's Backups and replicas page. With
-`backup:manage` it offers:
+one's time and a link to that node's Backups and replicas page. A guest
+with no daily backup that was not backed up from the card shows only
+"Its backup files, if any, are on the page Backups and replicas of
+<node>", without reading the node's files. With `backup:manage` it
+offers:
 
 - **Back up now**: the card says how many files keep N leaves, or in the
   server's words why keep N is not applied, and when the task ends what
@@ -178,12 +185,12 @@ an action, and on **Reload**.
 
 - *Backup files*: first the directory's state (not configured, naming
   `backup.directory` in `agent.json`; or the last check's problem and
-  when; or in order). Then the files, newest first: the guest's name
+  when; or "The backup directory … is in order. Checked <time>."). Then the files, newest first: the guest's name
   and kind, when, the size, the node it was made on, the path, and
   whether the guest exists today and which node owns it (its name links
   to its page). A file that cannot be read shows its path and error; a
   backup held by more than one file is marked "duplicate"; unfinished
-  files are listed apart. None of these offers an action.
+  files are listed apart as "<path>: <size>, <time>". None of these offers an action.
 - **Restore as new** (`backup:manage` and the kind's write permission):
   on the selected node, with a name (the backup's by default; a name in
   use is refused) and a ZFS pool of that node (the backup's pool by

@@ -288,8 +288,8 @@ guest its node owns or is the target of. See the security notes in
 
 A guest's page (VM or jail) has a **Replication** card: the target and
 interval, whether the replica is ready, the copy running now, the last
-and last accepted copies, "late", the next copy (full or incremental) or
-why it waits, the failures in a row, and the replica as the target
+and last accepted copies, "late", the next copy ("a full copy" or "an
+incremental copy"; the API's mode is `full` or `increment`) or why it waits, the failures in a row, and the replica as the target
 reports it. With `ha:manage` it offers **Set up replication** or
 **Change** (the target chosen by name among the other members, the
 interval in minutes from 1 to 10080, 15 by default), **Replicate now** and

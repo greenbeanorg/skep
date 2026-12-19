@@ -470,8 +470,8 @@ list` (and in `GET /api/v1/backups`) and in the agent's log.
 
 The agent's health check `set_aside` is **not critical** either: it is
 `degraded` while the node holds set-aside copies ("N set-aside copies wait to
-be discarded", naming at most five) or a restore over the original that did
-not settle. It reads the agent's table only. Discard the copies to clear it.
+be discarded: <guest> (2026-12-15 18:10 UTC), …", naming at most five) or a
+restore over the original that did not settle. It reads the agent's table only. Discard the copies to clear it.
 
 **An upgrade still completes** on a node whose backup directory fails its
 check, whose last copy of Skep's own state failed, or that holds set-aside
