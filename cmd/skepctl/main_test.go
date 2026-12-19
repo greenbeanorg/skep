@@ -102,6 +102,7 @@ type stack struct {
 	repl     *fakeReplication
 	backups  *fakeBackups
 	jobs     *fakeJobs
+	moves    *fakeMoves
 	requests atomic.Int32
 	// other answers a request instead of this node's skep-api (the
 	// forwarding to another node, in the --node tests); nil never does.
@@ -155,6 +156,7 @@ func newStackWith(t *testing.T, cert **tls.Certificate) *stack {
 	repl := &fakeReplication{}
 	backups := &fakeBackups{}
 	jobs := &fakeJobs{}
+	moves := &fakeMoves{}
 	h := api.NewHandler(api.Options{
 		Backend: fakeBackend{}, VMs: vms, Containers: jails, Auth: authn, Users: users, Audit: access, AuditLog: access, Logger: quiet,
 		Cluster:     memberapi.NewClient(node.Socket),
@@ -162,8 +164,9 @@ func newStackWith(t *testing.T, cert **tls.Certificate) *stack {
 		Replication: repl,
 		Backups:     backups,
 		BackupJobs:  jobs,
+		Moves:       moves,
 	})
-	s := &stack{db: db, authn: authn, fakeVMs: vms, jails: jails, repl: repl, backups: backups, jobs: jobs}
+	s := &stack{db: db, authn: authn, fakeVMs: vms, jails: jails, repl: repl, backups: backups, jobs: jobs, moves: moves}
 	s.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.requests.Add(1)
 		if s.other != nil && s.other(w, r) {

@@ -1695,6 +1695,81 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/vms/{id}/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["VMID"];
+            };
+            cookie?: never;
+        };
+        /**
+         * The guest's move under way and its last move
+         * @description Served by the guest's owner (forwarded there) and without quorum.
+         *     Whether the guest is moving, the step the serving node is at
+         *     (`marking`, `copying`, `stopping`, `last_copy`, `confirming`,
+         *     `changing_owner`, `activating`, `starting`, `converting`,
+         *     `aborting`), whether its activation on the new owner is pending,
+         *     and the last move the cluster state records. Once the owner has
+         *     changed, the route goes to the new owner.
+         */
+        get: operations["getVMMove"];
+        put?: never;
+        /**
+         * Move the vm to its replication target
+         * @description Needs quorum. Served by the guest's owner (forwarded there). A
+         *     planned move: the guest is marked moving, copied once more while it
+         *     runs, stopped, copied a last time, and its owner becomes `to` in
+         *     one cluster entry; the new owner activates its copy and starts the
+         *     guest if it ran, and the old owner's copy becomes the new replica.
+         *     `to` (a node ID or name) must be the guest's replication target,
+         *     with its replica ready and no bridge missing. The answer comes once
+         *     the cluster state shows the move; the rest goes on after it (`GET
+         *     …/move`). Refusals, before anything is written, are 409
+         *     `move_refused` with `details.reason`: `level`, `not_current`,
+         *     `not_owner`, `moving`, `not_target` ("change the target first, wait
+         *     for its first copy, then move"), `maintenance`,
+         *     `target_unusable`, `not_ready`, `busy`, `has_snapshots` (the guest
+         *     has snapshots of its own: `discard_snapshots` destroys them on the
+         *     old node), `full_copy_needed`, and the agent's reasons; 409
+         *     `activation_refused` when the target could not activate its copy
+         *     (`details.reason`: `mac_in_use`, `interface_in_use`, `name_in_use`,
+         *     `missing_bridges`, `place_taken`, `not_ready`, `firmware`). Without
+         *     quorum 503 `no_quorum`. Takes no `node` parameter.
+         */
+        post: operations["moveVM"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/vms/{id}/move/abort": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["VMID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Abort the guest's move
+         * @description Needs quorum. Asks the move `move_id` to abort: the guest stays on
+         *     its owner and starts again if it ran. Once the owner entry is being
+         *     written it is too late: 409 `move_refused`, `details.reason`
+         *     `too_late`; no move of that ID under way is `no_move`.
+         */
+        post: operations["abortVMMove"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/vms/{id}/backups": {
         parameters: {
             query?: never;
@@ -2046,6 +2121,81 @@ export interface paths {
          *     `no_quorum`.
          */
         post: operations["runContainerReplication"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/containers/{id}/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * The guest's move under way and its last move
+         * @description Served by the guest's owner (forwarded there) and without quorum.
+         *     Whether the guest is moving, the step the serving node is at
+         *     (`marking`, `copying`, `stopping`, `last_copy`, `confirming`,
+         *     `changing_owner`, `activating`, `starting`, `converting`,
+         *     `aborting`), whether its activation on the new owner is pending,
+         *     and the last move the cluster state records. Once the owner has
+         *     changed, the route goes to the new owner.
+         */
+        get: operations["getContainerMove"];
+        put?: never;
+        /**
+         * Move the jail to its replication target
+         * @description Needs quorum. Served by the guest's owner (forwarded there). A
+         *     planned move: the guest is marked moving, copied once more while it
+         *     runs, stopped, copied a last time, and its owner becomes `to` in
+         *     one cluster entry; the new owner activates its copy and starts the
+         *     guest if it ran, and the old owner's copy becomes the new replica.
+         *     `to` (a node ID or name) must be the guest's replication target,
+         *     with its replica ready and no bridge missing. The answer comes once
+         *     the cluster state shows the move; the rest goes on after it (`GET
+         *     …/move`). Refusals, before anything is written, are 409
+         *     `move_refused` with `details.reason`: `level`, `not_current`,
+         *     `not_owner`, `moving`, `not_target` ("change the target first, wait
+         *     for its first copy, then move"), `maintenance`,
+         *     `target_unusable`, `not_ready`, `busy`, `has_snapshots` (the guest
+         *     has snapshots of its own: `discard_snapshots` destroys them on the
+         *     old node), `full_copy_needed`, and the agent's reasons; 409
+         *     `activation_refused` when the target could not activate its copy
+         *     (`details.reason`: `mac_in_use`, `interface_in_use`, `name_in_use`,
+         *     `missing_bridges`, `place_taken`, `not_ready`, `firmware`). Without
+         *     quorum 503 `no_quorum`. Takes no `node` parameter.
+         */
+        post: operations["moveContainer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/containers/{id}/move/abort": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Abort the guest's move
+         * @description Needs quorum. Asks the move `move_id` to abort: the guest stays on
+         *     its owner and starts again if it ran. Once the owner entry is being
+         *     written it is too late: 409 `move_refused`, `details.reason`
+         *     `too_late`; no move of that ID under way is `no_move`.
+         */
+        post: operations["abortContainerMove"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3071,6 +3221,59 @@ export interface components {
             bytes: number;
             missing_bridges: string[];
         };
+        MoveRequest: {
+            /** @description The node to move to, by ID or name; the guest's replication target. */
+            to: string;
+            /** @description Destroy the guest's own snapshots on the old node. */
+            discard_snapshots?: boolean;
+        };
+        MoveStarted: {
+            move_id: string;
+            guest_id: string;
+            from: string;
+            to: string;
+            /** @description The guest ran when the move began; it starts on the new node. */
+            was_running: boolean;
+            /** @description Install media a VM leaves behind (they are not copied). */
+            media_dropped: string[];
+            /** @description The guest's own snapshots that the move destroys on the old node. */
+            snapshots_discarded: number;
+        };
+        MoveAbortRequest: {
+            /** Format: uuid */
+            move_id: string;
+        };
+        MoveAbortStarted: {
+            move_id: string;
+            guest_id: string;
+        };
+        LastMove: {
+            move_id: string;
+            from: string;
+            to: string;
+            /** @enum {string} */
+            result: "completed" | "aborted";
+            /** @description Why a move was aborted, or `start_failed` for a completed move whose guest did not start. */
+            detail?: string;
+        };
+        MoveView: {
+            guest_id: string;
+            moving: boolean;
+            move_id?: string;
+            from?: string;
+            to?: string;
+            /**
+             * @description The serving node's step; absent when it runs none.
+             * @enum {string}
+             */
+            step?: "marking" | "copying" | "stopping" | "last_copy" | "confirming" | "changing_owner" | "activating" | "starting" | "converting" | "aborting";
+            message?: string;
+            /** Format: date-time */
+            since?: string;
+            activation_pending: boolean;
+            last_move?: components["schemas"]["LastMove"] | null;
+            start_failed: boolean;
+        };
         ReplicationView: {
             guest_id: string;
             setting: components["schemas"]["ReplicationSetting"] | null;
@@ -3447,7 +3650,7 @@ export interface components {
                  *     by task submission, which is not exposed yet.
                  * @enum {string}
                  */
-                code: "invalid_request" | "not_found" | "method_not_allowed" | "internal_error" | "service_unavailable" | "agent_unavailable" | "agent_version_mismatch" | "unauthenticated" | "invalid_credentials" | "forbidden" | "rate_limited" | "setup_required" | "username_taken" | "last_admin" | "unknown_role" | "no_quorum" | "users_import_pending" | "too_many_users" | "cluster_refused" | "voters_unanswered" | "cluster_id_mismatch" | "resource_busy" | "idempotency_key_conflict" | "not_cancellable" | "queue_full" | "shutting_down" | "node_draining" | "too_many_guests" | "replication_refused";
+                code: "invalid_request" | "not_found" | "method_not_allowed" | "internal_error" | "service_unavailable" | "agent_unavailable" | "agent_version_mismatch" | "unauthenticated" | "invalid_credentials" | "forbidden" | "rate_limited" | "setup_required" | "username_taken" | "last_admin" | "unknown_role" | "no_quorum" | "users_import_pending" | "too_many_users" | "cluster_refused" | "voters_unanswered" | "cluster_id_mismatch" | "resource_busy" | "idempotency_key_conflict" | "not_cancellable" | "queue_full" | "shutting_down" | "node_draining" | "too_many_guests" | "replication_refused" | "move_refused" | "activation_refused";
                 /** @description Human-readable description. */
                 message: string;
                 request_id?: string;
@@ -3915,6 +4118,19 @@ export interface components {
          *     (`replication_refused`); `details.reason` says why.
          */
         ReplicationRefused: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /**
+         * @description The move was refused before anything changed (`move_refused`, or
+         *     `activation_refused` when the target could not activate its copy);
+         *     `details.reason` says why.
+         */
+        MoveRefused: {
             headers: {
                 [name: string]: unknown;
             };
@@ -6734,6 +6950,96 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
+    getVMMove: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["VMID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The guest's move. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoveView"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    moveVM: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["VMID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveRequest"];
+            };
+        };
+        responses: {
+            /** @description The move has begun. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoveStarted"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["MoveRefused"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    abortVMMove: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["VMID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveAbortRequest"];
+            };
+        };
+        responses: {
+            /** @description The move aborts. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoveAbortStarted"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["MoveRefused"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     backupVM: {
         parameters: {
             query?: never;
@@ -7188,6 +7494,96 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["ReplicationRefused"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getContainerMove: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The guest's move. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoveView"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    moveContainer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveRequest"];
+            };
+        };
+        responses: {
+            /** @description The move has begun. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoveStarted"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["MoveRefused"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    abortContainerMove: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveAbortRequest"];
+            };
+        };
+        responses: {
+            /** @description The move aborts. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoveAbortStarted"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["MoveRefused"];
             503: components["responses"]["Unavailable"];
         };
     };
