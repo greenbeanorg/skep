@@ -3,9 +3,9 @@
 Skep can keep a copy of a guest (a VM or a jail) on another node of the
 cluster: a **replica**. The guest stays on its node, its **owner**; the
 replica lives on the **target**, under `<pool>/skep/replica/` in the
-target's `replication.pool`, never mounted and never started. A replica
-cannot be started yet; turning a replica into a guest on its target comes
-in a later release.
+target's `replication.pool`, never mounted and never started. A planned
+move turns the replica into the guest on its target and the guest into
+the new replica: see [Moving a guest to another node](moving-guests.md).
 
 Replication needs a cluster at feature level 2 (`skep-cluster
 feature-level`), ZFS on both nodes, and `replication.pool` set in the

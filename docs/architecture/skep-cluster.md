@@ -1510,6 +1510,7 @@ gate:
 | `GET /node/v1/replicas/{guest_id}` | the owner, before a copy | the replica's state, base, received-at, bytes and missing bridges, or `none` |
 | `GET /node/v1/replicas/{guest_id}/receive` | the owner, for a copy | the replica stream, relayed to this node's agent as `skep:replication` |
 | `POST /node/v1/replicas/{guest_id}/discard` | the owner, before turning replication off or changing the target, and after its agent accepted a delete (review fix G1) | submits `guest.replica.discard` as `skep:replication` with the origin: 202 and the task, or 200 state `none`; audited `replication.replica_discard` with the origin |
+| `POST /node/v1/replicas/{guest_id}/activation-check` | a planned move's old owner, before `guest.moving` and again before `guest.owner` (step 9b-1a, D18) | asks its agent whether it could activate its replica on `base`: 200 with the check, or 409 `activation_refused` with the reason; a replica whose old guest still holds the place answers state `converting` to the replica read above |
 
 No path discards a replica through `skep-api` but that node route and
 `DELETE /api/v1/replicas/{guest_id}` (an administrator's explicit request
@@ -1534,6 +1535,19 @@ submission as `POST …/replication/run`, as `skep:replication`, at most two
 at once. Its memory feeds `schedule` in `GET …/replication` and
 `skep-api`'s non-critical health check `replication`, which makes no call
 of its own.
+
+**Planned moves (ADR 0014 amendment 9).** A fourth loop in `skep-api`
+(`internal/guestmover`) follows `ha-read` and keeps nothing on disk; it
+acts only on a current answer no older than one it has seen. On the
+guest's owner it runs one move at a time (`guest.moving started`, the
+agent's `guest.leave`, a copy while the guest runs, the stop, the last
+copy, the target's activation check, `guest.owner`, then
+`guest.to_replica`), or its abort (`ended aborted`, seen applied, then
+`guest.leave.cancel` and the start). On the new owner it acts from the
+state alone: a pending activation gives `guest.activate`,
+`guest.activated`, the start and `ended completed`, retried every 30 s.
+It also settles the agent's leave rows that no move runs. Its memory
+feeds `GET …/move` and the non-critical health check `moves`.
 
 **The daily backups (ADR 0014 amendment 7).** A third loop in `skep-api`
 (`internal/dailybackup`), started and stopped with the two above, follows

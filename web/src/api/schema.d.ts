@@ -1730,12 +1730,15 @@ export interface paths {
          *     `move_refused` with `details.reason`: `level`, `not_current`,
          *     `not_owner`, `moving`, `not_target` ("change the target first, wait
          *     for its first copy, then move"), `maintenance`,
-         *     `target_unusable`, `not_ready`, `busy`, `has_snapshots` (the guest
-         *     has snapshots of its own: `discard_snapshots` destroys them on the
-         *     old node), `full_copy_needed`, and the agent's reasons; 409
+         *     `target_unusable`, `not_ready`, `busy`, `full_copy_needed`, and the
+         *     old owner's: `replica_pool` (the guest is not in the nodes'
+         *     `replication.pool`), `quarantined`, `failed`, `has_snapshots` (the
+         *     guest has snapshots of its own: `discard_snapshots` destroys them
+         *     on the old node), `has_clones`, `held`, `replica_present`; 409
          *     `activation_refused` when the target could not activate its copy
-         *     (`details.reason`: `mac_in_use`, `interface_in_use`, `name_in_use`,
-         *     `missing_bridges`, `place_taken`, `not_ready`, `firmware`). Without
+         *     (`details.reason`: `not_ready`, `wrong_base`, `name_in_use`,
+         *     `mac_in_use`, `interface_in_use`, `missing_bridges`,
+         *     `bhyve_unavailable`, `firmware_missing`, `place_taken`). Without
          *     quorum 503 `no_quorum`. Takes no `node` parameter.
          */
         post: operations["moveVM"];
@@ -2162,12 +2165,15 @@ export interface paths {
          *     `move_refused` with `details.reason`: `level`, `not_current`,
          *     `not_owner`, `moving`, `not_target` ("change the target first, wait
          *     for its first copy, then move"), `maintenance`,
-         *     `target_unusable`, `not_ready`, `busy`, `has_snapshots` (the guest
-         *     has snapshots of its own: `discard_snapshots` destroys them on the
-         *     old node), `full_copy_needed`, and the agent's reasons; 409
+         *     `target_unusable`, `not_ready`, `busy`, `full_copy_needed`, and the
+         *     old owner's: `replica_pool` (the guest is not in the nodes'
+         *     `replication.pool`), `quarantined`, `failed`, `has_snapshots` (the
+         *     guest has snapshots of its own: `discard_snapshots` destroys them
+         *     on the old node), `has_clones`, `held`, `replica_present`; 409
          *     `activation_refused` when the target could not activate its copy
-         *     (`details.reason`: `mac_in_use`, `interface_in_use`, `name_in_use`,
-         *     `missing_bridges`, `place_taken`, `not_ready`, `firmware`). Without
+         *     (`details.reason`: `not_ready`, `wrong_base`, `name_in_use`,
+         *     `mac_in_use`, `interface_in_use`, `missing_bridges`,
+         *     `bhyve_unavailable`, `firmware_missing`, `place_taken`). Without
          *     quorum 503 `no_quorum`. Takes no `node` parameter.
          */
         post: operations["moveContainer"];

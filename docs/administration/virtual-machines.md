@@ -28,6 +28,7 @@ networking, and a serial console in the web interface. The design is
 | Bridge NICs to bridges the operator created | Create bridges, VLAN tags, NAT, or firewall rules |
 | ZFS pools and directory pools named in the configuration | Snapshots and clones in a directory pool; QEMU |
 | Snapshots (also while running, crash-consistent), rollback, and linked clones on ZFS: see [Storage](storage.md) | Memory snapshots; full (independent) copies |
+| Replicate a VM to another node and move it there (stopped for the last copy): see [Replication](replication.md) and [Moving a guest](moving-guests.md) | Live migration |
 
 ## Preparing the host
 
