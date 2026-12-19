@@ -170,7 +170,7 @@ func newThreeNodes(t *testing.T, e *env) *threeNodes {
 		st := &nodeStack{id: ids[i], node: node, users: users, keyDir: keyDir, agent: newRecAgent(ids[i]), sock: r.cl.Node(ids[i])}
 		st.quorum.Store(true)
 		st.repl = &fakeRepl{}
-		opts := Options{Backend: st.agent, Replication: st.repl, BackupJobs: &fakeJobs{}, Auth: e.authn, Users: e.users, Audit: e.access, AuditLog: e.access, Logger: quiet,
+		opts := Options{Backend: st.agent, Replication: st.repl, BackupJobs: &fakeJobs{}, Moves: &fakeMoves{rec: st.agent.rec}, Auth: e.authn, Users: e.users, Audit: e.access, AuditLog: e.access, Logger: quiet,
 			Forward: node, Quorum: st.quorum.Load, ConsoleSessionCheck: consoleTick, Guests: guestinv.Service{Inventory: guestinv.New(st.sock, quiet)}}
 		st.h = NewHandler(opts)
 		opts.Forward, opts.Streams = nil, node

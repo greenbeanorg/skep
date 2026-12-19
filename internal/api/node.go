@@ -162,6 +162,7 @@ func (h *handler) nodeRoutes() []nodeRoute {
 		{http.MethodGet, forward.NodePrefix + "replicas/{guest_id}", h.nodeReplica},
 		{http.MethodGet, forward.NodePrefix + "replicas/{guest_id}/receive", h.nodeReceive},
 		{http.MethodPost, forward.NodePrefix + "replicas/{guest_id}/discard", h.nodeDiscard},
+		{http.MethodPost, forward.NodePrefix + "replicas/{guest_id}/activation-check", h.nodeActivationCheck},
 	}
 }
 

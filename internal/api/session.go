@@ -46,6 +46,9 @@ func isUnauthenticated(err error) bool { return errors.Is(err, auth.ErrUnauthent
 // fail maps an error to a response: authentication errors here, everything
 // else through httpkit.
 func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
+	if h.activationBusy(w, r, err) {
+		return
+	}
 	var limited *auth.RateLimitedError
 	if errors.As(err, &limited) {
 		seconds := int(limited.RetryAfter/time.Second) + 1
