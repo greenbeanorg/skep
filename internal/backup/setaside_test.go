@@ -552,6 +552,10 @@ func TestSetAsideProbe(t *testing.T) {
 	if !strings.HasPrefix(p, "7 set-aside copies wait to be discarded: ") || strings.Count(p, "web (") != 5 || !strings.Contains(p, "and 2 more") {
 		t.Errorf("probe %q", p)
 	}
+	// Review fix F9 (step 9a-4): a copy's time in words, not RFC 3339.
+	if !strings.Contains(p, "web (2026-12-10 16:00 UTC)") || strings.Contains(p, "T16:00") || strings.Contains(p, ":00Z") {
+		t.Errorf("probe's times %q", p)
+	}
 	if len(o.host.took()) != 0 {
 		t.Errorf("the probe called %v", o.host.took())
 	}

@@ -74,7 +74,7 @@ After it the top bar shows the node's host name, only when it differs
 from the member's name, then its operating system and build. Choosing
 another member shows that node in the Dashboard (the node's part; the
 cluster card stays this node's view), Virtual machines, Containers,
-Storage and Tasks, and in the top bar's node line and health badge: the
+Storage, Tasks and Backups and replicas, and in the top bar's node line and health badge: the
 pages ask the node you are logged in to, which forwards the requests to
 the chosen member. The choice is in the address (`?node=<member name>`),
 so a reload or a shared link keeps it and the back button undoes it;
@@ -98,9 +98,10 @@ show no data.
 | Dashboard | The node, its platform and version, uptime, every health check (degraded ones highlighted), capabilities, the five newest tasks, a cluster card (health, members, leader, members in maintenance) |
 | Cluster | The cluster as this node sees it: members, leader, epoch, feature level, health, clocks, pins, pending admissions, removals and rotations under way, the guest inventory with a duplicate-name badge (every present guest links to its page, whichever node owns it), and maintenance on and off with `cluster:manage`. Admit, withdraw, remove and the feature-level raise are `skepctl cluster` commands. See [the cluster guide](cluster.md#in-the-web-interface) |
 | Nodes | Every member: name, state, voter, maintenance, and the build and health read from that node (a member that cannot answer shows why, and the others are not held back); each links to the node's hardware page: processor, memory, bhyve, QEMU, OpenZFS pools, discovery warnings |
-| Virtual machines | The VM list (state, drift, provisioning); create (one disk, install media, one NIC); a VM's details, power actions, media attach and detach, delete, its serial console, and its snapshots (take, roll back, delete, clone, with the note that a clone is the same guest). See [Virtual machines](virtual-machines.md) |
-| Containers | The jail list (state, template, addressing); create from a built template (name, hostname, NICs with DHCP or a static IPv4 address and gateway, nameservers when no NIC uses DHCP, root's SSH key (only for a template with `has_sshd`), the System V IPC and lock-memory options, the limits); a jail's details, start, stop, restart, edit (a stopped jail, `container:write`: hostname, options, and limits at any time; before the first start also NICs, nameservers, and the SSH key; after it only each NIC's bridge), delete, the task's progress and its error with a hint, the console log, its limits, its current use from `/metrics`, and its snapshots (take, roll back with the confirmation to destroy newer ones, delete) and clones. Each limit says what it does on FreeBSD: memory is soft (a resident-memory target, not a cap), CPU is approximate, the file-table limit counts descriptor-table slots, locked memory is what `mlock` may lock. Without RACCT (`containers.rctl` false in `GET /system`) the page says so and the RCTL limits are disabled. A clone of a jail with a static address asks for new addressing; one that has started cannot be cloned, and the page says why. See [Jails](jails.md) |
+| Virtual machines | The VM list (state, drift, provisioning); create (one disk, install media, one NIC); a VM's details, power actions, media attach and detach, delete, its serial console, and its snapshots (take, roll back, delete, clone, with the note that a clone is the same guest), and its Replication and Backups cards (below). See [Virtual machines](virtual-machines.md) |
+| Containers | The jail list (state, template, addressing); create from a built template (name, hostname, NICs with DHCP or a static IPv4 address and gateway, nameservers when no NIC uses DHCP, root's SSH key (only for a template with `has_sshd`), the System V IPC and lock-memory options, the limits); a jail's details, start, stop, restart, edit (a stopped jail, `container:write`: hostname, options, and limits at any time; before the first start also NICs, nameservers, and the SSH key; after it only each NIC's bridge), delete, the task's progress and its error with a hint, the console log, its limits, its current use from `/metrics`, and its snapshots (take, roll back with the confirmation to destroy newer ones, delete) and clones, and its Replication and Backups cards (below). Each limit says what it does on FreeBSD: memory is soft (a resident-memory target, not a cap), CPU is approximate, the file-table limit counts descriptor-table slots, locked memory is what `mlock` may lock. Without RACCT (`containers.rctl` false in `GET /system`) the page says so and the RCTL limits are disabled. A clone of a jail with a static address asks for new addressing; one that has started cannot be cloned, and the page says why. A jail restored from a backup, or a clone of one, is tied to no template: its template reads "none". See [Jails](jails.md) |
 | Storage | Each allow-listed pool with its capacity against the `storage_capacity` thresholds and any locked datasets; the current disk, CPU, and memory use of each VM; the dataset inventory with owners. See [Storage](storage.md) |
+| Backups and replicas | For the selected node: its backup directory's state, its backup files (restore as a new guest, or over the original), the set-aside copies it keeps and the replicas it holds (each with its discard), and a notice when one of the health checks `backup`, `backup_jobs`, `set_aside` or `replication` fails, named "Backup directory", "Daily backups", "Set-aside copies" and "Replication", each with the server's words. See [below](#replication-backups-and-set-aside-copies) |
 | Tasks (under Monitoring) | Task list with a status filter and paging; task detail with its events; cancel (`task:cancel`) |
 | Users and permissions | Users (create, edit, enable and disable, set password, delete), roles and their permissions, the access audit log |
 | Settings | About this node: version and build, the API certificate, session lifetimes, the theme |
@@ -115,6 +116,115 @@ usage card, snapshots, the clone notices, the confirmation before a
 limit is removed, a failed start's code and hint, delete, and a viewer
 seeing no actions
 ([step 10 progress, section 26](../../tests/integration/jails/results/step10-progress.md)).
+
+### Replication, backups and set-aside copies
+
+Everything here needs the cluster at feature level 2. Below it, each card
+and the page say that the level must be raised first (`skep-cluster
+feature-level raise 2`, see [the cluster guide](cluster.md)) and offer
+no action.
+
+**A guest's Replication card** (VM and jail pages alike) shows the
+guest's setting (the target node by name and the interval), whether the
+replica on the target is ready (or the bridges it lacks there), the copy
+running now (a link to its task), the last copy and its outcome, the
+last accepted copy and its age, "late", the next copy and whether it is
+"a full copy" or "an incremental copy" (the API's `next_mode` is `full`
+or `increment`), or why it waits, the failures in a row, and the
+replica as the target reports it (or why the target could not be
+asked). A failed copy's error is said in words, with its code and reason
+after it. Until the target has reported on the replica, the card says
+"nothing yet (the target reports within about half a minute of a copy)". With `ha:manage` it offers:
+
+- **Set up replication** or **Change**: the target is chosen by name
+  among the members other than the guest's owner, each marked when it is
+  in maintenance, joining or being removed; the interval in minutes,
+  from 1 to 10080 (a week), 15 by default.
+- **Replicate now**: a copy outside the schedule, its task followed on
+  the card.
+- **Turn off**.
+
+Turning replication off, or changing its target, discards the replica on
+the old target: the form says "The replica on <node> is discarded" and
+needs its box ticked. When the old target could not be asked, the card
+says the copy was left there, why, and links to that node's Backups and
+replicas page, where it can be discarded. A save that changes nothing
+says that nothing was written; a first copy or a clear that could not be
+started is said in the server's words.
+
+**A guest's Backups card** shows its daily backup job ("Daily, keeping
+its newest N backup files", "its newest 1 backup file", or "No daily
+backup"), the daily hour in UTC
+with your local time beside it, the last daily backup, why the last
+daily backup was refused before it started (see [backups](backups.md#the-daily-backup-job)),
+the next one or why it waits, the failures in a row, and how many of
+this guest's backup files its node's directory holds, with the newest
+one's time and a link to that node's Backups and replicas page. A guest
+with no daily backup that was not backed up from the card shows only
+"Its backup files, if any, are on the page Backups and replicas of
+<node>", without reading the node's files. With `backup:manage` it
+offers:
+
+- **Back up now**: the card says how many files keep N leaves, or in the
+  server's words why keep N is not applied, and when the task ends what
+  keep N removed.
+- **Set daily backup**: keep N from 1 to 365, 7 by default. The form
+  says: "After each successful backup of this guest, only its newest N
+  backup files in its own folder of the backup directory stay; a file
+  copied to the directory's top level or renamed is never removed".
+- **Turn off**: no backup file is removed, and the form says so.
+
+A card that cannot be read (the guest's node or the cluster state cannot
+answer) says why with a **Reload** button; the rest of the page is not
+affected. The cards read every 10 s, and every 2 s while a copy or a
+backup runs.
+
+**Backups and replicas** follows the node selector, one node at a time,
+and its title names the selected node. It reads every 30 s, at once after
+an action, and on **Reload**.
+
+- *Backup files*: first the directory's state (not configured, naming
+  `backup.directory` in `agent.json`; or the last check's problem and
+  when; or "The backup directory … is in order. Checked <time>."). Then the files, newest first: the guest's name
+  and kind, when, the size, the node it was made on, the path, and
+  whether the guest exists today and which node owns it (its name links
+  to its page). A file that cannot be read shows its path and error; a
+  backup held by more than one file is marked "duplicate"; unfinished
+  files are listed apart as "<path>: <size>, <time>". None of these offers an action.
+- **Restore as new** (`backup:manage` and the kind's write permission):
+  on the selected node, with a name (the backup's by default; a name in
+  use is refused) and a ZFS pool of that node (the backup's pool by
+  default). The new guest gets a new ID and new MAC addresses and no
+  install media; the page follows the task and links to the new guest.
+- **Restore over** the original: offered only when the guest exists and
+  the selected node owns it (otherwise the row says why). The form lists
+  what happens: the guest must be stopped; it keeps its ID, name and MAC
+  addresses; its present data is set aside on the node, not destroyed;
+  its snapshot records are removed; its next replication copy is full.
+- *Set-aside copies*: what a restore over the original kept, with when,
+  why, the backup, the dataset and its size; a restore that has not
+  settled yet is listed apart. **Discard** needs `ha:manage`.
+- *Replicas held here*: each with its guest, origin, state and size, and
+  its role: in use (the node is the guest's target; a link to the guest's
+  page), left over (no guest replicates here any more), or not known
+  (the node's copy of the cluster state is not current; no action).
+  **Discard** is offered only for a left-over replica, with "This may be
+  the only copy of a guest that is gone", and needs `ha:manage`.
+
+The three forms that destroy data, restore over the original and the two
+discards, each need the guest's name typed exactly (case and spaces
+count) before the button is enabled, and each sends only for the row
+whose form is open. A refusal is said in words, with the server's own
+words after it; a guest busy with another task names that task as a
+link. No change is ever sent twice: when the outcome of one is unknown,
+the page says so and reads its lists again.
+
+What the web interface still does not do: change the daily hour or the
+backup directory (both are `agent.json`); copy a backup file to another
+node; show several nodes' backup files, set-aside copies or replicas in
+one list; restore from a file outside the backup directory; back up
+Skep's own state (`skep-cluster db backup`); start a guest on its replica
+(high availability is not built).
 
 Entries the role cannot read are hidden. That is a convenience: the server
 decides, and a page reached by its address shows "Your role does not allow

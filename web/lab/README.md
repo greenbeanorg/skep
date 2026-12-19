@@ -52,6 +52,70 @@ smith:
 
 Run N3 and N5 only when that is approved.
 
+`backup.lab.ts` checks replication, backups, restore and set-aside copies
+in the web interface (cases W1 to W9), each a single pass, all on one
+login to smith. It needs, made beforehand through `skepctl`, the jail
+`w4-j1` on langrishe (running, from `lab-tpl`) and the VM `w4-v1` on
+smith (never started), the cluster at feature level 2, and nothing
+replicated or backed up yet:
+
+- **W1** "Backups and replicas" from the menu with langrishe selected:
+  the directory in order, no file, no set-aside copy, no replica.
+- **W2** from `w4-j1`'s page, **sets replication to star** (15 minutes),
+  follows the first copy, **replicates now** (incremental); star's page
+  lists the replica "in use" with no discard.
+- **W3** **backs `w4-j1` up** (keep N not applied), **sets its daily
+  job** with keep 2 (the daily backup as the hour on langrishe allows),
+  backs it up twice more: keep N leaves two files.
+- **W4** **restores it as `w4-j1-new`** on langrishe and **deletes**
+  that jail from its page; the delete task, the list, the inventory and
+  ZFS must be clear of it, or the test stops with `skep-cluster status`.
+- **W5** **restore over** `w4-j1`: refused while it runs; **stops** it;
+  restores over it **twice**; the next replication copy is full and is
+  run.
+- **W6** **discards the older of the two set-aside copies** on
+  langrishe, and only that one.
+- **W7** backs up `w4-v1`, sets its daily job with keep 1, **restores it
+  as `w4-v1-new`** in `tank` on smith and **deletes** that VM from its
+  page (W4's stop rule).
+- **W8** **stops `skep_api` on star**, turns `w4-j1`'s replication off
+  (the replica on star is left), **starts `skep_api` on star** (2 minutes
+  to answer, or the test stops with its status and log), **discards the
+  left-over replica** on star, and **sets replication to star again**.
+  If W8 fails while star's `skep_api` is stopped, the test starts it.
+- **W9** the `set_aside` health notice on langrishe, none on smith.
+
+`SKEP_LAB_W3_RESUME=1` continues W3 after a run that stopped once its
+job was set (the first backup and the job are not done again). Every
+typed-name form is first tried with a wrong name. A backup file the
+case did not expect to go, a set-aside copy other than the one named, or
+a dataset left by a deleted guest stops the test with the listings of the
+three nodes. It leaves in place: `w4-j1` (stopped, replicated to star,
+keep 2, one set-aside copy) and `w4-v1` (keep 1) with their files. Run it
+only when all of that is approved.
+
+`fixes.lab.ts` checks step 9a-4's review fixes (ADR 0014 amendment 8,
+"The review's fixes") on what `backup.lab.ts` leaves, cases X1 to X3,
+each a single pass, one login to smith:
+
+- **X1** on `w4-j1`'s page: the Replication card names star, 15 minutes,
+  "replica ready" and "(an incremental copy)"; **Replicate now** once,
+  its task followed to success; "Last copy" then says "incremental copy"
+  and "succeeded"; the API's `last_run` is `increment`, `succeeded`;
+  star's replica of `w4-j1` is "in use" with no discard.
+- **X2** the texts: `w4-v1`'s "newest 1 backup file", `w4-j1`'s "newest
+  2 backup files" and its template "none"; langrishe's directory line
+  ("is in order", "Checked", no "))"), its notice "Set-aside copies" with
+  the agent's words and a time in UTC, the set-aside row's name on one
+  line; no notice on smith; "No containers on smith…".
+- **X3** `w4-j1`'s Usage card opened on smith: its text, the browser's
+  console, its failed requests and its `metrics` answers are recorded; it
+  must show the jail's disk use, not "cannot be reached".
+
+It changes nothing but the one copy of X1, and stops when a backup file,
+set-aside copy or replica held before is gone, or one is added. Run it
+only when "Replicate now" on `w4-j1` is approved.
+
 ## What it needs
 
 - ssh as `aba` to the three hosts with passwordless `sudo` (the status
@@ -68,7 +132,8 @@ Run N3 and N5 only when that is approved.
   cookie or storage state is saved.
 - Playwright's Chromium (`npx playwright install chromium` in `web/`).
 - The cluster healthy, with three voters, no maintenance and a template
-  on star (L3; `lab-tpl` for N3).
+  on star (L3; `lab-tpl` for N3); for `backup.lab.ts`, the two guests
+  above and a backup directory on smith and langrishe.
 
 ## The command
 
@@ -81,8 +146,17 @@ web/lab/run.sh
 The notes (`lab-notes.txt`, with the `skep-cluster status` output),
 screenshots, pins, certificates and `run.log` go to
 `~/skep-test-logs/<UTC time>-web-lab/` (`SKEP_LAB_OUT` names another
-directory). Extra arguments go to `playwright test`: by default both
-files run, `cluster.lab.ts` first. One file:
+directory). Extra arguments go to `playwright test`: by default every
+`*.lab.ts` file runs, `backup.lab.ts` first, so name the files (cluster
+and node before any guest exists, backup after the guests are made):
+
+```sh
+web/lab/run.sh cluster.lab.ts node.lab.ts
+web/lab/run.sh backup.lab.ts
+web/lab/run.sh fixes.lab.ts
+```
+
+One file:
 
 ```sh
 web/lab/run.sh cluster.lab.ts

@@ -285,3 +285,39 @@ func TestStopWhileRunsStart(t *testing.T) {
 		}
 	}
 }
+
+// Review fix F3 (step 9a-4): skep-cluster that does not answer is
+// 503 no_quorum, not_written, for GET and PUT …/replication, as the
+// backup job answers it; nothing is written.
+func TestSettingWithoutSkepCluster(t *testing.T) {
+	ctx := asUser(context.Background())
+	target := star
+	for _, c := range []struct {
+		name string
+		call func(r *rig) error
+	}{
+		{"GET", func(r *rig) error { _, err := r.svc.Get(ctx, "container", guestA); return err }},
+		{"PUT", func(r *rig) error {
+			_, err := r.svc.Set(ctx, "container", guestA, models.ReplicationSetRequest{Target: &target})
+			return err
+		}},
+		{"PUT off", func(r *rig) error {
+			_, err := r.svc.Set(ctx, "container", guestA, models.ReplicationSetRequest{})
+			return err
+		}},
+	} {
+		r := ownerRig(t)
+		r.ha.mu.Lock()
+		r.ha.err = errors.New("dial unix /var/run/skep/cluster.sock: connection refused")
+		r.ha.mu.Unlock()
+		err := c.call(r)
+		var me *models.Error
+		if !errors.As(err, &me) || me.Code != auth.CodeNoQuorum || me.Details["outcome"] != auth.OutcomeNotWritten ||
+			me.Message != "skep-cluster did not answer: the replication setting cannot be read or written now" {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if w := r.ha.takeWritesPeek(); len(w) != 0 {
+			t.Fatalf("%s: wrote %+v", c.name, w)
+		}
+	}
+}

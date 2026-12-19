@@ -72,12 +72,7 @@ export const NAV: NavGroup[] = [
         icon: HaIcon,
         planned: { summary: "Fencing, ownership, and recovery policy.", milestone: "Milestone 9" },
       },
-      {
-        path: "/backups",
-        label: "Backups",
-        icon: BackupIcon,
-        planned: { summary: "Backup jobs, schedules, and restore.", milestone: "Milestone 9" },
-      },
+      { path: "/backups", label: "Backups and replicas", icon: BackupIcon, permission: PERMISSIONS.systemRead },
     ],
   },
   {

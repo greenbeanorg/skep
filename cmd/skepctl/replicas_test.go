@@ -70,7 +70,7 @@ func TestPrintSchedule(t *testing.T) {
 	if fullCopyNote != "the next copy will be a full copy: this node no longer holds the snapshot the replica is at (after a rollback of the guest, for one); until then the replica can hold newer data than the guest. A full copy needs room for two copies on the target." {
 		t.Error("the note's text")
 	}
-	v.Schedule.NextRunAt, v.Schedule.Waiting, v.Schedule.NextMode = nil, "maintenance", "incremental"
+	v.Schedule.NextRunAt, v.Schedule.Waiting, v.Schedule.NextMode = nil, "maintenance", "increment"
 	v.Schedule.LastRun.Status = models.TaskCancelled
 	b.Reset()
 	printSchedule(&b, v, now)

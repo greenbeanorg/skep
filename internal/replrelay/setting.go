@@ -32,7 +32,9 @@ func notCurrent() error {
 func (s *Service) ownGuest(ctx context.Context, kind, guestID string) (haapi.Answer, haapi.Guest, error) {
 	a, err := s.read(ctx)
 	if err != nil {
-		return a, haapi.Guest{}, err
+		// As the backup job answers it (review fix F3).
+		return a, haapi.Guest{}, auth.NoQuorum(auth.OutcomeNotWritten,
+			"skep-cluster did not answer: the replication setting cannot be read or written now")
 	}
 	if !a.Current {
 		return a, haapi.Guest{}, notCurrent()

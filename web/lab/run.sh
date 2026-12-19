@@ -1,5 +1,6 @@
 #!/bin/sh
-# Runs the lab checks of the web interface (cluster.lab.ts, node.lab.ts)
+# Runs the lab checks of the web interface (cluster.lab.ts, node.lab.ts,
+# backup.lab.ts, fixes.lab.ts)
 # from merrick against the three-node lab cluster; see README.md. Not part of
 # `make web-e2e`, local CI or GitHub CI.
 #

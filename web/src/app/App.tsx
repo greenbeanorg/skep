@@ -19,6 +19,7 @@ import { PlannedPage } from "@/pages/PlannedPage";
 // login page and the small fallback pages stay in the main bundle.
 const AccountPage = lazy(() => import("@/pages/AccountPage").then((m) => ({ default: m.AccountPage })));
 const ClusterPage = lazy(() => import("@/pages/cluster/ClusterPage").then((m) => ({ default: m.ClusterPage })));
+const BackupsPage = lazy(() => import("@/pages/backups/BackupsPage").then((m) => ({ default: m.BackupsPage })));
 const ContainerDetailPage = lazy(() => import("@/pages/containers/ContainerDetailPage").then((m) => ({ default: m.ContainerDetailPage })));
 const ContainersPage = lazy(() => import("@/pages/containers/ContainersPage").then((m) => ({ default: m.ContainersPage })));
 const DashboardPage = lazy(() => import("@/pages/DashboardPage").then((m) => ({ default: m.DashboardPage })));
@@ -126,6 +127,14 @@ function Routed() {
             element={
               <Guarded permission={PERMISSIONS.storageRead}>
                 <StoragePage />
+              </Guarded>
+            }
+          />
+          <Route
+            path="backups"
+            element={
+              <Guarded permission={PERMISSIONS.systemRead}>
+                <BackupsPage />
               </Guarded>
             }
           />

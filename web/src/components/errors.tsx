@@ -1,6 +1,10 @@
 import type { ApiError } from "@/api/client";
-import { useClusterNodes } from "@/app/node";
+import { NodeLink, useClusterNodes } from "@/app/node";
+import { describeRefusal } from "@/components/refusals";
 import { Notice } from "@/components/ui/notice";
+
+/** toApiError's code for anything thrown that is not an answer (api/client.ts). */
+const CODE_CLIENT = "client_error";
 
 /** The codes of a forward that could not be made (step 8e-1, D37). */
 export const FORWARD_CODES = ["node_unreachable", "node_behind", "node_clock_skew", "node_version_mismatch"] as const;
@@ -68,6 +72,19 @@ function describeForward(error: ApiError): { title: string; text: string } | und
 
 /** What to tell the user about an error (ADR 0008, decision 5). */
 export function describeError(error: ApiError): { title: string; text: string } {
+  // A change that was sent and got no answer (step 9a-4, D7): its outcome
+  // is unknown, which "cannot be reached" would hide.
+  if (error.code === "outcome_unknown" && error.status === 0) {
+    return { title: "The outcome is unknown", text: `${error.message}.` };
+  }
+  // Anything thrown that is not an answer (toApiError), for example a body
+  // cut short: skep-api did answer (review fix F4).
+  if (error.code === CODE_CLIENT && error.status === 0) {
+    return {
+      title: "The answer could not be read",
+      text: "skep-api answered, but the answer was cut short or was not what this page expects. Reload; if it stays, look at the browser's console.",
+    };
+  }
   if (error.isNetwork) {
     return { title: "skep-api cannot be reached", text: "Check that the service is running on the host." };
   }
@@ -94,6 +111,8 @@ export function describeError(error: ApiError): { title: string; text: string } 
       text: `The address names ${node}, which is not a member of this cluster: the link may be out of date.`,
     };
   }
+  const refusal = describeRefusal(error);
+  if (refusal) return refusal;
   if (error.code === "cluster_refused") {
     return { title: "The cluster refused", text: `${error.message}. Nothing was written.` };
   }
@@ -167,6 +186,21 @@ function BackHome({ error }: { error: ApiError }) {
   );
 }
 
+/**
+ * The task a resource_busy names (step 9a-4, D17), as a link on the node
+ * in scope: the guest's owner on its page, the selected node on a node
+ * page.
+ */
+function BusyTask({ error }: { error: ApiError }) {
+  const id = error.details?.task_id;
+  if (error.code !== "resource_busy" || typeof id !== "string" || id === "") return null;
+  return (
+    <NodeLink to={`/tasks/${encodeURIComponent(id)}`} className="font-medium underline underline-offset-2" data-testid="busy-task">
+      the task it waits for
+    </NodeLink>
+  );
+}
+
 /** Shows an API error. With `stale`, it sits above data that is still shown. */
 export function ErrorNotice({
   error,
@@ -194,6 +228,7 @@ export function ErrorNotice({
             Try again
           </button>
         ) : null}
+        <BusyTask error={error} />
         <BackHome error={error} />
       </div>
     </Notice>
@@ -207,7 +242,8 @@ export function InlineError({ error }: { error: ApiError }) {
     <Notice tone="bad" title={title}>
       <p>{text}</p>
       {error.requestId ? <p className="mt-1 font-mono text-xs text-muted-foreground">request {error.requestId}</p> : null}
-      <div className="mt-1 text-xs">
+      <div className="mt-1 flex flex-wrap gap-3 text-xs">
+        <BusyTask error={error} />
         <BackHome error={error} />
       </div>
     </Notice>

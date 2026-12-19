@@ -3088,8 +3088,12 @@ export interface components {
             started_at?: string;
             /** Format: date-time */
             finished_at?: string;
-            /** @enum {string} */
-            mode?: "full" | "incremental";
+            /**
+             * @description `full`, a full copy, or `increment`, an incremental copy from
+             *     the snapshot the replica is at.
+             * @enum {string}
+             */
+            mode?: "full" | "increment";
             error_code?: string;
             reason?: string;
         };
@@ -3133,10 +3137,11 @@ export interface components {
             /** @description Failed copies since the last success (cancelled is not a failure); at most 10 are counted. */
             failures_in_a_row: number;
             /**
-             * @description What the next copy will be.
+             * @description What the next copy will be: `full`, a full copy, or
+             *     `increment`, an incremental copy.
              * @enum {string}
              */
-            next_mode: "full" | "incremental";
+            next_mode: "full" | "increment";
         };
         NodeReplica: {
             guest_id: string;
@@ -3232,6 +3237,13 @@ export interface components {
                 waiting: string;
                 waiting_message: string;
                 failures_in_a_row: number;
+                /** @description The newest daily backup of the guest that was refused before a task existed, since this skep-api started: when, details.reason (or the error's code when it has none) and the refusal's words as the agent gave them, at most 300 characters. Null when there is none, and null again once a daily backup of the guest has finished after it. Kept in skep-api's memory only: a restart of skep-api forgets it until the next try. A wait (busy, node_draining, maintenance, agent_unreachable) is not a refusal: it is in waiting. Absent from the answer of a build before step 9a-4. */
+                last_refusal?: {
+                    /** Format: date-time */
+                    at: string;
+                    reason: string;
+                    message: string;
+                } | null;
             } | null;
             /** @enum {string} */
             outcome?: "applied" | "unchanged";

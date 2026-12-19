@@ -18,7 +18,7 @@ describe("navigation", () => {
       "Storage",
       "Networking",
       "High availability",
-      "Backups",
+      "Backups and replicas",
       "Users and permissions",
       "Settings",
     ]) {
@@ -39,6 +39,14 @@ describe("navigation", () => {
     const item = NAV_ITEMS.find((i) => i.path === "/cluster");
     expect(item?.planned).toBeUndefined();
     expect(item?.permission).toBe(PERMISSIONS.systemRead);
+  });
+
+  it("Backups and replicas is built (step 9a-4, D13); High availability stays a placeholder", () => {
+    const item = NAV_ITEMS.find((i) => i.path === "/backups");
+    expect(item?.planned).toBeUndefined();
+    expect(item?.label).toBe("Backups and replicas");
+    expect(item?.permission).toBe(PERMISSIONS.systemRead);
+    expect(NAV_ITEMS.find((i) => i.path === "/ha")?.planned).toBeTruthy();
   });
 
   it("hides what the role cannot read", () => {

@@ -19,6 +19,7 @@ import { Notice } from "@/components/ui/notice";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import { BackToList } from "@/components/back-to-list";
+import { GuestCopyCards } from "@/pages/guests/GuestCopyCards";
 
 import { CONTAINER_CLONE_NOTE, QUARANTINE_NOTE, RCTL_LIMITS, isActive } from "./container";
 import { ContainerSnapshotsCard } from "./ContainerSnapshotsCard";
@@ -222,7 +223,8 @@ function ContainerView({ ct }: { ct: Query<Container> }) {
               {owner.label ? <Fact label="Node">{owner.label}</Fact> : null}
               <Fact label="Hostname">{c.hostname}</Fact>
               <Fact label="Template">
-                {c.template_name}
+                {/* A restored jail, or a clone of one, is tied to no template (review fix F5). */}
+                {c.template_name || "none"}
                 {c.release ? <span className="text-muted-foreground"> ({c.release})</span> : null}
               </Fact>
               <Fact label="Pool">{c.pool}</Fact>
@@ -305,6 +307,7 @@ function ContainerView({ ct }: { ct: Query<Container> }) {
         <UsageCard c={c} />
         <ConsoleLogCard id={c.id} tick={logTick} />
         {c.provisioned ? <ContainerSnapshotsCard c={c} onTask={setTask} /> : null}
+        {c.provisioned ? <GuestCopyCards kind="container" id={c.id} name={c.name} /> : null}
       </div>
 
       {editing ? (

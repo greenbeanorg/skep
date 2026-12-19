@@ -83,6 +83,12 @@
   (`node.state_backup`) and its part of the health check `backup`, from
   the step's fixed decisions D1 to D34. The passages it changes are
   marked "Amended (amendment 7)".
+- **Amendment 8 (2026-12-15)** is **Accepted** (Andy, 2026-12-19, by
+  sending the prompt of the step's merge run, with the review's fixes of
+  section 4): step 9a-4 as built, the
+  web pages of 9a (replication and backups on a guest's page, the page
+  "Backups and replicas") and one field of `GET …/backup-job`,
+  `schedule.last_refusal`, from the step's fixed decisions D1 to D24.
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
   (code, documents, library; cited "probe facts X.n"),
@@ -3971,3 +3977,165 @@ will do (`keep`, or `keep_not_applied` with the reason); and the build's
 facts R6: the replication setting's write does not repeat on
 `outcome_unknown`, while the job's write (D24) repeats as the user copy
 does.
+
+## Amendment 8 (2026-12-15, Accepted)
+
+**Status: Accepted** (Andy, 2026-12-19, by sending the prompt of the
+step's merge run, with the review's fixes of section 4 and the build
+run's three decisions for review as section 4 gives them). Written with
+the build of step 9a-4, the web pages
+of 9a, from the step's fixed decisions D1 to D24 (the review chat's
+choices, which Andy approved by sending the step's prompt). The facts it
+rests on are in [9a4-facts-20261215.md](0014-evidence/9a4-facts-20261215.md)
+(R1 to R11 and R7's table of refusal reasons).
+
+### 1. What step 9a-4 builds
+
+- **The web pages (D5 to D23).** A guest's page (VM and jail alike) gets
+  two cards. **Replication**: the setting, what the target last said of
+  its replica, the copy running now, the last and the last accepted
+  copy, the next copy or why it waits, the replica as the target answers
+  now; with `ha:manage` the actions set or change (a target chosen by
+  name among the other members, the interval in minutes), replicate now,
+  and turn off, the last two of which, and a change of target, are
+  confirmed with a tick box under "The replica on <node> is discarded".
+  **Backups**: the daily job (keep N), the node's daily hour in UTC with
+  the browser's local time, the last daily backup, the last refusal
+  (below), the next run or why it waits, and the guest's backup files in
+  its owner's directory; with `backup:manage` the actions back up now,
+  set the daily backup (keep 1 to 365) and turn it off. The menu entry
+  "Backups" becomes **"Backups and replicas"**, a page at `/backups` that
+  follows the node selector: the node's backup files (with restore as a
+  new guest and restore over the original), its set-aside copies (with
+  their discard), the replicas it holds (with the discard of a left-over
+  one), and a notice of the four health checks `backup`, `backup_jobs`,
+  `set_aside` and `replication` when one fails. Restore over the
+  original, the discard of a set-aside copy and the discard of a
+  left-over replica each need the guest's **name** typed exactly. A
+  button a role may not use is not shown; the server stays the
+  authority. Every refusal reason of R7's table has a text in the web;
+  an unknown one falls back to the server's words. No change request is
+  repeated by the client.
+- **D1. `schedule.last_refusal`** in `BackupJobView`: null, or `{at,
+  reason, message}`, the newest daily backup of the guest refused
+  **before a task existed** since this `skep-api` started (the reason is
+  `details.reason`, or the error's code when it has none; the words as
+  the agent gave them, at most 300 characters); null again once a daily
+  backup of the guest has finished after it, the rule the health check
+  `backup_jobs` already uses. Why: on the lab (step 9a-3c, case G) such a
+  refusal showed only as a count in `failures_in_a_row` and as a reason
+  in the node's health, so neither `skepctl` nor a page could say why.
+  It is kept in `skep-api`'s memory only (`internal/dailybackup`): a
+  restart of `skep_api` forgets it until the next try. A wait is not a
+  refusal. `skepctl vm|jail backup job show` prints it as "last refused:
+  <time> <reason>: <words>"; `--json` carries it.
+
+### 2. What does not change
+
+Nothing replicated, no entry type, no apply rule, no message between
+nodes, no agent operation and no other route. `internal/cluster`,
+`internal/forward` and `internal/setup` are unchanged. **Corrected by the
+review's fixes (section 4):** `internal/dailybackup` also classifies an
+agent that does not answer as a wait (F2); `internal/replrelay` changes one
+answer, `503 no_quorum` for `GET` and `PUT …/replication` when skep-cluster
+does not answer (F3); and the agent changes the words of one health text,
+the time in `set_aside`'s (F9). A client of an earlier build reads the new
+field as an unknown one and ignores it (facts R11).
+
+### 3. What is still not built
+
+- The daily hour is not editable in the web (it is the node's
+  `agent.json`); restore is on the page "Backups and replicas" only, not
+  on a guest's page; the lists show one node at a time.
+- Replication has the same gap D1 closes for backups: a copy refused
+  before a task shows in `GET …/replication` only as a count (facts,
+  "Counts and other facts"). Backlog.
+- `POST …/replication/run` still answers `500 internal_error` when
+  skep-cluster does not answer: it reads through `check` in
+  `internal/replrelay/run.go`, not `ownGuest` (the review's facts, R3),
+  and the review's file gate did not take in `run.go`. Backlog.
+  (**Corrected by the review's fixes:** `GET` and `PUT …/replication`
+  are built, F3; the daily scheduler's wait for `agent_unavailable` is
+  built, F2.)
+- Moves (9b-1), HA and the page "High availability" (9c).
+
+### 4. The review's fixes (2026-12-19)
+
+The build's lab check stopped in case W2 at one word
+([9a4-ecd1839-20261215.md](../../tests/integration/web/results/9a4-ecd1839-20261215.md)):
+the API sends the replication mode as `increment`, while
+`api/openapi.yaml` and the web's own table said `incremental`, so the
+card printed the raw word and "Replicate now" was never run from the page.
+Andy then looked at the pages on the lab on 2026-12-19 and found seven
+things in the texts: "Last copy" with a space before its comma and the
+raw mode word; an empty "Template" on `w4-j1`; "1 backup files"; two
+brackets closing at once ("))") after the directory's and the unfinished
+files' times; "No containers yet." on smith while langrishe had one; the
+notice naming `set_aside` and a time in RFC 3339; the guest's name
+wrapping in the page's tables. And one card, `w4-j1`'s Usage, said
+"skep-api cannot be reached" while the rest of the page loaded. The review
+read the code (its R1 to R12, confirmed or corrected in the facts file's
+section "The review's facts") and fixed:
+
+- **F1. The mode word stays the code's `increment`.** The agent,
+  `skepctl` and the earlier lab results use it, and it travels between
+  nodes. `api/openapi.yaml` documents `[full, increment]` for
+  `ReplicationRun.mode` and `ReplicationSchedule.next_mode`; the card says
+  "<time>, incremental copy, succeeded" and "(an incremental copy)"; a
+  word the table does not have is shown as the server gives it. Every fake
+  in `web/` and `cmd/skepctl/replicas_test.go` uses `increment`.
+- **F2. An agent that does not answer is a wait** in the daily
+  scheduler: `agent_unavailable` is the 15 s `agent` wait, as step 9a-3c
+  decided for an unreachable agent; it counts no failure and sets no
+  `last_refusal`. Why: the agent client's own error is a `*models.Error`
+  and fell through `classify` as a refusal (facts R2).
+- **F3. `skep-cluster` not answering is `503 no_quorum`, `not_written`**
+  for `GET` and `PUT …/replication`, as the backup job answers it (facts
+  R3; nothing is written before the read). `POST …/replication/run` reads
+  elsewhere (`run.go`) and stays a backlog row (section 3).
+- **F4. An answer that could not be read has its own text.** The client
+  gives anything thrown that is not an answer the code `client_error`
+  with status 0, which the pages said as "skep-api cannot be reached";
+  it now reads "The answer could not be read: skep-api answered, but the
+  answer was cut short or was not what this page expects. Reload; if it
+  stays, look at the browser's console." On the lab, `GET /metrics` for
+  langrishe answered 200 with complete JSON and `w4-j1`'s entry from
+  smith and from langrishe (facts R4(a)); the Usage card and its route are
+  as on main (R4(c)). What the lab browser saw is in the results of the
+  step's merge run (case X3).
+- **F5. A jail without a template** says "none": a restore (as new or
+  over the original) and a clone of a restored jail leave the template
+  empty (facts R5).
+- **F6. One backup file** in the singular, on the card and in the keep
+  note.
+- **F7. No bracket inside a bracket:** "The backup directory … is in
+  order. Checked <time>."; the unfinished files as "<path>: <size>,
+  <time>".
+- **F8. An empty list names its node** in a cluster of more than one
+  member: "No containers on <node>." and "No virtual machines on
+  <node>."; a single host keeps "… yet.".
+- **F9. The notice names its checks in words** ("Backup directory",
+  "Daily backups", "Set-aside copies", "Replication"), the server's words
+  after each; the agent's `set_aside` text gives a copy's time as
+  `2006-01-02 15:04 UTC`.
+- **F10.** The guest's name and kind stay on one line in the page's
+  three tables.
+- **F11. The last copy's error in words** (`REFUSAL_TEXT`, then the code
+  and reason in brackets); "nothing yet (the target reports within about
+  half a minute of a copy)": the target's upkeep pass runs every 30 s
+  (`UpkeepInterval`, facts R10).
+- **F12. A guest with no job that was not backed up from the card**
+  shows "Its backup files, if any, are on the page Backups and replicas
+  of <owner>", a link with the owner selected, and sends no request.
+- **F13. Restore over the original asks the backup's name**, as built: a
+  guest's name cannot change (facts R12), so it is the guest's present
+  name.
+
+The build run's three decisions for review, as accepted: (1) the mode
+word stays `increment` (F1); (2) `GET …/backup-job` answering `409
+backup_refused` on a host with no backup operation (the Linux
+development stack) stays, with its backlog row; (3) the `skep-repl` hold
+inside a set-aside copy is expected: a discard releases Skep's holds.
+Also accepted as built: the page shows the feature-level note and hides
+its actions below level 2; the README row as reworded.
+

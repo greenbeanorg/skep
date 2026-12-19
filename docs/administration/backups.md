@@ -394,6 +394,26 @@ A snapshot or template that a set-aside copy was cloned from cannot be
 deleted until the copy is discarded; the refusal names the copy and the
 discard command.
 
+## In the web interface
+
+A guest's page (VM or jail) has a **Backups** card: its daily backup job
+and keep N, the daily hour in UTC with your local time, the last daily
+backup, why the last one was refused, the next one or why it waits, and
+how many of its backup files its node's directory holds. With
+`backup:manage` it offers **Back up now**, **Set daily backup** (keep N
+from 1 to 365, 7 by default) and **Turn off** (no file is removed).
+
+**Backups and replicas**, in the navigation, shows one node at a time, the
+one chosen in the node selector: its directory's state, its backup files
+newest first with whether each guest still exists and which node owns
+it, its set-aside copies and the replicas it holds. From there, **Restore
+as new** and **Restore over** (the original; offered only on the node
+that owns the guest), and the **Discard** of a set-aside copy
+(`ha:manage`). A restore over the original and a discard each need the
+guest's name typed exactly. The daily hour and the backup directory are
+still set in `agent.json`, and a backup is still copied to another node
+by hand. See [the web interface](web-ui.md#replication-backups-and-set-aside-copies).
+
 ## Health
 
 The agent's health check `backup` reports the backup directory's last
@@ -417,6 +437,17 @@ check and the last copy of Skep's own state. It is **not critical**:
 at most five guests, then "and N more". A guest whose daily backup only
 waits is not named. It reads `skep-api`'s memory only.
 
+**Why a daily backup was refused.** A daily backup can be refused before
+its task exists (for example `directory_unsafe` or `encrypted`): then
+there is no task to read. The guest's job view says why: `skepctl jail|vm
+backup job show` prints "last refused: <time> <reason>: <the agent's
+words>", `GET …/backup-job` carries it as `schedule.last_refusal`
+(`at`, `reason`, `message`), and the guest's Backups card in the web
+interface shows it. It is the newest such refusal, and it goes away once a
+daily backup of the guest has finished after it. Like the health check, it
+is kept in `skep-api`'s memory: after a restart of `skep_api` it is not
+shown until the next try.
+
 A degraded node keeps serving requests and running its guests:
 `GET /api/v1/health` still answers `200`, with `"status": "degraded"`; only
 the node's backups and restores are refused (`directory_unsafe`) until the
@@ -439,8 +470,8 @@ list` (and in `GET /api/v1/backups`) and in the agent's log.
 
 The agent's health check `set_aside` is **not critical** either: it is
 `degraded` while the node holds set-aside copies ("N set-aside copies wait to
-be discarded", naming at most five) or a restore over the original that did
-not settle. It reads the agent's table only. Discard the copies to clear it.
+be discarded: <guest> (2026-12-15 18:10 UTC), …", naming at most five) or a
+restore over the original that did not settle. It reads the agent's table only. Discard the copies to clear it.
 
 **An upgrade still completes** on a node whose backup directory fails its
 check, whose last copy of Skep's own state failed, or that holds set-aside
