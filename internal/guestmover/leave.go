@@ -90,7 +90,7 @@ func (m *Mover) Start(ctx context.Context, kind, guestID string, req models.Move
 	if !m.quorum() {
 		return out, auth.NoQuorum(auth.OutcomeNotWritten, "this node has no quorum: no move starts; nothing was written")
 	}
-	a, err := m.o.HA.Read(ctx, 0, 0)
+	a, err := m.read(ctx, 0, 0)
 	if err != nil {
 		return out, auth.NoQuorum(auth.OutcomeNotWritten, "skep-cluster did not answer: no move starts; nothing was written")
 	}
@@ -420,6 +420,24 @@ func (r *run) changeOwner(ctx context.Context) {
 	}
 }
 
+// errNoBase is a conversion whose base no one knows yet.
+var errNoBase = errors.New("the base of the move's last copy is not known yet")
+
+// rowBase is the base of the agent's row of the move, and whether the
+// agent holds one.
+func (m *Mover) rowBase(ctx context.Context, guestID, moveID string) (string, bool, error) {
+	rows, err := m.o.Agent.MoveRows(moveCaller(ctx))
+	if err != nil {
+		return "", false, err
+	}
+	for _, r := range rows {
+		if r.GuestID == guestID && r.MoveID == moveID {
+			return r.Base, true, nil
+		}
+	}
+	return "", false, nil
+}
+
 // toReplica is D23 step 9: the old copy becomes the new replica, tried
 // again until it is done (it never gives up).
 func (r *run) toReplica(ctx context.Context, base string) {
@@ -431,7 +449,23 @@ func (r *run) toReplica(ctx context.Context, base string) {
 func (m *Mover) convert(ctx context.Context, kind, guestID, moveID, clusterID, base string, say func(string)) {
 	req := models.GuestMoveRequest{Kind: kind, GuestID: guestID, MoveID: moveID, ClusterID: clusterID, Base: base}
 	for {
-		t, err := m.o.Agent.SubmitMove(ctx, models.TaskGuestToReplica, req)
+		if req.Base == "" {
+			// A move taken up after a restart, whose activation is no
+			// longer pending, knows no base: the agent's leave row of the
+			// move holds its last copy's. No row: nothing is left to
+			// convert.
+			b, found, err := m.rowBase(ctx, guestID, moveID)
+			if err == nil && !found {
+				m.setProblem(guestID, "")
+				return
+			}
+			req.Base = b
+		}
+		var t models.Task
+		err := errNoBase
+		if req.Base != "" {
+			t, err = m.o.Agent.SubmitMove(ctx, models.TaskGuestToReplica, req)
+		}
 		if err == nil {
 			_, err = m.waitTask(ctx, t.ID)
 		}

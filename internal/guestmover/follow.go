@@ -23,7 +23,7 @@ func (m *Mover) Follow(ctx context.Context) {
 	var after uint64
 	lastRows := time.Time{}
 	for ctx.Err() == nil {
-		a, err := m.o.HA.Read(ctx, after, m.o.PollWait)
+		a, err := m.read(ctx, after, m.o.PollWait)
 		if err != nil {
 			if sleep(ctx, min(time.Second, m.o.RetryEvery)) != nil {
 				return
@@ -364,7 +364,7 @@ func (m *Mover) Abort(ctx context.Context, kind, guestID, moveID string) (models
 // older.
 func (m *Mover) Show(ctx context.Context, kind, guestID string) (models.MoveView, error) {
 	v := models.MoveView{GuestID: guestID}
-	a, err := m.o.HA.Read(ctx, 0, 0)
+	a, err := m.read(ctx, 0, 0)
 	if err != nil {
 		return v, auth.NoQuorum(auth.OutcomeNotWritten, "skep-cluster did not answer")
 	}
@@ -403,7 +403,7 @@ func (m *Mover) Show(ctx context.Context, kind, guestID string) (models.MoveView
 // activation pending (D30): a read of it answers 409 resource_busy,
 // reason activating, not 404.
 func (m *Mover) Activating(ctx context.Context, guestID string) bool {
-	a, err := m.o.HA.Read(ctx, 0, 0)
+	a, err := m.read(ctx, 0, 0)
 	if err != nil {
 		return false
 	}

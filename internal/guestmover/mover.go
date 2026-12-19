@@ -105,6 +105,8 @@ type Mover struct {
 	problems map[string]string
 	// started says the loop has judged the moves under way at its start.
 	started bool
+	// seen is the highest index of a current ha-read answer (read).
+	seen uint64
 
 	ctx    context.Context
 	cancel context.CancelFunc

@@ -72,9 +72,29 @@ func (m *Mover) writeUntil(ctx context.Context, st func(string), typ, op, actor 
 	}
 }
 
+// read is every ha-read of the mover. An answer older than one the mover
+// has already seen (two reads in flight at once can come back out of
+// order) is marked not current, so that no step is taken from it: a
+// state from before an entry the mover has seen applied could show a
+// move that has not begun, or an owner that has changed.
+func (m *Mover) read(ctx context.Context, after uint64, wait time.Duration) (haapi.Answer, error) {
+	a, err := m.o.HA.Read(ctx, after, wait)
+	if err != nil {
+		return a, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if a.Index < m.seen {
+		a.Current = false
+	} else if a.Current {
+		m.seen = a.Index
+	}
+	return a, nil
+}
+
 // current is one ha-read with no wait; only a current answer is used.
 func (m *Mover) current(ctx context.Context) (haapi.Answer, bool) {
-	a, err := m.o.HA.Read(ctx, 0, 0)
+	a, err := m.read(ctx, 0, 0)
 	if err != nil || !a.Current {
 		return a, false
 	}
@@ -85,7 +105,7 @@ func (m *Mover) current(ctx context.Context) (haapi.Answer, bool) {
 func (m *Mover) await(ctx context.Context, done func(haapi.Answer) bool) (haapi.Answer, error) {
 	var after uint64
 	for {
-		a, err := m.o.HA.Read(ctx, after, m.o.PollWait)
+		a, err := m.read(ctx, after, m.o.PollWait)
 		if err == nil && a.Current && done(a) {
 			return a, nil
 		}
