@@ -473,7 +473,7 @@ describe("the health notice (D20)", () => {
     fakeApi(replies({ "GET /api/v1/system": { status: 200, body: sys } }));
     renderApp("/backups");
     const n = await screen.findByTestId("health-notice");
-    expect(n).toHaveTextContent("set_aside: set-aside copies: w4-j1 (1)");
+    expect(n).toHaveTextContent("Set-aside copies: set-aside copies: w4-j1 (1)");
     expect(n).not.toHaveTextContent("tank is 91% full");
   });
 });

@@ -38,6 +38,7 @@ import {
   ReloadButton,
   dailyHourText,
   useBelowLevel2,
+  useGuestOwner,
   useChange,
   utcAndLocal,
 } from "./common";
@@ -63,6 +64,11 @@ export function parseKeep(text: string): { keep?: number; problem?: string } {
 export function dailyRunning(v: BackupJobView | undefined): boolean {
   const sc = v?.schedule;
   return Boolean(v?.job && sc && !sc.waiting && !sc.next_run_at);
+}
+
+/** "1 backup file", "2 backup files" (review fix F6). */
+export function filesText(n: number): string {
+  return `${n} backup file${n === 1 ? "" : "s"}`;
 }
 
 /** The guest's backup files in a list, newest first by creation. */
@@ -95,6 +101,7 @@ export function BackupsCard({ kind, id, name }: { kind: GuestKind; id: string; n
   // The owner's scope: its ID, or nothing for the node logged in to (no
   // parameter); its member name for links.
   const scope = useNodeScope();
+  const owner = useGuestOwner();
   const ownerNode = scope.node;
   const files = useQueryAt<BackupList>(ownerNode, wantFiles ? "backups" : null, (o) => api.backups(o), {
     refreshMs: CARD_REFRESH_MS,
@@ -137,6 +144,7 @@ export function BackupsCard({ kind, id, name }: { kind: GuestKind; id: string; n
         {job.error && v ? <InlineError error={job.error} /> : null}
         {v ? <JobFacts v={v} /> : job.loading ? <p className="text-sm text-muted-foreground">Reading…</p> : null}
         {wantFiles ? <FilesLine id={id} list={files.data} error={files.error !== undefined} ownerName={scope.linkNode} /> : null}
+        {!wantFiles && v && can(PERMISSIONS.systemRead) ? <FilesHint ownerLink={scope.linkNode} ownerName={owner.name} /> : null}
 
         {unchanged ? (
           <Notice tone="info" title="Nothing was written">
@@ -146,7 +154,7 @@ export function BackupsCard({ kind, id, name }: { kind: GuestKind; id: string; n
         {started ? (
           <p className="text-sm" data-testid="keep-note">
             {started.keep
-              ? `Keeps the newest ${started.keep} backup files of this guest after this backup.`
+              ? `Keeps the newest ${filesText(started.keep)} of this guest after this backup.`
               : started.keep_not_applied
                 ? `${started.keep_not_applied}.`
                 : null}
@@ -216,7 +224,7 @@ function JobFacts({ v }: { v: BackupJobView }) {
     <Facts>
       <Fact label="Daily backup">
         <span data-testid="job">
-          {v.job ? `Daily, keeping its newest ${v.job.keep} backup files` : "No daily backup"}
+          {v.job ? `Daily, keeping its newest ${filesText(v.job.keep)}` : "No daily backup"}
         </span>
       </Fact>
       <Fact label="This node's daily hour">
@@ -304,8 +312,24 @@ function FilesLine({ id, list, error, ownerName }: { id: string; list: BackupLis
     <p className="text-sm" data-testid="files-line">
       {mine.length === 0
         ? "No backup file of this guest in its node's directory"
-        : `${mine.length} backup file${mine.length === 1 ? "" : "s"} of this guest in its node's directory, the newest ${utcAndLocal(mine[0]?.created)}`}{" "}
+        : `${filesText(mine.length)} of this guest in its node's directory, the newest ${utcAndLocal(mine[0]?.created)}`}{" "}
       ({link}).
+    </p>
+  );
+}
+
+/**
+ * A guest with no job that was not backed up from the card (review fix
+ * F12): where its files would be, with no request (D10).
+ */
+function FilesHint({ ownerLink, ownerName }: { ownerLink: string | undefined; ownerName: string | undefined }) {
+  return (
+    <p className="text-sm text-muted-foreground" data-testid="files-hint">
+      Its backup files, if any, are on the page{" "}
+      <NodeLink to="/backups" at={{ linkNode: ownerLink }} className="underline underline-offset-2">
+        Backups and replicas
+      </NodeLink>
+      {ownerName ? ` of ${ownerName}` : ""}.
     </p>
   );
 }

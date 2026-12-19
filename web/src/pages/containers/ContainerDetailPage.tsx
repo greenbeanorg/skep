@@ -223,7 +223,8 @@ function ContainerView({ ct }: { ct: Query<Container> }) {
               {owner.label ? <Fact label="Node">{owner.label}</Fact> : null}
               <Fact label="Hostname">{c.hostname}</Fact>
               <Fact label="Template">
-                {c.template_name}
+                {/* A restored jail, or a clone of one, is tied to no template (review fix F5). */}
+                {c.template_name || "none"}
                 {c.release ? <span className="text-muted-foreground"> ({c.release})</span> : null}
               </Fact>
               <Fact label="Pool">{c.pool}</Fact>

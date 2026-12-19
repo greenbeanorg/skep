@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ApiError } from "@/api/client";
+import { ApiError, toApiError } from "@/api/client";
 
 import { describeError } from "./errors";
 
@@ -39,5 +39,20 @@ describe("describeError: the quorum refusals (web run W1, D5, D8)", () => {
 
   it("another 503 is unchanged", () => {
     expect(describeError(new ApiError(503, "node_draining", "in maintenance")).title).toBe("The service is not available");
+  });
+});
+
+describe("describeError: an answer that could not be read (step 9a-4 review fix F4)", () => {
+  it("client_error has its own text, not 'cannot be reached'", () => {
+    const d = describeError(toApiError(new TypeError("body stream ended early")));
+    expect(d).toEqual({
+      title: "The answer could not be read",
+      text: "skep-api answered, but the answer was cut short or was not what this page expects. Reload; if it stays, look at the browser's console.",
+    });
+  });
+
+  it("network_error keeps its text", () => {
+    const d = describeError(new ApiError(0, "network_error", "skep-api cannot be reached."));
+    expect(d).toEqual({ title: "skep-api cannot be reached", text: "Check that the service is running on the host." });
   });
 });

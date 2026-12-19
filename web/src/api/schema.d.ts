@@ -3088,8 +3088,12 @@ export interface components {
             started_at?: string;
             /** Format: date-time */
             finished_at?: string;
-            /** @enum {string} */
-            mode?: "full" | "incremental";
+            /**
+             * @description `full`, a full copy, or `increment`, an incremental copy from
+             *     the snapshot the replica is at.
+             * @enum {string}
+             */
+            mode?: "full" | "increment";
             error_code?: string;
             reason?: string;
         };
@@ -3133,10 +3137,11 @@ export interface components {
             /** @description Failed copies since the last success (cancelled is not a failure); at most 10 are counted. */
             failures_in_a_row: number;
             /**
-             * @description What the next copy will be.
+             * @description What the next copy will be: `full`, a full copy, or
+             *     `increment`, an incremental copy.
              * @enum {string}
              */
-            next_mode: "full" | "incremental";
+            next_mode: "full" | "increment";
         };
         NodeReplica: {
             guest_id: string;

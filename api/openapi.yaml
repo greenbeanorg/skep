@@ -5265,7 +5265,10 @@ components:
           format: date-time
         mode:
           type: string
-          enum: [full, incremental]
+          enum: [full, increment]
+          description: |
+            `full`, a full copy, or `increment`, an incremental copy from
+            the snapshot the replica is at.
         error_code:
           type: string
         reason:
@@ -5318,8 +5321,10 @@ components:
           description: Failed copies since the last success (cancelled is not a failure); at most 10 are counted.
         next_mode:
           type: string
-          enum: [full, incremental]
-          description: What the next copy will be.
+          enum: [full, increment]
+          description: |
+            What the next copy will be: `full`, a full copy, or
+            `increment`, an incremental copy.
     NodeReplica:
       type: object
       required: [guest_id, kind, name, state, bytes, missing_bridges, role]

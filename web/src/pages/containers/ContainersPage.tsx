@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router";
 
 import { api } from "@/api/client";
-import { NodeLink, useNodePath, useNodeQuery } from "@/app/node";
+import { NodeLink, useClusterNodes, useNodePath, useNodeQuery } from "@/app/node";
 import { useNodeScope } from "@/app/nodescope";
 import { PERMISSIONS, type Container } from "@/api/types";
 import { useSession } from "@/app/session";
@@ -37,6 +37,8 @@ export function ContainersPage() {
   const navigate = useNavigate();
   const at = useNodePath();
   const { label } = useNodeScope();
+  // In a cluster an empty list names its node (review fix F8).
+  const { members } = useClusterNodes();
   const list = useNodeQuery("containers", (o) => api.containers(o), { refreshMs: 3_000 });
   const [creating, setCreating] = useState(false);
   const caps = system.data?.containers;
@@ -68,7 +70,7 @@ export function ContainersPage() {
               <Skeleton className="h-5 w-2/3" />
             </div>
           ) : items.length === 0 ? (
-            <p className="p-4 text-sm text-muted-foreground">No containers yet.</p>
+            <p className="p-4 text-sm text-muted-foreground">{members.length > 1 && label ? `No containers on ${label}.` : "No containers yet."}</p>
           ) : (
             <Table>
               <TableHeader>

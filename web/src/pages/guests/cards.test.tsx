@@ -136,7 +136,7 @@ describe("the Replication card's states (D8)", () => {
     expect(c.getByTestId("repl-ready")).toHaveTextContent("replica ready");
     expect(c.getByTestId("repl-last")).toHaveTextContent("incremental copy");
     expect(c.getByTestId("repl-next")).toHaveTextContent("2026-12-15 10:15 UTC");
-    expect(c.getByTestId("repl-next")).toHaveTextContent("incremental");
+    expect(c.getByTestId("repl-next")).toHaveTextContent("(an incremental copy)");
     expect(c.getByTestId("repl-replica")).toHaveTextContent("ready");
   });
 
@@ -170,7 +170,7 @@ describe("the Replication card's states (D8)", () => {
     expect(c.getByTestId("repl-next")).toHaveTextContent("waits (maintenance): the guest's node or its target is in maintenance");
     expect(c.getByTestId("repl-next")).toHaveTextContent("a full copy");
     expect(c.getByTestId("repl-failures")).toHaveTextContent("3");
-    expect(c.getByTestId("repl-last")).toHaveTextContent("replication_refused (mac_in_use)");
+    expect(c.getByTestId("repl-last")).toHaveTextContent("(replication_refused: mac_in_use)");
   });
 
   it("the target that could not be asked: replica_error in words", async () => {

@@ -78,8 +78,10 @@ export function SetAsideSection({
                 {list.items.map((c) => (
                   <TableRow key={c.id} data-testid="setaside-row" data-id={c.id}>
                     <TableCell>
-                      <GuestName id={c.guest_id} name={c.guest_name} kind={c.kind} exists={c.guest_exists} />
-                      <span className="ml-1 text-xs text-muted-foreground">{c.kind === "vm" ? "VM" : "jail"}</span>
+                      <span className="whitespace-nowrap" data-testid="guest-cell-name">
+                        <GuestName id={c.guest_id} name={c.guest_name} kind={c.kind} exists={c.guest_exists} />
+                        <span className="ml-1 text-xs text-muted-foreground">{c.kind === "vm" ? "VM" : "jail"}</span>
+                      </span>
                       {!c.guest_exists ? <span className="block text-xs text-muted-foreground">the guest no longer exists</span> : null}
                     </TableCell>
                     <TableCell className="text-xs">
@@ -205,8 +207,10 @@ export function ReplicasSection({
                 {list.items.map((r) => (
                   <TableRow key={r.guest_id} data-testid="replica-row" data-guest={r.guest_id} data-role={r.role}>
                     <TableCell>
-                      <span className="font-medium">{r.name}</span>
-                      <span className="ml-1 text-xs text-muted-foreground">{r.kind === "vm" ? "VM" : "jail"}</span>
+                      <span className="whitespace-nowrap" data-testid="guest-cell-name">
+                        <span className="font-medium">{r.name}</span>
+                        <span className="ml-1 text-xs text-muted-foreground">{r.kind === "vm" ? "VM" : "jail"}</span>
+                      </span>
                     </TableCell>
                     <TableCell className="text-xs">{r.origin_name || r.origin_node || "unknown"}</TableCell>
                     <TableCell className="text-xs">

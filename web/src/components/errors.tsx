@@ -3,6 +3,9 @@ import { NodeLink, useClusterNodes } from "@/app/node";
 import { describeRefusal } from "@/components/refusals";
 import { Notice } from "@/components/ui/notice";
 
+/** toApiError's code for anything thrown that is not an answer (api/client.ts). */
+const CODE_CLIENT = "client_error";
+
 /** The codes of a forward that could not be made (step 8e-1, D37). */
 export const FORWARD_CODES = ["node_unreachable", "node_behind", "node_clock_skew", "node_version_mismatch"] as const;
 
@@ -73,6 +76,14 @@ export function describeError(error: ApiError): { title: string; text: string } 
   // is unknown, which "cannot be reached" would hide.
   if (error.code === "outcome_unknown" && error.status === 0) {
     return { title: "The outcome is unknown", text: `${error.message}.` };
+  }
+  // Anything thrown that is not an answer (toApiError), for example a body
+  // cut short: skep-api did answer (review fix F4).
+  if (error.code === CODE_CLIENT && error.status === 0) {
+    return {
+      title: "The answer could not be read",
+      text: "skep-api answered, but the answer was cut short or was not what this page expects. Reload; if it stays, look at the browser's console.",
+    };
   }
   if (error.isNetwork) {
     return { title: "skep-api cannot be reached", text: "Check that the service is running on the host." };

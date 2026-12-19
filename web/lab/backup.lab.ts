@@ -362,9 +362,9 @@ test("W2: replication of w4-j1 to star from its page; the first copy; replicate 
   await expect(card.getByTestId("repl-ready")).toContainText("replica ready", { timeout: 60_000 });
   await expect(card.getByTestId("repl-accepted")).toBeVisible();
   await expect(card.getByTestId("repl-next")).toContainText("UTC");
-  // The API's word is "increment" (internal/replication/proto.go), though
-  // api/openapi.yaml documents "incremental": the check looks for the code's word.
-  await expect(card.getByTestId("repl-next")).toContainText("increment");
+  // The API's word is "increment"; the card says "an incremental copy"
+  // (step 9a-4 review fix F1).
+  await expect(card.getByTestId("repl-next")).toContainText("(an incremental copy)");
   await said(page, "W2-set", card);
   const v = (await get(`/containers/${jailId}/replication`)).body as {
     setting: { target_name: string; interval_s: number };

@@ -12,6 +12,7 @@ import { PERMISSIONS, type GuestKind, type ReplicationSetResult, type Replicatio
 import { NodeLink, useClusterNodes } from "@/app/node";
 import { useSession } from "@/app/session";
 import { InlineError } from "@/components/errors";
+import { REFUSAL_TEXT } from "@/components/refusals";
 import { Fact, Facts } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -55,7 +56,9 @@ export function intervalText(seconds: number): string {
   return m === 1 ? "1 minute" : `${m} minutes`;
 }
 
-const MODE: Record<string, string> = { full: "full copy", incremental: "incremental copy" };
+/** The API's mode words (`increment` is the code's word, facts R1), in words. */
+const MODE: Record<string, string> = { full: "full copy", increment: "incremental copy" };
+const NEXT_MODE: Record<string, string> = { full: "a full copy", increment: "an incremental copy" };
 
 /** The Replication card of a guest's page. */
 export function ReplicationCard({ kind, id, name }: { kind: GuestKind; id: string; name: string }) {
@@ -212,7 +215,7 @@ function ReplicationFacts({ v }: { v: ReplicationView }) {
             ) : null}
           </span>
         ) : (
-          <span className="text-muted-foreground">nothing yet</span>
+          <span className="text-muted-foreground">nothing yet (the target reports within about half a minute of a copy)</span>
         )}
       </Fact>
       {v.run_task_id ? (
@@ -225,11 +228,12 @@ function ReplicationFacts({ v }: { v: ReplicationView }) {
       {last ? (
         <Fact label="Last copy">
           <span data-testid="repl-last">
-            {utcAndLocal(last.started_at)} {last.mode ? `, ${MODE[last.mode] ?? last.mode}` : ""}, {last.status}
-            {last.error_code ? (
+            {utcAndLocal(last.started_at)}
+            {last.mode ? `, ${MODE[last.mode] ?? last.mode}` : ""}, {last.status}
+            {last.error_code || last.reason ? (
               <span className="block text-xs text-bad">
-                {last.error_code}
-                {last.reason ? ` (${last.reason})` : ""}
+                {last.reason ? (REFUSAL_TEXT.replication_refused[last.reason] ?? last.reason) : ""}
+                {last.error_code ? ` (${last.error_code}${last.reason ? `: ${last.reason}` : ""})` : ""}
               </span>
             ) : null}{" "}
             <NodeLink to={`/tasks/${encodeURIComponent(last.task_id)}`} className="text-xs text-muted-foreground hover:underline">
@@ -262,7 +266,7 @@ function ReplicationFacts({ v }: { v: ReplicationView }) {
           ) : (
             "not known yet"
           )}
-          {sc?.next_mode ? <span className="text-muted-foreground"> ({sc.next_mode === "full" ? "a full copy" : sc.next_mode})</span> : null}
+          {sc?.next_mode ? <span className="text-muted-foreground"> ({NEXT_MODE[sc.next_mode] ?? sc.next_mode})</span> : null}
         </span>
       </Fact>
       {sc && sc.failures_in_a_row > 0 ? (

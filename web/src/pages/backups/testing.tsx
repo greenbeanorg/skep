@@ -26,8 +26,10 @@ import { AppShell } from "@/layouts/AppShell";
 import { cluster, LANGRISHE, SELF, STAR, type Reply } from "@/pages/cluster/testing";
 import { BackupsPage } from "@/pages/backups/BackupsPage";
 import { ContainerDetailPage } from "@/pages/containers/ContainerDetailPage";
+import { ContainersPage } from "@/pages/containers/ContainersPage";
 import { jail } from "@/pages/containers/fixtures";
 import { VMDetailPage } from "@/pages/vms/VMDetailPage";
+import { VMsPage } from "@/pages/vms/VMsPage";
 
 export { LANGRISHE, SELF, STAR };
 
@@ -61,7 +63,7 @@ export function replicated(over: Partial<ReplicationView> = {}): ReplicationView
       missing_bridges: [],
     },
     schedule: {
-      last_run: { task_id: "t-r1", status: "succeeded", started_at: "2026-12-15T10:00:00Z", finished_at: "2026-12-15T10:00:06Z", mode: "incremental" },
+      last_run: { task_id: "t-r1", status: "succeeded", started_at: "2026-12-15T10:00:00Z", finished_at: "2026-12-15T10:00:06Z", mode: "increment" },
       last_accepted_at: "2026-12-15T10:00:00Z",
       age_s: 120,
       late: false,
@@ -69,7 +71,7 @@ export function replicated(over: Partial<ReplicationView> = {}): ReplicationView
       waiting: "",
       waiting_message: "",
       failures_in_a_row: 0,
-      next_mode: "incremental",
+      next_mode: "increment",
     },
     ...over,
   } as Partial<ReplicationView>);
@@ -202,6 +204,8 @@ export function renderApp(path: string) {
                   <Route path="containers/:id" element={<ContainerDetailPage />} />
                   <Route path="vms/:id" element={<VMDetailPage />} />
                   <Route path="backups" element={<BackupsPage />} />
+                  <Route path="containers" element={<ContainersPage />} />
+                  <Route path="vms" element={<VMsPage />} />
                   <Route path="*" element={<div data-testid="elsewhere" />} />
                 </Route>
               </Routes>

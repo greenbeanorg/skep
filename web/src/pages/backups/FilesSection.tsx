@@ -147,7 +147,7 @@ export function FilesSection({
             <ul className="mt-1 space-y-0.5 font-mono text-xs">
               {list.unfinished.map((u) => (
                 <li key={u.path}>
-                  {u.path} ({formatBytes(u.size_bytes)}, {utcAndLocal(u.modified)})
+                  {u.path}: {formatBytes(u.size_bytes)}, {utcAndLocal(u.modified)}
                 </li>
               ))}
             </ul>
@@ -212,8 +212,8 @@ function DirectoryState({ list }: { list: BackupList }) {
   }
   return (
     <p className="text-sm text-muted-foreground" data-testid="dir-state">
-      The backup directory <span className="font-mono">{d?.directory ?? ""}</span> is in order
-      {d?.at ? ` (checked ${utcAndLocal(d.at)})` : ""}.
+      The backup directory <span className="font-mono">{d?.directory ?? ""}</span> is in order.
+      {d?.at ? ` Checked ${utcAndLocal(d.at)}.` : ""}
     </p>
   );
 }
@@ -248,8 +248,10 @@ function FileRow({
   return (
     <TableRow data-testid="file-row" data-backup={f.backup_id}>
       <TableCell>
-        <GuestName id={f.guest_id ?? ""} name={f.name ?? ""} kind={f.kind} exists={exists} />
-        <span className="ml-1 text-xs text-muted-foreground">{f.kind === "vm" ? "VM" : "jail"}</span>
+        <span className="whitespace-nowrap" data-testid="guest-cell-name">
+          <GuestName id={f.guest_id ?? ""} name={f.name ?? ""} kind={f.kind} exists={exists} />
+          <span className="ml-1 text-xs text-muted-foreground">{f.kind === "vm" ? "VM" : "jail"}</span>
+        </span>
         {f.duplicate ? (
           <Badge tone="warn" className="ml-2">
             duplicate

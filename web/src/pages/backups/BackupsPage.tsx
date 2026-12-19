@@ -23,6 +23,14 @@ import { guestsById } from "./shared";
 /** The health checks the page names when they fail (D20). */
 export const PAGE_CHECKS = ["backup", "backup_jobs", "set_aside", "replication"] as const;
 
+/** The four checks' names in words (review fix F9). */
+export const CHECK_TEXT: Record<(typeof PAGE_CHECKS)[number], string> = {
+  backup: "Backup directory",
+  backup_jobs: "Daily backups",
+  set_aside: "Set-aside copies",
+  replication: "Replication",
+};
+
 /** The page's failing checks, each with its own words. */
 export function failingChecks(sys: System | undefined): { name: string; words: string; status: string }[] {
   const checks = sys?.health?.checks ?? {};
@@ -71,7 +79,7 @@ export function BackupsPage() {
         <Notice tone="warn" title="Needs attention" className="mb-4" data-testid="health-notice">
           {failing.map((c) => (
             <p key={c.name} data-check={c.name}>
-              <span className="font-medium">{c.name}</span>
+              <span className="font-medium">{CHECK_TEXT[c.name as (typeof PAGE_CHECKS)[number]] ?? c.name}</span>
               {c.words ? <>: {c.words}</> : ` is ${c.status}`}
             </p>
           ))}
