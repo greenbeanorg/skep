@@ -190,6 +190,7 @@ func within(t *testing.T, what string, ok func() bool) {
 func TestFixStartWaits(t *testing.T) {
 	for _, how := range passingStarts {
 		t.Run("b/"+how, func(t *testing.T) {
+			t.Parallel()
 			w := scenario(t)
 			w.plan("b", how, how)
 			w.startMovers(t)
@@ -201,6 +202,7 @@ func TestFixStartWaits(t *testing.T) {
 			}
 		})
 		t.Run("a/"+how, func(t *testing.T) {
+			t.Parallel()
 			w := scenario(t)
 			w.clashOnStart()
 			w.plan("a", how, how)
@@ -213,6 +215,7 @@ func TestFixStartWaits(t *testing.T) {
 	}
 	for _, how := range []string{"failed", "maintenance"} {
 		t.Run("b/"+how, func(t *testing.T) {
+			t.Parallel()
 			w := scenario(t)
 			w.plan("b", how)
 			w.startMovers(t)
@@ -222,7 +225,7 @@ func TestFixStartWaits(t *testing.T) {
 				t.Fatalf("last move %+v, runs %v", l, w.runs(w.nodes[1]))
 			}
 		})
-		t.Run("a/"+how, func(t *testing.T) { w := scenario(t); w.plan("a", how); w.downOnA(t) })
+		t.Run("a/"+how, func(t *testing.T) { t.Parallel(); w := scenario(t); w.plan("a", how); w.downOnA(t) })
 	}
 	// What passes is waited for StallAfter at the most, saying why.
 	t.Run("b/stalled", func(t *testing.T) {
