@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/greenbeanorg/skep/internal/database"
 	"github.com/greenbeanorg/skep/internal/hostops"
 	"github.com/greenbeanorg/skep/internal/tasks"
 	"github.com/greenbeanorg/skep/pkg/models"
@@ -183,7 +184,13 @@ func (s *Service) runReplicate(ctx context.Context, task tasks.Task, report task
 			return nil, err
 		}
 		if p.MoveID != "" && s.opts.Moves != nil {
-			if err := s.opts.Moves.SetBase(ctx, p.GuestID, p.MoveID, *hdr.Base); err != nil {
+			// The target has the copy: a move that ended meanwhile (its row
+			// is gone) does not make it a failure (review fix F10).
+			err := s.opts.Moves.SetBase(ctx, p.GuestID, p.MoveID, *hdr.Base)
+			if errors.Is(err, database.ErrMoveConflict) {
+				s.log.Info("the move this copy was made for has ended; the copy stands", "guest_id", p.GuestID, "move_id", p.MoveID,
+					"base", hdr.Base.Snapshot)
+			} else if err != nil {
 				return nil, err
 			}
 		}

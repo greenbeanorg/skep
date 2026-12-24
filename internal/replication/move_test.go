@@ -3,10 +3,12 @@ package replication
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/greenbeanorg/skep/internal/database"
 	"github.com/greenbeanorg/skep/internal/hostops"
 	"github.com/greenbeanorg/skep/pkg/models"
 )
@@ -120,14 +122,57 @@ func TestFirstCopyAfterAMove(t *testing.T) {
 
 // fakeMoves is a node's move rows as replication sees them.
 type fakeMoves struct {
-	rows  map[string]bool
-	bases map[string]models.ReplicaBase
+	setErr error // SetBase's answer
+	rows   map[string]bool
+	bases  map[string]models.ReplicaBase
 }
 
 func (f *fakeMoves) HasRow(_ context.Context, id string) (bool, error) { return f.rows[id], nil }
 func (f *fakeMoves) SetBase(_ context.Context, id, move string, b models.ReplicaBase) error {
 	f.bases[id+"/"+move] = b
-	return nil
+	return f.setErr
+}
+
+// The review's fix F10: once the target has accepted a copy, a move row
+// that is gone (the move ended meanwhile) does not fail it; another error
+// does.
+func TestReplicationOutlivesItsMove(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name string
+		err  error
+		want models.TaskStatus
+	}{
+		{"row gone", database.ErrMoveConflict, models.TaskSucceeded},
+		{"wrapped", fmt.Errorf("set base: %w", database.ErrMoveConflict), models.TaskSucceeded},
+		{"another error", errors.New("disk I/O error"), models.TaskFailed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a, b := pair(t)
+			a.svc.SetMoves(&fakeMoves{rows: map[string]bool{}, bases: map[string]models.ReplicaBase{}, setErr: c.err})
+			if task := replicate(t, a, b, guestA, newLink()); task.Status != models.TaskSucceeded {
+				t.Fatalf("full: %s", task.ErrorMessage)
+			}
+			rec, _ := b.record(guestA)
+			task, err := a.svc.Replicate(ctx, who, models.ReplicateRequest{Kind: hostops.OwnerContainer, GuestID: guestA, Base: rec.Base,
+				MoveID: "e1f2a3b4-0000-4000-8000-0000000000a1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			attach, err := waitAttach(a, task.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l := newLink()
+			done := make(chan struct{})
+			go func() { b.svc.Receive(ctx, l.b, who, guestA); close(done) }()
+			go attach(l.a)
+			<-done
+			if got := a.wait(task.ID); got.Status != c.want {
+				t.Fatalf("the accepted copy ended %s: %s", got.Status, got.ErrorMessage)
+			}
+		})
+	}
 }
 
 // D15, D20: a copy that carries a move ID records its base in the move
