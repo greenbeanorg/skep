@@ -89,7 +89,9 @@
   web pages of 9a (replication and backups on a guest's page, the page
   "Backups and replicas") and one field of `GET …/backup-job`,
   `schedule.last_refusal`, from the step's fixed decisions D1 to D24.
-- **Amendment 9 (2026-12-19)** is **Proposed**: step 9b-1a as built, a
+- **Amendment 9 (2026-12-19)** is **Accepted** (Andy, 2026-12-24, by
+  sending the prompt of the step's merge run, with the review's fixes of
+  section 9): step 9b-1a as built, a
   planned move of a guest to its replication target (B11): the entries
   `guest.moving`, `guest.owner` and `guest.activated`, the agent's tasks
   `guest.leave`, `guest.leave.cancel`, `guest.activate` and
@@ -4146,9 +4148,10 @@ inside a set-aside copy is expected: a discard releases Skep's holds.
 Also accepted as built: the page shows the feature-level note and hides
 its actions below level 2; the README row as reworded.
 
-## Amendment 9 (2026-12-19, Proposed)
+## Amendment 9 (2026-12-19, Accepted 2026-12-24)
 
-**Status: Proposed.** Written with the build of step 9b-1a, a planned
+**Status: Accepted.** Andy, 2026-12-24, by sending the prompt of the step's
+merge run. Written with the build of step 9b-1a, a planned
 move of a guest to its replication target (B11), from the step's fixed
 decisions D1 to D40 (the review chat's choices, which Andy approved by
 sending the step's prompt). The facts it rests on are in
@@ -4161,8 +4164,13 @@ copying; a restart of the new owner's `skep-api` during the activation;
 the next copy an increment each time; and never two nodes that could start
 the guest
 ([results](../../tests/integration/replication/results/), `9b1a-…`).
-Section 9 is the review's fixes, whose lab check has its own results file
-(`9b1a-fixes-…`). What has only unit tests is named there.
+Section 9 is the review's fixes. The lab showed on 2026-12-24, with their
+build (`9b1a-fixes-e2173c6-20261224.md`): a move to a node without the
+parent dataset (F1); an abort and a restart of `skep-api` while a jail's
+8-second stop ran, the jail running again 1 s after the stop's end (F6);
+a copy that outlived its aborted move and succeeded (F10); and `starting`
+never shown for a stopped guest (F11). F2, F3, F4, F5's look at start-up,
+F7, F8 and F9 have unit tests only.
 
 ### 1. What step 9b-1a builds
 
