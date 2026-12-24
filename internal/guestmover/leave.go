@@ -392,14 +392,16 @@ func (r *run) stop(ctx context.Context) error {
 			}
 		}
 	}
-	// The agent looks at a VM every few seconds: one that has just powered
-	// off is refused a stop as not running before its state says stopped.
-	for range 3 {
+	// A guest that has just stopped is refused a stop as not running before
+	// its state says stopped: the agent looks at a VM every watch_interval
+	// (a minute at most), and a jail's stop clears up first.
+	record := m.o.Now().Add(min(m.o.StallAfter, 90*time.Second))
+	for {
 		if stopped, err := r.stopped(ctx); err != nil || stopped {
 			return err
 		}
 		var me *models.Error
-		if !errors.As(last, &me) || me.Code != models.CodeVMNotRunning {
+		if !errors.As(last, &me) || (me.Code != models.CodeVMNotRunning && me.Code != models.CodeContainerNotRunning) || m.o.Now().After(record) {
 			break
 		}
 		if err := sleep(ctx, min(m.o.RetryEvery, 2*time.Second)); err != nil {

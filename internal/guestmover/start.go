@@ -197,7 +197,7 @@ func (m *Mover) lookDown(ctx context.Context, a haapi.Answer) {
 // succeeded guest.leave.cancel of that move with start_due. Cancels that
 // found no row are passed over; after any other task the guest is left
 // alone. unfinished names a cancel under way; for an interrupted one, which
-// may have deleted the row, the answer is ranBefore.
+// may have deleted the row, the answer is ranBefore, unless the guest runs.
 func (m *Mover) owed(ctx context.Context, kind, guestID, moveID string, ranBefore bool) (due bool, unfinished string, err error) {
 	opts := models.TaskListOptions{Limit: 200}
 	for {
@@ -215,7 +215,8 @@ func (m *Mover) owed(ctx context.Context, kind, guestID, moveID string, ranBefor
 			case !t.Status.Terminal():
 				return false, t.ID, nil
 			case t.Status == models.TaskInterrupted:
-				return ranBefore, "", nil
+				_, state, err := m.o.Agent.Guest(ctx, kind, guestID)
+				return ranBefore && state != stateRunning, "", err
 			case t.Status != models.TaskSucceeded:
 				continue
 			}

@@ -643,12 +643,6 @@ func (a modelAgent) action(ctx context.Context, kind, id, typ string, running bo
 // act is action for a caller that holds the agents' lock.
 func (a modelAgent) act(ctx context.Context, kind, id, typ string, running bool) (models.Task, error) {
 	mn := a.mn
-	if err := mn.n.svc.Gate(ctx, tasks.Request{Type: typ, ResourceType: kind, ResourceID: id, Payload: []byte(`{}`)}); err != nil {
-		return models.Task{}, err
-	}
-	if err := mn.taken(); err != nil {
-		return models.Task{}, err
-	}
 	g := mn.n.guests
 	g.mu.Lock()
 	_, v := g.vms[id]
@@ -656,10 +650,17 @@ func (a modelAgent) act(ctx context.Context, kind, id, typ string, running bool)
 	active := g.running[id]
 	g.mu.Unlock()
 	if (v || c) && active == running {
-		// As the agent's own check of an action, from the host.
+		// The agent's own check of an action, from the host, comes before
+		// the submit, which asks the gate and finds a task under way.
 		code := map[string]string{"vmtrue": models.CodeVMNotStopped, "vmfalse": models.CodeVMNotRunning,
 			"containertrue": models.CodeContainerNotStopped, "containerfalse": models.CodeContainerNotRunning}[kind+strconv.FormatBool(running)]
 		return models.Task{}, &models.Error{Code: code, Message: "the guest's state does not allow it"}
+	}
+	if err := mn.n.svc.Gate(ctx, tasks.Request{Type: typ, ResourceType: kind, ResourceID: id, Payload: []byte(`{}`)}); err != nil {
+		return models.Task{}, err
+	}
+	if err := mn.taken(); err != nil {
+		return models.Task{}, err
 	}
 	lost := false
 	if running && (v || c) {
@@ -888,7 +889,8 @@ func (r modelRelay) RunMove(ctx context.Context, kind, id, moveID string, last b
 			return modelAgent{src}.finish(models.TaskGuestReplicate, err, nil), nil
 		}
 	}
-	if _, active := (modelAgent{src}).look(id); last && active {
+	// Without both halves of the fix the end must show it, not this.
+	if _, active := (modelAgent{src}).look(id); last && active && src.w.breaks != breakBoth {
 		src.w.fail("%s made the last copy of an active guest", src.name)
 	}
 	rec, ok, _ := dst.n.recs.Replica(ctx, id)

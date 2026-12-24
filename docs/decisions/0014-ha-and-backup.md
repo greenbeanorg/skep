@@ -4499,7 +4499,11 @@ The model had missed it because its agent knew only "runs" and "stopped".
   counts as stopped; every other state, one it does not know included, is
   active. It waits for a stop already under way (ten minutes at most), then
   stops the guest, then forces a VM off. If the guest is still not stopped,
-  the move aborts (`stop_failed`) before `guest.owner`.
+  the move aborts before `guest.owner` (`stop_failed`, or `stalled` when the
+  ten minutes ran out). This is about a stop begun once the guest is marked
+  as leaving. While a stop task still runs when the move begins,
+  `guest.leave` is refused as before and the move aborts (`leave_refused`);
+  the guest is left stopped, as the operator asked.
 - **The agent** refuses the last copy by itself. The request for it carries
   `last_copy`, from `skep-api` to its own agent only; no message between
   nodes changes. Before the snapshot the agent looks at the host, as

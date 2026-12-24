@@ -60,7 +60,7 @@ The steps, as `move show` prints them:
 |---|---|---|
 | `marking` | old | The cluster records the move; the agent refuses every other task on the guest. |
 | `copying` | old | A copy while the guest runs. |
-| `stopping` | old | The guest stops; a stop already under way is waited for. A VM is force-stopped if it does not stop in time. The move goes on only once the guest's state is `stopped`. |
+| `stopping` | old | The guest stops; a stop begun during the move is waited for. A VM is force-stopped if it does not stop in time. The move goes on only once the guest's state is `stopped`. |
 | `last_copy` | old | The last copy, an increment. |
 | `confirming` | old | The target checks again that it can start the copy. |
 | `changing_owner` | old | One cluster entry makes the target the owner. From here, the move cannot be aborted. |
@@ -107,6 +107,9 @@ have one again ([jails.md](jails.md)).
   because an earlier stop timed out: it still runs, so the move forces it
   off and the new node starts it. Force-stop it first if it is to stay
   stopped.
+- A move begun while a stop task of the guest still runs aborts with
+  `leave_refused`, and the guest stays stopped. Move it once the stop has
+  ended.
 - `PUT …/replication` and `POST …/replication/run` are refused
   `replication_refused`, reason `moving`; the schedule waits and does not
   count it as a failure.

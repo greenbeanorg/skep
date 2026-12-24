@@ -141,32 +141,87 @@ func TestMoveOfAGuestInAnotherState(t *testing.T) {
 	}
 }
 
-// The agent looks at a VM every few seconds: one that powered off just now
-// is still recorded stopping, and a stop of it is refused as not running.
-// The move waits for the next look instead of aborting.
-func TestMoveOfAVMThatHasJustPoweredOff(t *testing.T) {
+// The host shows the guest down and the agent's record does not yet: a VM
+// that powered off just now, whose state the agent reads every few seconds,
+// and a jail whose stop task still clears up after it. A stop is refused as
+// not running. The move waits for the record instead of aborting.
+func TestMoveOfAGuestThatHasJustStopped(t *testing.T) {
+	for _, kind := range []string{hostops.OwnerVM, hostops.OwnerContainer} {
+		t.Run(kind, func(t *testing.T) {
+			w := scenarioOf(t, kind)
+			a := w.nodes[0]
+			w.onCopy = func(last bool) {
+				if last {
+					return
+				}
+				a.lock.Lock()
+				defer a.lock.Unlock()
+				a.life++
+				a.n.guests.set(w.guest, false, models.VMStopping, models.VMStopped)
+				if kind == hostops.OwnerContainer {
+					a.busy = modelAgent{a}.add(models.TaskContainerStop, models.TaskRunning, nil).ID
+					w.endLater(a, a.busy, 60*time.Millisecond, func() { a.n.guests.set(w.guest, false, "", "") })
+					return
+				}
+				w.stops.Add(1)
+				go func() {
+					defer w.stops.Done()
+					time.Sleep(60 * time.Millisecond)
+					a.lock.Lock()
+					defer a.lock.Unlock()
+					a.n.guests.set(w.guest, false, "", "")
+				}()
+			}
+			w.startMovers(t)
+			w.move(t)
+			w.movedToB(t)
+		})
+	}
+}
+
+// A cancel that the agent's death interrupted, of a guest that runs and that
+// nobody stopped: no start is due, so a guest that its own user shuts down
+// later is left down.
+func TestInterruptedCancelOfARunningGuest(t *testing.T) {
 	w := vmScenario(t)
 	a := w.nodes[0]
-	w.onCopy = func(last bool) {
-		if last {
-			return
+	copying := make(chan struct{})
+	go func() {
+		<-copying
+		if _, err := a.mover.Abort(moveCtx(context.Background()), w.kind, w.guest, w.moveID()); err != nil {
+			t.Error(err)
 		}
-		a.lock.Lock()
-		a.life++
-		a.n.guests.set(w.guest, false, models.VMStopping, models.VMStopped)
-		a.lock.Unlock()
-		w.stops.Add(1)
-		go func() {
-			defer w.stops.Done()
-			time.Sleep(4 * time.Millisecond)
-			a.lock.Lock()
-			a.n.guests.set(w.guest, false, "", "")
-			a.lock.Unlock()
-		}()
+	}()
+	w.onCopy = func(bool) { close(copying); time.Sleep(30 * time.Millisecond) }
+	cancels := 0
+	w.afterCancel = func(m modelAgent) {
+		if cancels++; cancels == 1 {
+			id := a.order[len(a.order)-1]
+			d := a.tasks[id]
+			d.Status, d.Result = models.TaskInterrupted, nil
+			a.tasks[id] = d
+		}
 	}
 	w.startMovers(t)
 	w.move(t)
-	w.movedToB(t)
+	within(t, "the second cancel", func() bool { a.lock.Lock(); defer a.lock.Unlock(); return cancels > 1 })
+	time.Sleep(50 * time.Millisecond)
+	a.lock.Lock()
+	a.life++
+	a.n.guests.set(w.guest, false, "", "")
+	a.lock.Unlock()
+	time.Sleep(100 * time.Millisecond)
+	if w.runs(a) {
+		t.Fatal("a guest its own user shut down was started")
+	}
+}
+
+// moveID is the move under way.
+func (w *world) moveID() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s, _ := w.m.GuestSettings(w.guest)
+	return s.Moving.MoveID
 }
 
 // The agent's own look at the host, state by state.
@@ -370,7 +425,7 @@ func TestMoveModelWithoutTheFix(t *testing.T) {
 	twoNodes := func(failed map[int64]string) int {
 		n := 0
 		for _, f := range failed {
-			if strings.Contains(f, "run it") || strings.Contains(f, "active on its old owner") || strings.Contains(f, "last copy of an active guest") {
+			if strings.Contains(f, "run it") || strings.Contains(f, "active on its old owner") {
 				n++
 			}
 		}
