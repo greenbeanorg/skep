@@ -3,6 +3,7 @@ package guestmover
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -41,8 +42,14 @@ func (m *Mover) Follow(ctx context.Context) {
 		}
 		m.pass(ctx, a)
 		if now := m.o.Now(); now.Sub(lastRows) >= m.o.RetryEvery || !m.isStarted() {
+			if !m.rows(ctx, a) {
+				continue // the agent does not answer: asked again soon
+			}
 			lastRows = now
-			m.rows(ctx, a)
+			m.lookDown(moveCaller(ctx), a)
+			if !m.isStarted() {
+				m.oweStarts(a)
+			}
 			m.mu.Lock()
 			m.started = true
 			m.mu.Unlock()
@@ -100,12 +107,13 @@ func (m *Mover) unsettle(id string) {
 }
 
 // rows is D27: an agent's leave row whose move is not running here, judged
-// from a current answer with the same cluster ID; and D33's old rows.
-func (m *Mover) rows(ctx context.Context, a haapi.Answer) {
+// from a current answer with the same cluster ID; and D33's old rows. It
+// reports false when the agent did not answer.
+func (m *Mover) rows(ctx context.Context, a haapi.Answer) bool {
 	actx := moveCaller(ctx)
 	list, err := m.o.Agent.MoveRows(actx)
 	if err != nil {
-		return
+		return false
 	}
 	now := m.o.Now()
 	for _, row := range list {
@@ -133,7 +141,7 @@ func (m *Mover) rows(ctx context.Context, a haapi.Answer) {
 		case ok && g.Owner == a.NodeID && g.Moving != nil && g.Moving.MoveID == row.MoveID:
 			// Its move is under way here: pass's orphan aborts it.
 		case ok && g.Owner == a.NodeID && g.Moving == nil:
-			m.settle(row, func(c context.Context) {
+			m.settle(row.GuestID, row.MoveID, finishRow, func(c context.Context) {
 				m.giveBack(c, row.Kind, row.GuestID, row.MoveID, row.ClusterID, row.WasRunning, func(string) {})
 			})
 		case !ok || g.Owner != a.NodeID:
@@ -145,7 +153,7 @@ func (m *Mover) rows(ctx context.Context, a haapi.Answer) {
 				m.setProblem(key, "the agent holds a leave row of the guest "+row.GuestID+" that another node owns, without the base of a last copy")
 				continue
 			}
-			m.settle(row, func(c context.Context) {
+			m.settle(row.GuestID, row.MoveID, finishRow, func(c context.Context) {
 				m.convert(c, row.Kind, row.GuestID, row.MoveID, row.ClusterID, base, func(string) {})
 			})
 		}
@@ -160,6 +168,7 @@ func (m *Mover) rows(ctx context.Context, a haapi.Answer) {
 			m.setProblem(k, "")
 		}
 	}
+	return true
 }
 
 func withProblem(p string) string {
@@ -169,17 +178,21 @@ func withProblem(p string) string {
 	return ": " + p
 }
 
-func (m *Mover) settle(row models.GuestMoveRow, fn func(context.Context)) {
+// finishRow is settle's word for a leave row (D27).
+const finishRow = "finishing an agent's leave row"
+
+// settle runs fn for a guest whose move is over, one at a time per guest.
+func (m *Mover) settle(guestID, moveID, what string, fn func(context.Context)) {
 	m.mu.Lock()
-	if m.settling[row.GuestID] {
+	if m.settling[guestID] {
 		m.mu.Unlock()
 		return
 	}
-	m.settling[row.GuestID] = true
+	m.settling[guestID] = true
 	m.mu.Unlock()
-	m.log.Info("move: finishing an agent's leave row", "guest_id", row.GuestID, "move_id", row.MoveID)
-	if !m.go_(func() { defer m.unsettle(row.GuestID); fn(moveCaller(m.ctx)) }) {
-		m.unsettle(row.GuestID)
+	m.log.Info("move: "+what, "guest_id", guestID, "move_id", moveID)
+	if !m.go_(func() { defer m.unsettle(guestID); fn(moveCaller(m.ctx)) }) {
+		m.unsettle(guestID)
 	}
 }
 
@@ -274,17 +287,14 @@ func (m *Mover) arriveSteps(ctx context.Context, guestID, kind string, set func(
 			}
 		case g.Moving != nil && g.Moving.To == a.NodeID:
 			moveID := g.Moving.MoveID
+			// starting is shown only for a guest that ran (review fix F11).
+			ending := models.MoveStepActivating
+			if g.Moving.WasRunning {
+				ending = models.MoveStepStarting
+			}
 			if g.Moving.WasRunning && !startFailed {
-				set(models.MoveStepStarting, "starting the guest on its new node")
-				exists, running, err := m.o.Agent.Guest(ctx, kind, guestID)
-				if err == nil && exists && !running {
-					var t models.Task
-					t, err = m.o.Agent.Start(ctx, kind, guestID)
-					if err == nil {
-						_, err = m.waitTask(ctx, t.ID)
-					}
-				}
-				if err != nil {
+				set(ending, "starting the guest on its new node")
+				if err := m.startGuest(ctx, kind, guestID, func(s string) { set(ending, s) }); err != nil {
 					if ctx.Err() != nil {
 						return
 					}
@@ -296,8 +306,8 @@ func (m *Mover) arriveSteps(ctx context.Context, guestID, kind string, set func(
 			if startFailed {
 				detail = models.MoveDetailStartFailed
 			}
-			set(models.MoveStepStarting, "ending the move")
-			out, err := m.writeUntil(ctx, func(s string) { set(models.MoveStepStarting, s) }, clusterstate.TypeGuestMoving,
+			set(ending, "ending the move")
+			out, err := m.writeUntil(ctx, func(s string) { set(ending, s) }, clusterstate.TypeGuestMoving,
 				opID(moveID, "completed"), haapi.ActorMove, endedData(guestID, moveID, clusterstate.MoveCompleted, detail))
 			if out == applied {
 				m.log.Info("move: completed", "guest_id", guestID, "move_id", moveID, "start_failed", startFailed)
@@ -415,7 +425,8 @@ func (m *Mover) Activating(ctx context.Context, guestID string) bool {
 const CheckName = "moves"
 
 // Health is D33: not critical, from memory only. It names a failing
-// activation, a waiting move, an old row and another cluster's row.
+// activation, a waiting move, an old row, another cluster's row and a
+// guest that did not start again after an abort.
 func (m *Mover) Health(context.Context) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -434,6 +445,9 @@ func (m *Mover) Health(context.Context) string {
 	slices.Sort(keys)
 	for _, k := range keys {
 		parts = append(parts, m.problems[k])
+	}
+	for _, id := range slices.Sorted(maps.Keys(m.downs)) {
+		parts = append(parts, "the move of "+id+" was aborted and "+id+" did not start again: "+m.downs[id].reason)
 	}
 	return strings.Join(parts, "; ")
 }

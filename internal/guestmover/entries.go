@@ -76,7 +76,9 @@ func (m *Mover) writeUntil(ctx context.Context, st func(string), typ, op, actor 
 // has already seen (two reads in flight at once can come back out of
 // order) is marked not current, so that no step is taken from it: a
 // state from before an entry the mover has seen applied could show a
-// move that has not begun, or an owner that has changed.
+// move that has not begun, or an owner that has changed. The indexes of
+// another cluster (a wipe, a join, a restore) are other numbers: its first
+// answer starts seen again (review fix F8).
 func (m *Mover) read(ctx context.Context, after uint64, wait time.Duration) (haapi.Answer, error) {
 	a, err := m.o.HA.Read(ctx, after, wait)
 	if err != nil {
@@ -84,6 +86,9 @@ func (m *Mover) read(ctx context.Context, after uint64, wait time.Duration) (haa
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if a.ClusterID != "" && a.ClusterID != m.seenCluster {
+		m.seen, m.seenCluster = 0, a.ClusterID
+	}
 	if a.Index < m.seen {
 		a.Current = false
 	} else if a.Current {

@@ -385,21 +385,32 @@ func (r *run) stop(ctx context.Context) error {
 
 // changeOwner is D23 step 8: guest.owner, repeated with the same op ID
 // until the state shows the new owner, the move over, or the entry
-// refused; then step 9, or the rest of the abort.
+// refused; then step 9, or the rest of the abort. An abort accepted before
+// the entry is sent is kept: nothing is written and the move aborts
+// (review fix F7).
 func (r *run) changeOwner(ctx context.Context) {
 	m := r.m
 	r.mu.Lock()
-	r.ownerSent = true
+	detail, actor := r.abortDetail, r.abortActor
+	r.ownerSent = detail == ""
 	base := r.base
 	r.mu.Unlock()
+	if detail != "" {
+		r.abort(ctx, detail, actor)
+		return
+	}
 	r.set(models.MoveStepChangingOwner, "changing the guest's owner")
 	data := haapi.OwnerData{GuestID: r.guestID, To: r.to, Reason: clusterstate.OwnerReasonMove, MoveID: r.moveID, Base: base.Snapshot}
+	sent := false // the entry is known to have applied
 	for {
 		out, err := m.write(ctx, clusterstate.TypeGuestOwner, opID(r.moveID, "owner"), haapi.ActorMove, data)
 		a, ok := m.current(ctx)
 		g, found := a.Find(r.guestID)
+		sent = sent || out == applied
 		switch {
-		case ok && found && g.Owner == r.to:
+		case ok && found && g.Owner == r.to, ok && !found && sent:
+			// Not listed: the new owner has deleted the guest or replicates
+			// it elsewhere by now (review fix F9).
 			r.toReplica(ctx, base.Snapshot)
 			return
 		case ok && moved(a, r.guestID, r.moveID, r.from):
@@ -509,11 +520,16 @@ func (r *run) abort(ctx context.Context, detail, actor string) {
 		case ok && moved(a, r.guestID, r.moveID, r.from):
 			r.abortRest(ctx)
 			return
+		case ok && !found:
+			// Neither the owner nor the target any more: the move is over.
+			// The agent's leave row, if any, is D27's (review fix F9).
+			m.log.Info("move: the guest is no longer this node's; the abort ends", "guest_id", r.guestID, "move_id", r.moveID)
+			return
 		case out == applied:
 			// Applied, not yet in this node's state: wait for it.
 			if _, err := m.await(ctx, func(a haapi.Answer) bool {
-				g, _ := a.Find(r.guestID)
-				return moved(a, r.guestID, r.moveID, r.from) || g.Owner == r.to
+				g, found := a.Find(r.guestID)
+				return !found || moved(a, r.guestID, r.moveID, r.from) || g.Owner == r.to
 			}); err != nil {
 				return
 			}
@@ -533,20 +549,32 @@ func (r *run) abortRest(ctx context.Context) {
 	r.m.giveBack(ctx, r.kind, r.guestID, r.moveID, r.clusterID, r.wasRunning, r.say)
 }
 
-// giveBack cancels the leave row and starts the guest when it ran before
-// and is stopped (D25 steps 3 and 4, D27).
+// giveBack cancels the leave row and starts the guest when the cancel says
+// that it ran before and is stopped (D25 steps 3 and 4, D27). A cancel the
+// guest's stop refuses is asked again when that has ended (review fix F6).
 func (m *Mover) giveBack(ctx context.Context, kind, guestID, moveID, clusterID string, wasRunning bool, say func(string)) {
 	req := models.GuestMoveRequest{Kind: kind, GuestID: guestID, MoveID: moveID, ClusterID: clusterID}
+	var res models.GuestMoveResult
 	for {
 		t, err := m.o.Agent.SubmitMove(ctx, models.TaskGuestLeaveCancel, req)
 		if err == nil {
-			_, err = m.waitTask(ctx, t.ID)
+			var d models.TaskDetail
+			if d, err = m.waitTask(ctx, t.ID); err == nil {
+				err = result(d, &res)
+			}
 		}
 		if err == nil {
 			break
 		}
 		if ctx.Err() != nil {
 			return
+		}
+		if _, busy, _ := passing(err); busy != "" {
+			say("waiting for the guest's task to end")
+			if m.pause(ctx, busy, time.Time{}) != nil {
+				return
+			}
+			continue
 		}
 		m.setProblem(guestID, "an aborted move's leave row could not be cancelled: "+errText(err))
 		say("cancelling the leave failed; trying again")
@@ -555,20 +583,9 @@ func (m *Mover) giveBack(ctx context.Context, kind, guestID, moveID, clusterID s
 		}
 	}
 	m.setProblem(guestID, "")
-	if !wasRunning {
-		return
-	}
-	exists, running, err := m.o.Agent.Guest(ctx, kind, guestID)
-	if err != nil || !exists || running {
-		return
-	}
-	say("starting the guest again")
-	t, err := m.o.Agent.Start(ctx, kind, guestID)
-	if err == nil {
-		_, err = m.waitTask(ctx, t.ID)
-	}
-	if err != nil {
-		m.log.Warn("move: the guest did not start again after the abort", "guest_id", guestID, "error", err)
+	// No row was left: an earlier cancel, whose answer was lost, says it.
+	if res.StartDue || (!res.Changed && wasRunning && m.waitOwed(ctx, kind, guestID, moveID, wasRunning)) {
+		m.startAgain(ctx, kind, guestID, moveID, say)
 	}
 }
 

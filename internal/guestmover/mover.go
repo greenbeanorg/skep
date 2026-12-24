@@ -33,6 +33,8 @@ type Agent interface {
 	CheckMove(ctx context.Context, req models.GuestMoveRequest) (models.MoveCheck, error)
 	MoveRows(ctx context.Context) ([]models.GuestMoveRow, error)
 	Task(ctx context.Context, id string) (models.TaskDetail, error)
+	// Tasks is a page of the agent's tasks, the newest first.
+	Tasks(ctx context.Context, opts models.TaskListOptions) (models.TaskList, error)
 	// Guest reports whether the agent holds the guest and whether it runs.
 	Guest(ctx context.Context, kind, id string) (exists, running bool, err error)
 	// Start and Stop submit a guest's start, stop or (a VM's) force-stop.
@@ -105,10 +107,14 @@ type Mover struct {
 	settling map[string]bool
 	// problems name what health reports (D33), by guest ID.
 	problems map[string]string
+	// downs are the guests an aborted move left stopped (review fix F4).
+	downs map[string]down
 	// started says the loop has judged the moves under way at its start.
 	started bool
-	// seen is the highest index of a current ha-read answer (read).
-	seen uint64
+	// seen is the highest index of a current ha-read answer of the cluster
+	// seenCluster (read).
+	seen        uint64
+	seenCluster string
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -147,7 +153,7 @@ func New(o Options) *Mover {
 		o.NewID = newUUID
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Mover{o: o, log: o.Logger, arriving: map[string]*step{}, settling: map[string]bool{}, problems: map[string]string{},
+	return &Mover{o: o, log: o.Logger, arriving: map[string]*step{}, settling: map[string]bool{}, problems: map[string]string{}, downs: map[string]down{},
 		ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1)}
 }
 
