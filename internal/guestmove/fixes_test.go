@@ -270,7 +270,6 @@ func (w *world) downOnA(t *testing.T) {
 // F5: skep-api stops between the cancel and the start. The new one starts
 // the guest, unless a later task touched it.
 func TestFixStartOwed(t *testing.T) {
-	ctx := context.Background()
 	for _, later := range []bool{false, true} {
 		t.Run(fmt.Sprintf("later task %v", later), func(t *testing.T) {
 			w := scenario(t)
@@ -288,9 +287,9 @@ func TestFixStartOwed(t *testing.T) {
 			a.stopMover()
 			w.plan("a")
 			if later {
-				if _, err := (modelAgent{a}).Stop(ctx, w.kind, w.guest, false); err != nil {
-					t.Fatal(err)
-				}
+				a.lock.Lock()
+				(modelAgent{a}).finish(models.TaskContainerUpdate, nil, nil)
+				a.lock.Unlock()
 			}
 			a.startMover()
 			if later {

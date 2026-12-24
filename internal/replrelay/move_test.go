@@ -84,10 +84,10 @@ func TestMoveCopy(t *testing.T) {
 	ctx := asUser(context.Background())
 	r := ownerRig(t)
 	moving(r, smith, star)
-	if _, err := r.svc.RunMove(ctx, "container", guestA, moveID); reasonOf(err) != models.ReasonFullCopyNeeded {
+	if _, err := r.svc.RunMove(ctx, "container", guestA, moveID, true); reasonOf(err) != models.ReasonFullCopyNeeded {
 		t.Fatalf("onto no replica: %v", err)
 	}
-	if _, err := r.svc.RunMove(ctx, "container", guestA, "e1f2a3b4-0000-4000-8000-0000000000a2"); reasonOf(err) != models.ReasonMoving {
+	if _, err := r.svc.RunMove(ctx, "container", guestA, "e1f2a3b4-0000-4000-8000-0000000000a2", false); reasonOf(err) != models.ReasonMoving {
 		t.Fatalf("another move: %v", err)
 	}
 	base := &models.ReplicaBase{Snapshot: "skep-repl-4", GUIDs: map[string]string{"": "1"}}
@@ -96,13 +96,13 @@ func TestMoveCopy(t *testing.T) {
 	}
 	r.agent.status = models.TaskSucceeded
 	r.agent.dial = func(context.Context) (*websocket.Conn, error) { return nil, errors.New("no stream in this test") }
-	if _, err := r.svc.RunMove(ctx, "container", guestA, moveID); err != nil {
+	if _, err := r.svc.RunMove(ctx, "container", guestA, moveID, true); err != nil {
 		t.Fatal(err)
 	}
 	r.agent.mu.Lock()
 	req := r.agent.lastReq
 	r.agent.mu.Unlock()
-	if req.MoveID != moveID || req.Base == nil || req.Base.Snapshot != "skep-repl-4" {
+	if req.MoveID != moveID || !req.LastCopy || req.Base == nil || req.Base.Snapshot != "skep-repl-4" {
 		t.Fatalf("request %+v", req)
 	}
 }

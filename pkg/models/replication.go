@@ -152,6 +152,9 @@ type ReplicateRequest struct {
 	// gate lets it through while the guest's move row of that move is
 	// leaving, and its base is recorded in that row.
 	MoveID string `json:"move_id,omitempty"`
+	// LastCopy says that this is the move's last copy: the agent refuses it
+	// (move_refused, running) unless the guest is stopped (amendment 10).
+	LastCopy bool `json:"last_copy,omitempty"`
 }
 
 // ReplicateResult is a successful guest.replicate's result.

@@ -48,7 +48,8 @@ func (s *Service) runLeave(ctx context.Context, t tasks.Task, _ tasks.Reporter) 
 
 // runCancel is guest.leave.cancel (D14): a leaving row of that move goes.
 // No row: nothing to do. A converting row is refused. Its start_due says
-// that the guest ran before the move and does not now (review fix F5).
+// that the guest ran before the move and does not now (review fix F5), or
+// still runs with a stop begun: desired_state is stopped (amendment 10).
 func (s *Service) runCancel(ctx context.Context, t tasks.Task, _ tasks.Reporter) (any, error) {
 	req, err := parseRequest(t.Payload, false)
 	if err != nil {
@@ -72,11 +73,37 @@ func (s *Service) runCancel(ctx context.Context, t tasks.Task, _ tasks.Reporter)
 	if err != nil {
 		return nil, err
 	}
+	due := row.WasRunning
+	if due && running {
+		if due, err = s.stopBegun(ctx, row.Kind, row.GuestID); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.o.Store.Delete(ctx, req.GuestID, req.MoveID, models.MoveLeaving); err != nil {
 		return nil, err
 	}
-	res.WasRunning, res.Changed, res.StartDue = row.WasRunning, true, row.WasRunning && !running
+	res.WasRunning, res.Changed, res.StartDue = row.WasRunning, true, due
 	return res, nil
+}
+
+// stopBegun says whether the last action asked of a guest was a stop.
+func (s *Service) stopBegun(ctx context.Context, kind, guestID string) (bool, error) {
+	if kind == hostops.OwnerVM {
+		v, err := s.o.Guests.VM(ctx, guestID)
+		return v.DesiredState == models.VMStopped, err
+	}
+	c, err := s.o.Guests.Container(ctx, guestID)
+	return c.DesiredState == models.ContainerStopped, err
+}
+
+// CheckStopped refuses, with reason running, a guest that this host shows
+// active: running, starting, stopping, or failed with a live instance.
+func (s *Service) CheckStopped(ctx context.Context, kind, guestID string) error {
+	running, err := s.o.Running(ctx, kind, guestID)
+	if err == nil && running {
+		err = models.MoveRefused(models.ReasonRunning, "the guest runs; its last copy and its conversion to a replica need it stopped", nil)
+	}
+	return err
 }
 
 // SetBase records the base of a copy of a move (guest.replicate with the
@@ -129,12 +156,8 @@ func (s *Service) runToReplica(ctx context.Context, t tasks.Task, _ tasks.Report
 // snapshot the last copy's on every dataset, the definition stored, the
 // row converting.
 func (s *Service) prepareConversion(ctx context.Context, req models.GuestMoveRequest, row database.MoveRow) error {
-	running, err := s.o.Running(ctx, req.Kind, req.GuestID)
-	if err != nil {
+	if err := s.CheckStopped(ctx, req.Kind, req.GuestID); err != nil {
 		return err
-	}
-	if running {
-		return models.MoveRefused(models.ReasonRunning, "the guest runs; it is converted to a replica only once stopped", nil)
 	}
 	if row.Base == nil || row.Base.Snapshot != req.Base {
 		return models.MoveRefused(models.ReasonWrongBase, "the final snapshot "+req.Base+" is not the last copy of this move", nil)

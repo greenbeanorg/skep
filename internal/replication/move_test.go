@@ -2,6 +2,7 @@ package replication
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/greenbeanorg/skep/internal/database"
 	"github.com/greenbeanorg/skep/internal/hostops"
+	"github.com/greenbeanorg/skep/internal/tasks"
 	"github.com/greenbeanorg/skep/pkg/models"
 )
 
@@ -123,11 +125,18 @@ func TestFirstCopyAfterAMove(t *testing.T) {
 // fakeMoves is a node's move rows as replication sees them.
 type fakeMoves struct {
 	setErr error // SetBase's answer
+	active bool  // CheckStopped refuses
 	rows   map[string]bool
 	bases  map[string]models.ReplicaBase
 }
 
 func (f *fakeMoves) HasRow(_ context.Context, id string) (bool, error) { return f.rows[id], nil }
+func (f *fakeMoves) CheckStopped(context.Context, string, string) error {
+	if f.active {
+		return models.MoveRefused(models.ReasonRunning, "the guest runs", nil)
+	}
+	return nil
+}
 func (f *fakeMoves) SetBase(_ context.Context, id, move string, b models.ReplicaBase) error {
 	f.bases[id+"/"+move] = b
 	return f.setErr
@@ -172,6 +181,94 @@ func TestReplicationOutlivesItsMove(t *testing.T) {
 				t.Fatalf("the accepted copy ended %s: %s", got.Status, got.ErrorMessage)
 			}
 		})
+	}
+}
+
+// Amendment 10: the agent refuses a move's last copy of an active guest by
+// itself, before it takes a snapshot, whatever the asking skep-api
+// believes; the copy made while the guest runs is not affected.
+func TestLastCopyNeedsAStoppedGuest(t *testing.T) {
+	ctx := context.Background()
+	a, b := pair(t)
+	am := &fakeMoves{rows: map[string]bool{}, bases: map[string]models.ReplicaBase{}, active: true}
+	a.svc.SetMoves(am)
+	if task := replicate(t, a, b, guestA, newLink()); task.Status != models.TaskSucceeded {
+		t.Fatalf("full: %s", task.ErrorMessage)
+	}
+	rec, _ := b.record(guestA)
+	copyOf := func(extra string) tasks.Task {
+		t.Helper()
+		base, _ := json.Marshal(rec.Base)
+		var req models.ReplicateRequest
+		if err := json.Unmarshal([]byte(`{"kind":"container","guest_id":"`+guestA+`","move_id":"e1f2a3b4-0000-4000-8000-0000000000a1","base":`+
+			string(base)+extra+`}`), &req); err != nil {
+			t.Fatal(err)
+		}
+		task, err := a.svc.Replicate(ctx, who, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+	snaps := func() string {
+		tree, err := a.svc.opts.Ops.Repl.ReplicationTree(ctx, pool, hostops.Owner{Kind: hostops.OwnerContainer, ID: guestA})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprint(tree.Snapshots)
+	}
+	before := snaps()
+	task := copyOf(`,"last_copy":true`)
+	if attach, err := waitAttachOrEnd(a, task.ID); err == nil {
+		attach(nil)
+		t.Fatal("the last copy of an active guest began: its snapshot is taken")
+	}
+	got := a.wait(task.ID)
+	if got.Status != models.TaskFailed || got.ErrorCode != models.CodeMoveRefused || reason(got) != models.ReasonRunning {
+		t.Fatalf("the last copy of an active guest: %s %s %s", got.Status, got.ErrorCode, reason(got))
+	}
+	if after := snaps(); after != before {
+		t.Fatalf("the refused copy changed the snapshots:\n%s\n%s", before, after)
+	}
+	// The copy while it runs, then the last one of the stopped guest.
+	for _, c := range []struct {
+		extra  string
+		active bool
+	}{{"", true}, {`,"last_copy":true`, false}} {
+		am.active = c.active
+		rec, _ = b.record(guestA)
+		task := copyOf(c.extra)
+		attach, err := waitAttach(a, task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := newLink()
+		done := make(chan struct{})
+		go func() { b.svc.Receive(ctx, l.b, who, guestA); close(done) }()
+		go attach(l.a)
+		<-done
+		if got := a.wait(task.ID); got.Status != models.TaskSucceeded {
+			t.Fatalf("copy %q, active %v: %s", c.extra, c.active, got.ErrorMessage)
+		}
+	}
+	// An agent with no move rows cannot say that the guest is stopped.
+	a.svc.SetMoves(nil)
+	if got := a.wait(copyOf(`,"last_copy":true`).ID); reason(got) != models.ReasonRunning {
+		t.Fatalf("without move rows: %s %s", got.Status, got.ErrorCode)
+	}
+}
+
+// waitAttachOrEnd is waitAttach that gives up when the task has ended.
+func waitAttachOrEnd(a *node, id string) (func(Conn), error) {
+	for {
+		attach, err := a.svc.AttachSend(id)
+		if err == nil {
+			return attach, nil
+		}
+		if t, gerr := a.svc.opts.Engine.Get(context.Background(), id); gerr != nil || t.Status.Terminal() {
+			return nil, err
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
 }
 

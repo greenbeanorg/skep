@@ -7,7 +7,8 @@ and its owner changes in one cluster entry; the target turns its replica
 into the guest and starts it if it ran. The old node's copy becomes the
 new replica, so the next copy back is an increment, not a full copy.
 
-At no moment can two nodes start the guest. A move destroys no dataset:
+At no moment can two nodes start the guest, and the owner changes only
+once the guest has stopped on the old node. A move destroys no dataset:
 the only snapshots it destroys are Skep's replication snapshots and, when
 you ask for it, the guest's own snapshots on the old node.
 
@@ -59,7 +60,7 @@ The steps, as `move show` prints them:
 |---|---|---|
 | `marking` | old | The cluster records the move; the agent refuses every other task on the guest. |
 | `copying` | old | A copy while the guest runs. |
-| `stopping` | old | The guest stops (a VM is force-stopped if it does not stop in time). |
+| `stopping` | old | The guest stops; a stop already under way is waited for. A VM is force-stopped if it does not stop in time. The move goes on only once the guest's state is `stopped`. |
 | `last_copy` | old | The last copy, an increment. |
 | `confirming` | old | The target checks again that it can start the copy. |
 | `changing_owner` | old | One cluster entry makes the target the owner. From here, the move cannot be aborted. |
@@ -102,6 +103,10 @@ have one again ([jails.md](jails.md)).
   that ran when the move began is started on the new node all the same (or
   on the old one, after an abort). To keep it stopped, stop it when the
   move has ended.
+- This holds also for a VM that shows `stopping` when the move begins,
+  because an earlier stop timed out: it still runs, so the move forces it
+  off and the new node starts it. Force-stop it first if it is to stay
+  stopped.
 - `PUT …/replication` and `POST …/replication/run` are refused
   `replication_refused`, reason `moving`; the schedule waits and does not
   count it as a failure.
@@ -127,7 +132,9 @@ aborts: the move waits.
 
 An abort during `stopping` does not interrupt the stop: the guest finishes
 stopping (a jail's own shutdown scripts run to their end), and is started
-again right after.
+again right after. The start waits ten minutes at most for the stop, and
+only until another task on the guest has run or was begun; a guest that
+still runs then is left running.
 
 An abort that was answered `202` is kept: the owner does not change
 afterwards. A copy under way when the move aborts runs to its end and
@@ -210,7 +217,8 @@ changes; the move then aborts.
 
 From an abort: `no_move` (no move under way, or another one) and
 `too_late` (the owner has changed or is changing). In the agents' tasks:
-`running` (the guest still runs), `converting` (the old copy is being
+`running` (the guest still runs, so its last copy or its conversion to a
+replica is refused), `converting` (the old copy is being
 turned into a replica) and `wrong_base`.
 
 ## Audit

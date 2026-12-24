@@ -26,6 +26,9 @@ type down struct {
 // one that does not answer. Maintenance does not pass.
 func passing(err error) (why, taskID string, ok bool) {
 	var me *models.Error
+	if errors.Is(err, errStopping) {
+		return err.Error(), "", true
+	}
 	if !errors.As(err, &me) {
 		return "the agent does not answer in time", "", errors.Is(err, context.DeadlineExceeded)
 	}
@@ -42,6 +45,9 @@ func passing(err error) (why, taskID string, ok bool) {
 	}
 	return me.Message, taskID, true
 }
+
+// errStopping is a start asked while the guest still stops.
+var errStopping = errors.New("the guest is still stopping")
 
 // taskEnd waits until a task has ended, whatever it came to; a task the
 // agent does not know has. It waits until the time given (zero: for ever),
@@ -68,11 +74,14 @@ func (m *Mover) taskEnd(ctx context.Context, id string, until time.Time, own boo
 func (m *Mover) startGuest(ctx context.Context, kind, id string, say func(string)) error {
 	until := m.o.Now().Add(m.o.StallAfter)
 	for {
-		exists, running, err := m.o.Agent.Guest(ctx, kind, id)
-		if err == nil && (!exists || running) {
+		exists, state, err := m.o.Agent.Guest(ctx, kind, id)
+		if err == nil && (!exists || state == stateRunning) {
 			return nil
 		}
 		var t models.Task
+		if err == nil && state == stateStopping {
+			err = errStopping
+		}
 		if err == nil {
 			t, err = m.o.Agent.Start(ctx, kind, id)
 		}
@@ -117,11 +126,45 @@ func (m *Mover) pause(ctx context.Context, busy string, until time.Time) error {
 	return sleep(ctx, m.o.Poll)
 }
 
-// startAgain is the start after an abort; the health check says when the
-// guest stays down (F4).
-func (m *Mover) startAgain(ctx context.Context, kind, guestID, moveID string, say func(string)) {
-	say("starting the guest again")
-	err := m.startGuest(ctx, kind, guestID, say)
+// awaitStopped waits, StallAfter at the most, until a guest whose start is
+// owed has stopped: a stop begun during the move can outlive the abort
+// (amendment 10). It waits only while the start is still owed: any later
+// task on the guest ends the wait, and so does its end; the guest is then
+// left as it is.
+func (m *Mover) awaitStopped(ctx context.Context, kind, guestID, moveID string, ranBefore bool, say func(string)) (bool, error) {
+	until := m.o.Now().Add(m.o.StallAfter)
+	for waited := false; ; waited = true {
+		exists, state, err := m.o.Agent.Guest(ctx, kind, guestID)
+		over := err == nil && (state == stateStopped || state == models.VMFailed)
+		if (err == nil && !exists) || (over && !waited) {
+			return exists, nil
+		}
+		// Asked after the state: a task that ended the guest is seen here.
+		if due, unfinished, oerr := m.owed(ctx, kind, guestID, moveID, ranBefore); oerr == nil && unfinished == "" && (over || !due) {
+			return due, nil
+		}
+		if m.o.Now().After(until) {
+			if err != nil {
+				return false, fmt.Errorf("%w: %s", errStalled, errText(err))
+			}
+			m.log.Warn("move: the guest did not stop after the abort; it is left as it is", "guest_id", guestID, "move_id", moveID, "state", state)
+			return false, nil
+		}
+		say("waiting for the guest to stop, to start it again")
+		if err := sleep(ctx, min(m.o.RetryEvery, 2*time.Second)); err != nil {
+			return false, err
+		}
+	}
+}
+
+// startAgain is the start after an abort, once the guest has stopped; the
+// health check says when the guest stays down (F4).
+func (m *Mover) startAgain(ctx context.Context, kind, guestID, moveID string, ranBefore bool, say func(string)) {
+	due, err := m.awaitStopped(ctx, kind, guestID, moveID, ranBefore, say)
+	if due {
+		say("starting the guest again")
+		err = m.startGuest(ctx, kind, guestID, say)
+	}
 	if err == nil || ctx.Err() != nil {
 		return
 	}
@@ -140,7 +183,7 @@ func (m *Mover) lookDown(ctx context.Context, a haapi.Answer) {
 	for id, d := range list {
 		g, _ := a.Find(id)
 		over := a.Index >= d.index && (g.Owner != a.NodeID || g.Busy())
-		if exists, running, err := m.o.Agent.Guest(ctx, d.kind, id); over || (err == nil && (!exists || running)) {
+		if exists, state, err := m.o.Agent.Guest(ctx, d.kind, id); over || (err == nil && (!exists || state == stateRunning)) {
 			m.mu.Lock()
 			delete(m.downs, id)
 			m.mu.Unlock()
@@ -208,8 +251,8 @@ func (m *Mover) waitOwed(ctx context.Context, kind, guestID, moveID string, ranB
 }
 
 // oweStarts is F5, once at the mover's start: each guest this node owns
-// whose last move was aborted here and that is stopped is started when the
-// agent's tasks say that its start is owed.
+// whose last move was aborted here is started when the agent's tasks say
+// that its start is owed, once it has stopped.
 func (m *Mover) oweStarts(a haapi.Answer) {
 	for _, g := range a.Guests {
 		l := g.LastMove
@@ -217,11 +260,8 @@ func (m *Mover) oweStarts(a haapi.Answer) {
 			continue
 		}
 		m.settle(g.ID, l.MoveID, "looking whether an aborted move owes the guest its start", func(ctx context.Context) {
-			if exists, running, err := m.o.Agent.Guest(ctx, g.Kind, g.ID); err == nil && (!exists || running) {
-				return
-			}
 			if m.waitOwed(ctx, g.Kind, g.ID, l.MoveID, false) {
-				m.startAgain(ctx, g.Kind, g.ID, l.MoveID, func(string) {})
+				m.startAgain(ctx, g.Kind, g.ID, l.MoveID, false, func(string) {})
 			}
 		})
 	}
