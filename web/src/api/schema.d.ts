@@ -1738,7 +1738,8 @@ export interface paths {
          *     `activation_refused` when the target could not activate its copy
          *     (`details.reason`: `not_ready`, `wrong_base`, `name_in_use`,
          *     `mac_in_use`, `interface_in_use`, `missing_bridges`,
-         *     `bhyve_unavailable`, `firmware_missing`, `place_taken`). Without
+         *     `bhyve_unavailable`, `firmware_missing`, `place_taken`,
+         *     `parent_unusable`, `quota_below_usage`). Without
          *     quorum 503 `no_quorum`. Takes no `node` parameter.
          */
         post: operations["moveVM"];
@@ -2173,7 +2174,8 @@ export interface paths {
          *     `activation_refused` when the target could not activate its copy
          *     (`details.reason`: `not_ready`, `wrong_base`, `name_in_use`,
          *     `mac_in_use`, `interface_in_use`, `missing_bridges`,
-         *     `bhyve_unavailable`, `firmware_missing`, `place_taken`). Without
+         *     `bhyve_unavailable`, `firmware_missing`, `place_taken`,
+         *     `parent_unusable`, `quota_below_usage`). Without
          *     quorum 503 `no_quorum`. Takes no `node` parameter.
          */
         post: operations["moveContainer"];

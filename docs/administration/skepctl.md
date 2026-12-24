@@ -50,9 +50,9 @@ skepctl vm replication show VM [--json]
 skepctl vm replication set VM --target NODE [--interval DURATION] [--json]
 skepctl vm replication off VM [--json]
 skepctl vm replication run VM [--wait] [--json]
-skepctl vm move VM --to NODE [--discard-snapshots [--yes]] [--wait] [--json]
-skepctl vm move show VM [--json]
-skepctl vm move abort VM [--json]
+skepctl vm move VM --to NODE [--discard-snapshots [--yes]] [--wait] [--node NODE] [--json]
+skepctl vm move show VM [--node NODE] [--json]
+skepctl vm move abort VM [--node NODE] [--json]
 
 skepctl jail list [--node NODE] [--json]
 skepctl jail show JAIL [--json]
@@ -72,9 +72,9 @@ skepctl jail replication show JAIL [--json]
 skepctl jail replication set JAIL --target NODE [--interval DURATION] [--json]
 skepctl jail replication off JAIL [--json]
 skepctl jail replication run JAIL [--wait] [--json]
-skepctl jail move JAIL --to NODE [--discard-snapshots [--yes]] [--wait] [--json]
-skepctl jail move show JAIL [--json]
-skepctl jail move abort JAIL [--json]
+skepctl jail move JAIL --to NODE [--discard-snapshots [--yes]] [--wait] [--node NODE] [--json]
+skepctl jail move show JAIL [--node NODE] [--json]
+skepctl jail move abort JAIL [--node NODE] [--json]
 
 skepctl cluster show [--json]
 skepctl cluster guests [--json]
@@ -190,6 +190,14 @@ only copy of the guest, and asks for the guest's ID typed back on the
 terminal (or takes `--guest-id`); a mismatch sends nothing. It needs
 `ha:manage` and quorum, and is refused `in_use` while the node is the
 guest's replication target.
+
+### Moves
+
+`vm move` and `jail move` move a guest to its replication target
+([moving-guests.md](moving-guests.md)). VM and JAIL are an ID or a name. A
+name is looked up on **one** node: the one `--node` gives, by default the
+node you talk to. While a guest moves, or after it has moved, ask the node
+that holds it, or name the guest by its ID, which works from every node.
 
 ### Backups
 

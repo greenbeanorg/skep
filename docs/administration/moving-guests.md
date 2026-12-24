@@ -68,6 +68,10 @@ The steps, as `move show` prints them:
 | `converting` | old | The old copy becomes the new replica. |
 | `aborting` | old | The move ends without moving; see below. |
 
+A guest that did not run before the move is never `starting`: the step
+stays `activating`, with the message "ending the move", until the move
+has ended.
+
 The guest is down from `stopping` to `starting`. That time is mostly the
 last copy: the smaller the change since the copy while running, the
 shorter it is.
@@ -77,19 +81,37 @@ same interval; the old node says its replica is ready once it has
 converted it, and the schedule copies to it as before. A daily backup job
 stays with the guest and runs on its new owner.
 
+A jail's disk quota moves with it. A copy can use more space on the new
+node than the original did (another compression or block layout), and ZFS
+refuses a quota below what is in use. Before the owner changes, the
+target refuses such a jail (`quota_below_usage`). If it is found only
+while the guest is activated, the guest comes up **without its quota**
+rather than not at all: the task `guest.activate` and its audit entry
+carry `quota_not_set`, and the agent logs a warning. The jail's settings
+still name the old quota; change it to a value above what is in use to
+have one again ([jails.md](jails.md)).
+
 ## While a guest moves
 
-- Starting, stopping, changing, snapshotting, backing up, restoring or
-  deleting the guest is refused: 409 `resource_busy`, `details.reason`
-  `moving`, with the `move_id`.
+- Starting, changing, snapshotting, backing up, restoring or deleting the
+  guest is refused: 409 `resource_busy`, `details.reason` `moving`, with
+  the `move_id`.
+- **A stop or a force-stop is accepted on the old node** while the move is
+  before the owner's change: it is the same stop the move makes itself. It
+  does not end the move, and it does not keep the guest stopped: a guest
+  that ran when the move began is started on the new node all the same (or
+  on the old one, after an abort). To keep it stopped, stop it when the
+  move has ended.
 - `PUT …/replication` and `POST …/replication/run` are refused
   `replication_refused`, reason `moving`; the schedule waits and does not
   count it as a failure.
 - On the new node, a read of the guest during its activation answers 409
   `resource_busy`, reason `activating`.
 - The health check `moves` (not critical) names a move that waits, an
-  activation that keeps failing, and an agent's move record that is older
-  than ten minutes.
+  activation that keeps failing, an agent's move record that is older
+  than ten minutes, and a guest that an aborted move left stopped ("the
+  move of X was aborted and X did not start again: …"), until it runs, is
+  gone or is moved again.
 
 ## Aborting
 
@@ -103,10 +125,39 @@ when a step makes no progress for ten minutes, and when the old node's
 skep-api starts again in the middle of a move. Without quorum nothing
 aborts: the move waits.
 
+An abort during `stopping` does not interrupt the stop: the guest finishes
+stopping (a jail's own shutdown scripts run to their end), and is started
+again right after.
+
+An abort that was answered `202` is kept: the owner does not change
+afterwards. A copy under way when the move aborts runs to its end and
+counts as an ordinary copy.
+
 Once the owner entry is written it is too late (`too_late`): the new node
 activates and starts the guest, and tries again every 30 seconds until it
 can. If the guest does not start there, the move still completes, with
 detail `start_failed`; start it with `skepctl vm|jail start`.
+
+### What a start waits for
+
+The start that ends a move, on the new node or after an abort on the old
+one, waits for what passes by itself, for at most ten minutes, and `move
+show` says why it waits:
+
+- the agent does not answer, or runs another version, during an upgrade;
+- the agent drains for an upgrade or a join, is shutting down, or its task
+  queue is full;
+- another task is under way on the guest;
+- the agent stopped during the start (the task is `interrupted`).
+
+It does not wait for maintenance, nor for a start that fails. The move
+then ends `completed` with `start_failed` on the new node; on the old node
+the guest stays stopped and the health check `moves` says so.
+
+If `skep-api` stops between the abort and the start, it starts the guest
+when it is back, unless another task on the guest has run or was begun
+since (your own start or stop, or a start that was interrupted): then the
+guest is left as it is, and you start it.
 
 `move show` prints the last move: `completed`, or `aborted` with why:
 `operator`, `restarted` (skep-api started again), `stalled` (ten
@@ -117,24 +168,50 @@ no longer start the copy), `owner_refused`, or `failed`.
 
 ## When a move is refused
 
-Refusals come before anything changes: 409 `move_refused` or
-`activation_refused`, with `details.reason`.
+Refusals come before anything changes, with `details.reason`: 409
+`move_refused`, or 409 `activation_refused` when the target could not
+start its copy. Both are asked again during the move, before the owner
+changes; the move then aborts.
+
+`move_refused`:
 
 | Reason | Meaning |
 |---|---|
+| `level` | The cluster is not at feature level 2. |
+| `not_current` | This node's copy of the cluster state is not current: ask again. |
+| `not_owner` | The node does not own the guest. |
 | `not_target` | The node is not the guest's replication target. |
+| `target_unusable` | The target is not a member that can be reached, or does not answer. |
 | `not_ready` | The target has not said its replica is ready (or it lacks a bridge). |
 | `full_copy_needed` | The next copy would be a full copy: wait for the first copy to the target. |
 | `has_snapshots` | The guest has snapshots of its own; see `--discard-snapshots`. |
 | `has_clones`, `held` | A snapshot has a clone, or a hold that is not Skep's. |
+| `replica_present` | The old node still holds a replica of this guest. |
 | `replica_pool` | The guest is not in the nodes' `replication.pool`. |
+| `directory_pool`, `no_zfs_disk`, `several_pools`, `encrypted` | The guest cannot be replicated as it is; see [replication.md](replication.md). |
+| `quarantined`, `failed` | The guest is quarantined, or in state `failed`. |
 | `moving` | The guest is moving, or its activation is pending. |
-| `busy` | This node runs another move: one at a time per node. |
+| `busy` | This node runs another move (one at a time per node), or a backup or restore of the guest has not ended. |
 | `maintenance` | One of the two nodes is in maintenance. |
+| `invalid` | The cluster refused the entry; the message says why. |
+
+`activation_refused`:
+
+| Reason | Meaning |
+|---|---|
+| `not_ready`, `wrong_base` | The target's replica is not ready, or is not at the copy the move made. |
 | `name_in_use`, `mac_in_use`, `interface_in_use` | The target holds another guest with the guest's name, MAC address or jail interface. |
 | `missing_bridges` | The target lacks a bridge the guest uses. |
-| `bhyve_unavailable`, `firmware_missing` | The target cannot run the VM. |
+| `firmware_missing` | The VM boots by UEFI and the target has no UEFI firmware files (`edk2-bhyve`). |
+| `bhyve_unavailable` | bhyve is not available on the target; the message says why. |
 | `place_taken` | The target holds a dataset where the guest would go. |
+| `parent_unusable` | The dataset the guest would go under exists on the target and cannot be used: its key is not loaded, it is encrypted and the replica is not, or the jails' directory is not mounted or not private. A missing one is made by the move. |
+| `quota_below_usage` | The jail's disk quota is below what its copy uses on the target: raise it first. |
+
+From an abort: `no_move` (no move under way, or another one) and
+`too_late` (the owner has changed or is changing). In the agents' tasks:
+`running` (the guest still runs), `converting` (the old copy is being
+turned into a replica) and `wrong_base`.
 
 ## Audit
 
