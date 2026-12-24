@@ -46,6 +46,10 @@ var levelTwo = withTypes(levelOne, map[string]int{
 	TypeGuestReplication:  1,
 	TypeGuestReplicaReady: 1,
 	TypeGuestBackupJob:    1,
+	// A planned move (step 9b-1a, D6).
+	TypeGuestMoving:    1,
+	TypeGuestOwner:     1,
+	TypeGuestActivated: 1,
 })
 
 // withTypes is a new table: base and the given types.

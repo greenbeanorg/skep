@@ -96,7 +96,8 @@ func maintenanceEngine(t *testing.T, db *sql.DB, start bool) (*drainFixture, *br
 
 // V8: the list, named; the housekeeping names are their packages' own.
 func TestMaintenanceAllowedList(t *testing.T) {
-	want := []string{"vm.stop", "vm.force_stop", "container.stop", agent.TaskDiscoveryRefresh + " (system)", retention.TaskType + " (system)"}
+	want := []string{"vm.stop", "vm.force_stop", "container.stop", "guest.leave.cancel", "guest.activate", "guest.to_replica",
+		agent.TaskDiscoveryRefresh + " (system)", retention.TaskType + " (system)"}
 	if got := tasks.MaintenanceAllowed(); !slices.Equal(got, want) {
 		t.Fatalf("%v, want %v", got, want)
 	}

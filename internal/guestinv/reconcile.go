@@ -10,6 +10,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/agentproto"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
 	"github.com/greenbeanorg/skep/internal/cluster/guestapi"
+	"github.com/greenbeanorg/skep/internal/cluster/haapi"
 	"github.com/greenbeanorg/skep/pkg/models"
 )
 
@@ -52,10 +53,20 @@ type Writer interface {
 	Release(ctx context.Context, kind, name, key, actor, requestID string) (guestapi.WriteResult, error)
 }
 
+// HAReader is ha-read (haapi.Client).
+type HAReader interface {
+	Read(ctx context.Context, after uint64, wait time.Duration) (haapi.Answer, error)
+}
+
 // ReconcilerOptions configures the reconciler.
 type ReconcilerOptions struct {
 	Agent     Agent
 	Inventory Writer
+	// HA is read after the inventory and before the agent (ADR 0014
+	// amendment 9, D8): part (e) leaves a guest that is moving or whose
+	// activation is pending, and removes nothing in a round whose answer
+	// is not current. Nil only in tests of a build without moves.
+	HA HAReader
 	// NodeID returns this node's ID (the owner of what it writes).
 	NodeID func(ctx context.Context) (string, error)
 	// Quorum is the user copy's quorum, the login's (D33).
@@ -172,7 +183,10 @@ func apiCaller(ctx context.Context) context.Context {
 }
 
 // agentGuest is one guest on this node's agent.
-type agentGuest struct{ id, kind, name string }
+type agentGuest struct {
+	id, kind, name string
+	moving         bool
+}
 
 // listAgent lists every VM and every jail on the agent, all pages.
 func (r *Reconciler) listAgent(ctx context.Context) ([]agentGuest, error) {
@@ -184,7 +198,7 @@ func (r *Reconciler) listAgent(ctx context.Context) ([]agentGuest, error) {
 			return nil, err
 		}
 		for _, v := range page.Items {
-			out = append(out, agentGuest{v.ID, clusterstate.KindVM, v.Name})
+			out = append(out, agentGuest{v.ID, clusterstate.KindVM, v.Name, v.Moving != nil})
 		}
 		if cursor = page.NextCursor; cursor == "" {
 			break
@@ -196,13 +210,33 @@ func (r *Reconciler) listAgent(ctx context.Context) ([]agentGuest, error) {
 			return nil, err
 		}
 		for _, c := range page.Items {
-			out = append(out, agentGuest{c.ID, clusterstate.KindContainer, c.Name})
+			out = append(out, agentGuest{c.ID, clusterstate.KindContainer, c.Name, c.Moving != nil})
 		}
 		if cursor = page.NextCursor; cursor == "" {
 			break
 		}
 	}
 	return out, nil
+}
+
+// readHA reads ha-read once (D8): whether part (e) may remove anything in
+// this round, and the guests that are moving or whose activation is
+// pending.
+func (r *Reconciler) readHA(ctx context.Context) (bool, map[string]bool) {
+	busy := map[string]bool{}
+	if r.o.HA == nil {
+		return true, busy
+	}
+	a, err := r.o.HA.Read(ctx, 0, 0)
+	if err != nil || !a.Current {
+		return false, busy
+	}
+	for _, g := range a.Guests {
+		if g.Busy() {
+			busy[g.ID] = true
+		}
+	}
+	return true, busy
 }
 
 // RoundResult says what one round did, for tests and the log.
@@ -212,6 +246,9 @@ type RoundResult struct {
 	// Stopped says why the round ended early, or "".
 	Stopped                 string
 	Added, Removed, Release int
+	// Held counts the guests part (e) would have removed but did not,
+	// because ha-read was not current (D8).
+	Held int
 }
 
 // Round makes one reconciliation round (D30 a–g). It reads the inventory
@@ -220,8 +257,9 @@ type RoundResult struct {
 // anything on the agent (D31).
 func (r *Reconciler) Round(ctx context.Context) (res RoundResult) {
 	defer func() {
-		if res.Added+res.Removed+res.Release > 0 || res.Stopped != "" {
-			r.log.Info("guest reconciliation round", "added", res.Added, "removed", res.Removed, "released", res.Release, "stopped", res.Stopped)
+		if res.Added+res.Removed+res.Release+res.Held > 0 || res.Stopped != "" {
+			r.log.Info("guest reconciliation round", "added", res.Added, "removed", res.Removed, "released", res.Release, "held", res.Held,
+				"stopped", res.Stopped)
 		}
 	}()
 	if r.o.Quorum != nil && !r.o.Quorum() {
@@ -242,6 +280,10 @@ func (r *Reconciler) Round(ctx context.Context) (res RoundResult) {
 		res.Skipped = "this node's ID is not known"
 		return res
 	}
+	// D8: ha-read after the inventory and before the agent, so that a
+	// guest the inventory says this node owns is seen moving or with its
+	// activation pending until the agent has its rows.
+	removeOK, busy := r.readHA(ctx)
 	actx := apiCaller(ctx)
 	onAgent, err := r.listAgent(actx)
 	if err != nil {
@@ -254,6 +296,12 @@ func (r *Reconciler) Round(ctx context.Context) (res RoundResult) {
 	}
 	agentIDs, agentNames := map[string]bool{}, map[string]bool{}
 	for _, g := range onAgent {
+		if g.moving {
+			// D8: a guest with a move row is not added; it is either
+			// still in the inventory or a replica in the making.
+			agentIDs[g.id], agentNames[g.kind+"\x00"+g.name] = true, true
+			continue
+		}
 		agentIDs[g.id], agentNames[g.kind+"\x00"+g.name] = true, true
 	}
 	reserved := map[string]guestapi.ReservationInfo{}
@@ -273,7 +321,7 @@ func (r *Reconciler) Round(ctx context.Context) (res RoundResult) {
 	}
 	// (d) a guest on the agent that the inventory does not have.
 	for _, g := range onAgent {
-		if _, ok := inInv[g.id]; ok {
+		if _, ok := inInv[g.id]; ok || g.moving {
 			continue
 		}
 		taskID := ""
@@ -302,7 +350,11 @@ func (r *Reconciler) Round(ctx context.Context) (res RoundResult) {
 	// (e) a guest this node owns that the lists do not have: only the
 	// agent's "not found" for that one guest removes it.
 	for _, g := range inv.Guests {
-		if g.Owner != node || agentIDs[g.ID] {
+		if g.Owner != node || agentIDs[g.ID] || busy[g.ID] {
+			continue
+		}
+		if !removeOK {
+			res.Held++
 			continue
 		}
 		var err error

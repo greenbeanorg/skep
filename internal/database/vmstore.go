@@ -554,6 +554,21 @@ func (s *VMStore) Delete(ctx context.Context, id string) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error { return deleteVM(ctx, tx, id) })
 }
 
+// DeleteTx deletes a VM's rows in tx, as Delete does (a move's last
+// transaction on the old owner).
+func (s *VMStore) DeleteTx(ctx context.Context, tx *sql.Tx, id string) error {
+	return deleteVM(ctx, tx, id)
+}
+
+// ProvisionTx marks a VM provisioned in tx (a move's activation).
+func (s *VMStore) ProvisionTx(ctx context.Context, tx *sql.Tx, id string) error {
+	res, err := tx.ExecContext(ctx, `UPDATE virtual_machines SET provisioned = 1 WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("database: mark VM provisioned: %w", err)
+	}
+	return mustAffect(res, id)
+}
+
 // ReplaceTx replaces a VM's rows with vm's (the same ID) in tx, provisioned:
 // a restore over the original (ADR 0014 amendment 6, D6 step 6). Its disks,
 // NICs and volume rows go, and by trigger its snapshot rows; a clone of one

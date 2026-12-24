@@ -252,6 +252,13 @@ test checks this table against the code.
 | `backup-status` | `POST /internal/v1/backups/status` | yes | yes |
 | `set-aside-list` | `GET /internal/v1/set-aside` | yes | yes |
 | `set-aside-discard` | `POST /internal/v1/set-aside/{id}/discard` | yes | yes |
+| `move-leave` | `POST /internal/v1/moves/leave` | yes | yes |
+| `move-leave-cancel` | `POST /internal/v1/moves/leave-cancel` | yes | yes |
+| `move-activate` | `POST /internal/v1/moves/activate` | yes | yes |
+| `move-to-replica` | `POST /internal/v1/moves/to-replica` | yes | yes |
+| `move-check` | `POST /internal/v1/moves/check` | yes | yes |
+| `moves-list` | `GET /internal/v1/moves` | yes | yes |
+| `replica-activation-check` | `POST /internal/v1/replicas/{id}/activation-check` | yes | yes |
 
 ### The drain (step 8d-1, ADR 0013 amendment 6)
 

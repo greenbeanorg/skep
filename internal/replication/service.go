@@ -76,7 +76,30 @@ type Options struct {
 	// History is the task store's read of a guest's guest.replicate tasks,
 	// for the status read (step 9a-2c, D1); nil answers no runs.
 	History History
-	Logger  *slog.Logger
+	// Moves is the move rows (guestmove.Service, ADR 0014 amendment 9);
+	// nil when the agent has none.
+	Moves  MoveRows
+	Logger *slog.Logger
+}
+
+// MoveRows is what replication asks of a move (D15, D20): whether a guest
+// has a move row, and the base of a move's copy.
+type MoveRows interface {
+	HasRow(ctx context.Context, guestID string) (bool, error)
+	SetBase(ctx context.Context, guestID, moveID string, base models.ReplicaBase) error
+}
+
+// SetMoves sets the move rows after New (the move service is made from
+// the same engine, after this one).
+func (s *Service) SetMoves(m MoveRows) { s.opts.Moves = m }
+
+// moving reports whether the guest has a move row: the replica sweep, a
+// receive and a discard leave such a guest alone (D20).
+func (s *Service) moving(ctx context.Context, guestID string) (bool, error) {
+	if s.opts.Moves == nil {
+		return false, nil
+	}
+	return s.opts.Moves.HasRow(ctx, guestID)
 }
 
 // Service is replication on one agent.
@@ -258,6 +281,20 @@ func (s *Service) Replica(ctx context.Context, guestID string) (models.Replica, 
 	case err != nil:
 		return models.Replica{}, err
 	case !ok:
+		// D28 (amendment 9): no record while this agent holds the guest or
+		// a move row: the old owner of a move has not yet converted its
+		// copy. The new owner waits; it never sends a full copy for it.
+		held, herr := s.opts.Store.GuestExists(ctx, guestID)
+		if herr != nil {
+			return models.Replica{}, herr
+		}
+		moving, merr := s.moving(ctx, guestID)
+		if merr != nil {
+			return models.Replica{}, merr
+		}
+		if held || moving {
+			return models.Replica{GuestID: guestID, State: models.ReplicaConverting, MACAddresses: []string{}, MissingBridges: []string{}}, nil
+		}
 		return models.Replica{}, fmt.Errorf("replica %s: %w", guestID, models.ErrNotFound)
 	}
 	return s.view(r), nil

@@ -1164,6 +1164,12 @@ guests of one kind and name (for example one made on a host directly)
 are both listed, and every one but the first is **FLAGGED**: delete one
 of them (a guest cannot be renamed).
 
+A guest's owner changes only by a planned move to its replication target
+([Moving a guest to another node](moving-guests.md)): one entry,
+`guest.owner`, makes the target the owner. While a guest moves or its
+activation on the new owner is pending, `guest.remove` and changes of its
+replication are refused (`moving`).
+
 **Without quorum**, and for a degraded session even after quorum is back,
 a node serves only reads (not the serial console: one already open closes
 at its next session check, within a minute), logins and logouts,

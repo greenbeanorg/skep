@@ -51,6 +51,11 @@ var maintenanceAllowed = []struct {
 	{models.TaskVMStop, false},
 	{models.TaskVMForceStop, false},
 	{models.TaskContainerStop, false},
+	// A move's cancel, activation and conversion finish what a move
+	// started (ADR 0014 amendment 9, D11); a drain still refuses them.
+	{models.TaskGuestLeaveCancel, false},
+	{models.TaskGuestActivate, false},
+	{models.TaskGuestToReplica, false},
 	{"discovery.refresh", true},
 	{"maintenance.retention", true},
 }

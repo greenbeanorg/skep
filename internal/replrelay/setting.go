@@ -168,6 +168,11 @@ func (s *Service) Set(ctx context.Context, kind, guestID string, req models.Repl
 	if a.FeatureLevel < 2 {
 		return models.ReplicationSetResult{}, refused(models.ReasonLevel, haapi.LevelText)
 	}
+	if g.Busy() {
+		// D28 (amendment 9): the setting does not change while the guest
+		// moves or its activation is pending.
+		return models.ReplicationSetResult{}, refused(models.ReasonMoving, "the guest is moving; change its replication after the move has ended")
+	}
 	out := models.ReplicationSetResult{GuestID: guestID, Outcome: OutcomeUnchanged}
 	if req.Target == nil {
 		if g.Replication == nil {

@@ -438,7 +438,7 @@ func (s *Service) reserveScheduled(guestID string) error {
 // fix H3), is told apart from one that refused otherwise. On an error the
 // slot is released.
 func (s *Service) launch(ctx context.Context, kind, guestID string) (models.Task, error) {
-	pre, err := s.check(ctx, kind, guestID)
+	pre, err := s.check(ctx, kind, guestID, "")
 	var t models.Task
 	if err == nil {
 		var r models.TargetReplica
@@ -494,6 +494,9 @@ func classify(err error) (int, string) {
 		return outWait60, WaitDraining
 	case me.Code == httpkit.CodeNotFound:
 		return outDrop, models.ReasonNotFound
+	case me.Code == models.CodeResourceBusy && me.Details["reason"] == models.ReasonMoving:
+		// A move holds the guest (D28): a wait, not a failure.
+		return outWait60, models.ReasonMoving
 	case me.Code == models.CodeResourceBusy:
 		// The agent's gate: another task holds the guest (step 9a-3c,
 		// D30). A wait, with the gate's words.
@@ -506,6 +509,9 @@ func classify(err error) (int, string) {
 		return outWait15, r
 	case models.ReasonBusy:
 		return outWait60, WaitBusy
+	case models.ReasonMoving, models.ReasonConverting:
+		// D28 (amendment 9): a move, on this node or the target.
+		return outWait60, r
 	case models.ReasonNotOwner, models.ReasonNotConfigured, models.ReasonNotFound:
 		return outDrop, r
 	default:

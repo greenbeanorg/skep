@@ -173,6 +173,12 @@ type AuditEntry struct {
 	// FeatureLevel is a cluster.feature_level entry's level (step 8g-1,
 	// D14).
 	FeatureLevel int
+	// A planned move's entries (step 9b-1a, D6): the move, its two nodes,
+	// and an ended move's result.
+	MoveID     string
+	MoveFrom   string
+	MoveTo     string
+	MoveResult string
 }
 
 // AuditWriter makes a log entry's record durable before the machine
@@ -324,6 +330,9 @@ func auditOf(st state, e Entry, index uint64, outcome, reason string) AuditEntry
 	} else if isLevelTwoGuestType(e.Type) {
 		g := st.describeLevelTwoGuest(e)
 		a.GuestID, a.GuestKind, a.GuestName, a.GuestOwner = g.GuestID, g.GuestKind, g.GuestName, g.GuestOwner
+		if isMoveType(e.Type) {
+			st.describeMove(e, &a)
+		}
 	} else {
 		a.NodeID, a.Name, a.Address, a.Pins, a.At = st.describe(e)
 		a.Guests, a.GuestCount, a.ReservationCount = st.describeGuests(e, outcome)
@@ -586,7 +595,7 @@ func (s *state) apply(e Entry, index uint64) (change, error) {
 		return s.applyGuest(e, index)
 	}
 	if isLevelTwoGuestType(e.Type) {
-		return s.applyLevelTwoGuest(e)
+		return s.applyLevelTwoGuest(e, index)
 	}
 	if e.Type == TypeMemberAPIKey {
 		return s.applyAPIKey(e)

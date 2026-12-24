@@ -277,6 +277,9 @@ type VM struct {
 	ClonedFromSnapshotID string    `json:"cloned_from_snapshot_id,omitempty"`
 	CreatedAt            time.Time `json:"created_at"`
 	UpdatedAt            time.Time `json:"updated_at"`
+	// Moving is set while the agent holds a move row of this VM (ADR 0014
+	// amendment 9, D10): the VM cannot be changed until the move ends.
+	Moving *GuestMoving `json:"moving,omitempty"`
 }
 
 // VMList is one page of VMs, ordered by name.

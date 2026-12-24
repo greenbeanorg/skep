@@ -139,6 +139,18 @@ func TestOutputKeepsPlainText(t *testing.T) {
 				Reason: "restore", SetAsideAt: at, UsedBytes: &used, Dataset: "tank/skep/setaside/x"}, {ID: id, GuestName: "gone"}},
 				Unfinished: []models.SetAsideCopy{{ID: id, GuestName: "web1"}}})
 		},
+		"move show": func(w io.Writer) error {
+			return printMove(w, guest{id, "web1"}, models.MoveView{Moving: true, MoveID: id, From: "n-a", To: "n-b", Step: "copying", Message: "copying it while it runs",
+				Since: &at, LastMove: &models.LastMove{MoveID: id, From: "n-b", To: "n-a", Result: "aborted", Detail: "operator"}})
+		},
+		"move show, none": func(w io.Writer) error { return printMove(w, guest{id, "web1"}, models.MoveView{}) },
+		"move start": func(w io.Writer) error {
+			return printMoveStarted(w, guest{id, "web1"}, models.MoveStarted{MoveID: id, From: "n-a", To: "n-b", MediaDropped: []string{"a.iso"}, SnapshotsDiscarded: 2})
+		},
+		"move abort": func(w io.Writer) error {
+			_, err := io.WriteString(w, "the move x of web1 aborts; skepctl jail move show web1 prints how it ends\n")
+			return err
+		},
 		"backup list, empty":      func(w io.Writer) error { return printBackups(w, models.BackupList{Configured: true}) },
 		"a last line without end": func(w io.Writer) error { _, err := io.WriteString(w, "a\n  b  "); return err },
 		"nothing":                 func(io.Writer) error { return nil },
@@ -181,7 +193,7 @@ func TestOutputKeepsPlainText(t *testing.T) {
 			calls += len(regexp.MustCompile(`output\(e, `).FindAll(b, -1))
 		}
 	}
-	if calls != 38 { // three replication printers (step 9a-2b), two replica printers (step 9a-2c), three backup printers (step 9a-3a), two set-aside printers, the backup job printer (step 9a-3c)
+	if calls != 41 { // three replication printers (step 9a-2b), two replica printers (step 9a-2c), three backup printers (step 9a-3a), two set-aside printers, the backup job printer (step 9a-3c), three move printers (step 9b-1a)
 		t.Errorf("output is called %d times: add the new printer to these tests", calls)
 	}
 }

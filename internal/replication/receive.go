@@ -173,6 +173,11 @@ func (s *Service) receive(ctx context.Context, conn Conn, hdr Message) (int64, e
 	} else if owner {
 		return 0, refuse(models.ReasonIsOwner, "this node holds the guest itself; a guest is never replicated to its owner")
 	}
+	if moving, err := s.moving(ctx, id); err != nil {
+		return 0, err
+	} else if moving {
+		return 0, refuse(models.ReasonMoving, "the guest is moving on this node; its replica is left alone until the move has ended")
+	}
 	if pool == "" || s.opts.Ops.Repl == nil {
 		return 0, refuse(models.ReasonNoReplicaPool, "this node has no ZFS pool for replicas (replication.pool)")
 	}

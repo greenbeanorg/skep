@@ -157,6 +157,33 @@ func (s *Service) overBusy(ctx context.Context, guestID string) error {
 	return nil
 }
 
+// MoveBusy refuses a move of a guest with a backup or a restore
+// unfinished, or a restore over that has not settled (ADR 0014 amendment
+// 9, D12 busy). A replication copy is not counted: the move waits for it.
+func (s *Service) MoveBusy(ctx context.Context, _, guestID string) error {
+	refuse := models.MoveRefused(models.ReasonBusy, "a backup or a restore of the guest has not finished; try again when it has",
+		map[string]any{"guest_id": guestID})
+	s.mu.Lock()
+	_, running := s.sessions[guestID]
+	backup, settling := s.backups[guestID], s.settling[guestID]
+	s.mu.Unlock()
+	if running || settling || (backup != "" && s.live(ctx, backup)) {
+		return refuse
+	}
+	if s.o.SetAsides != nil {
+		list, err := s.o.SetAsides.List(ctx)
+		if err != nil {
+			return err
+		}
+		for _, r := range list {
+			if r.GuestID == guestID && r.State == models.SetAsidePending {
+				return refuse
+			}
+		}
+	}
+	return nil
+}
+
 // restoreOver checks a restore over the original and submits guest.restore
 // on the guest's own resource (D1 to D5, D8).
 func (s *Service) restoreOver(ctx context.Context, treq tasks.Request, refuse func(error) (models.RestoreStarted, error),

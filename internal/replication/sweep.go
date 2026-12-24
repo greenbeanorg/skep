@@ -78,6 +78,9 @@ func (s *Service) replace(ctx context.Context, id string, r5 bool) error {
 
 // sweep brings one guest's replica to a state the table above allows.
 func (s *Service) sweep(ctx context.Context, id string) error {
+	if moving, err := s.moving(ctx, id); err != nil || moving {
+		return err
+	}
 	repl, pool := s.opts.Ops.Repl, s.opts.Pool
 	if repl == nil || pool == "" {
 		return nil
@@ -226,6 +229,11 @@ func (s *Service) runDiscard(ctx context.Context, task tasks.Task, report tasks.
 		return nil, err
 	} else if owner {
 		return nil, refused(models.ReasonIsOwner, "this node holds the guest itself; only a replica can be discarded")
+	}
+	if moving, err := s.moving(ctx, id); err != nil {
+		return nil, err
+	} else if moving {
+		return nil, refused(models.ReasonMoving, "the guest is moving on this node; its replica is left alone until the move has ended")
 	}
 	// End an open receive, and keep any other from opening.
 	for {

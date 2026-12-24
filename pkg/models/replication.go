@@ -85,6 +85,11 @@ const (
 	ReplicaReceiving = "receiving"
 	ReplicaReady     = "ready"
 	ReplicaReplacing = "replacing"
+	// ReplicaConverting is a node route's answer while this node's agent
+	// still holds the guest or its move row (ADR 0014 amendment 9, D28):
+	// the guest is being made a replica here; the new owner waits and never
+	// takes it for "no replica".
+	ReplicaConverting = "converting"
 )
 
 // ReplicaBase is a replication base: the snapshot's short name and, per
@@ -143,6 +148,10 @@ type ReplicateRequest struct {
 	Kind    string       `json:"kind"`
 	GuestID string       `json:"guest_id"`
 	Base    *ReplicaBase `json:"base"`
+	// MoveID is set for a move's copy (ADR 0014 amendment 9, D15): the
+	// gate lets it through while the guest's move row of that move is
+	// leaving, and its base is recorded in that row.
+	MoveID string `json:"move_id,omitempty"`
 }
 
 // ReplicateResult is a successful guest.replicate's result.

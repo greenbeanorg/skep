@@ -502,7 +502,7 @@ func TestEveryGuestRouteByOwner(t *testing.T) {
 			r := newFwRig(t, e)
 			agent := newRecAgent(fwSelf)
 			r.h = NewHandler(Options{Backend: agent, Auth: e.authn, Users: e.users, Audit: e.access, AuditLog: e.access,
-				Logger: quietLog(), Forward: r.f, Replication: &fakeRepl{}, BackupJobs: &fakeJobs{}})
+				Logger: quietLog(), Forward: r.f, Replication: &fakeRepl{}, BackupJobs: &fakeJobs{}, Moves: &fakeMoves{rec: agent.rec}})
 			r.f.owners[fwGuest] = c.owner
 			if c.set != nil {
 				c.set(r)
@@ -516,6 +516,9 @@ func TestEveryGuestRouteByOwner(t *testing.T) {
 			}
 			if rt.method == http.MethodPut && strings.HasSuffix(rt.path, "/backup-job") {
 				rq.body = `{"enabled":false}`
+			}
+			if b := moveBody(rt.method, rt.path); b != "" {
+				rq.body = b
 			}
 			rec := e.serve(r.h, rq)
 			want := c.forward && rt.fwd
@@ -650,16 +653,24 @@ func TestEveryRouteAcrossThreeNodes(t *testing.T) {
 		"GET /vms/{id}/backup-job": "VM", "PUT /vms/{id}/backup-job": "VM",
 		"GET /containers/{id}/backup-job": "Container", "PUT /containers/{id}/backup-job": "Container",
 		"GET /ha/set-aside": "SetAsides", "POST /ha/set-aside/{id}/discard": "DiscardSetAside",
+		// The move routes are the mover's (step 9b-1a); the test's mover
+		// records its calls as the agent's.
+		"POST /vms/{id}/move": "move.start", "GET /vms/{id}/move": "move.show", "POST /vms/{id}/move/abort": "move.abort",
+		"POST /containers/{id}/move": "move.start", "GET /containers/{id}/move": "move.show", "POST /containers/{id}/move/abort": "move.abort",
 	}
 	bodies := map[string]string{
 		"POST /vms/{id}/actions": `{"action":"stop"}`, "POST /containers/{id}/actions": `{"action":"stop"}`,
 		"POST /vms/{id}/clone": `{"name":"cl-vm"}`, "POST /containers/{id}/clone": `{"name":"cl-ct"}`,
 		"POST /vms": `{"name":"new-vm"}`, "POST /containers": `{"name":"new-ct","template_id":"x"}`,
 		"PUT /vms/{id}/replication": `{"target":"langrishe"}`, "PUT /containers/{id}/replication": `{"target":"langrishe"}`,
-		"POST /backups/restore":           `{"backup_id":"` + fwBackup + `","mode":"new"}`,
-		"POST /ha/set-aside/{id}/discard": `{"guest_id":"` + fwGuest + `"}`,
-		"PUT /vms/{id}/backup-job":        `{"enabled":true,"keep":2}`,
-		"PUT /containers/{id}/backup-job": `{"enabled":false}`,
+		"POST /backups/restore":            `{"backup_id":"` + fwBackup + `","mode":"new"}`,
+		"POST /ha/set-aside/{id}/discard":  `{"guest_id":"` + fwGuest + `"}`,
+		"PUT /vms/{id}/backup-job":         `{"enabled":true,"keep":2}`,
+		"PUT /containers/{id}/backup-job":  `{"enabled":false}`,
+		"POST /vms/{id}/move":              `{"to":"star"}`,
+		"POST /containers/{id}/move":       `{"to":"star"}`,
+		"POST /vms/{id}/move/abort":        `{"move_id":"` + testMoveID + `"}`,
+		"POST /containers/{id}/move/abort": `{"move_id":"` + testMoveID + `"}`,
 	}
 	for _, rt := range newHandler(Options{}).routes() {
 		if !rt.fwd || rt.path == consolePath { // a stream: console_forward_test.go

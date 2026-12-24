@@ -133,6 +133,10 @@ func waitText(why string) string {
 		return "this node's copy of the cluster state is not current"
 	case WaitLevel:
 		return "the cluster is below feature level 2"
+	case models.ReasonMoving:
+		return "the guest is moving"
+	case models.ReasonConverting:
+		return "the target is still turning the guest it held into a replica"
 	case WaitMaintenance:
 		return "the guest's node or its target is in maintenance"
 	case WaitTargetUnusable:

@@ -595,6 +595,14 @@ POST /api/v1/containers/<id>/clone
 
   An option to reset the host keys on clone is in the backlog.
 
+## Moving a jail to another node
+
+A replicated jail moves to its replication target with `skepctl jail move
+JAIL --to NODE`: it is copied while it runs, stopped, copied a last time
+and started on the target, and its old copy becomes the new replica. Its
+own snapshots must be destroyed first, or with `--discard-snapshots`. See
+[Moving a guest to another node](moving-guests.md).
+
 ## Writing into a jail only before its first start
 
 Skep writes into a jail's tree only while it has never started

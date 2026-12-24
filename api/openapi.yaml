@@ -2977,6 +2977,129 @@ paths:
           $ref: "#/components/responses/ReplicationRefused"
         "503":
           $ref: "#/components/responses/Unavailable"
+  /vms/{id}/move:
+    parameters:
+      - $ref: "#/components/parameters/VMID"
+    post:
+      tags: [vms]
+      operationId: moveVM
+      summary: Move the vm to its replication target
+      x-skep-permission: ha:manage
+      description: |
+        Needs quorum. Served by the guest's owner (forwarded there). A
+        planned move: the guest is marked moving, copied once more while it
+        runs, stopped, copied a last time, and its owner becomes `to` in
+        one cluster entry; the new owner activates its copy and starts the
+        guest if it ran, and the old owner's copy becomes the new replica.
+        `to` (a node ID or name) must be the guest's replication target,
+        with its replica ready and no bridge missing. The answer comes once
+        the cluster state shows the move; the rest goes on after it (`GET
+        …/move`). Refusals, before anything is written, are 409
+        `move_refused` with `details.reason`: `level`, `not_current`,
+        `not_owner`, `moving`, `not_target` ("change the target first, wait
+        for its first copy, then move"), `maintenance`,
+        `target_unusable`, `not_ready`, `busy`, `full_copy_needed`, and the
+        old owner's: `replica_pool` (the guest is not in the nodes'
+        `replication.pool`), `quarantined`, `failed`, `has_snapshots` (the
+        guest has snapshots of its own: `discard_snapshots` destroys them
+        on the old node), `has_clones`, `held`, `replica_present`; 409
+        `activation_refused` when the target could not activate its copy
+        (`details.reason`: `not_ready`, `wrong_base`, `name_in_use`,
+        `mac_in_use`, `interface_in_use`, `missing_bridges`,
+        `bhyve_unavailable`, `firmware_missing`, `place_taken`,
+        `parent_unusable`, `quota_below_usage`). Without
+        quorum 503 `no_quorum`. Takes no `node` parameter.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MoveRequest"
+      responses:
+        "202":
+          description: The move has begun.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MoveStarted"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/MoveRefused"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    get:
+      tags: [vms]
+      operationId: getVMMove
+      summary: The guest's move under way and its last move
+      x-skep-permission: vm:read
+      description: |
+        Served by the guest's owner (forwarded there) and without quorum.
+        Whether the guest is moving, the step the serving node is at
+        (`marking`, `copying`, `stopping`, `last_copy`, `confirming`,
+        `changing_owner`, `activating`, `starting`, `converting`,
+        `aborting`), whether its activation on the new owner is pending,
+        and the last move the cluster state records. Once the owner has
+        changed, the route goes to the new owner.
+      responses:
+        "200":
+          description: The guest's move.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MoveView"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /vms/{id}/move/abort:
+    parameters:
+      - $ref: "#/components/parameters/VMID"
+    post:
+      tags: [vms]
+      operationId: abortVMMove
+      summary: Abort the guest's move
+      x-skep-permission: ha:manage
+      description: |
+        Needs quorum. Asks the move `move_id` to abort: the guest stays on
+        its owner and starts again if it ran. Once the owner entry is being
+        written it is too late: 409 `move_refused`, `details.reason`
+        `too_late`; no move of that ID under way is `no_move`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MoveAbortRequest"
+      responses:
+        "202":
+          description: The move aborts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MoveAbortStarted"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/MoveRefused"
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /vms/{id}/backups:
     parameters:
       - $ref: "#/components/parameters/VMID"
@@ -3496,6 +3619,139 @@ paths:
           $ref: "#/components/responses/ReplicationRefused"
         "503":
           $ref: "#/components/responses/Unavailable"
+  /containers/{id}/move:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,64}$"
+    post:
+      tags: [containers]
+      operationId: moveContainer
+      summary: Move the jail to its replication target
+      x-skep-permission: ha:manage
+      description: |
+        Needs quorum. Served by the guest's owner (forwarded there). A
+        planned move: the guest is marked moving, copied once more while it
+        runs, stopped, copied a last time, and its owner becomes `to` in
+        one cluster entry; the new owner activates its copy and starts the
+        guest if it ran, and the old owner's copy becomes the new replica.
+        `to` (a node ID or name) must be the guest's replication target,
+        with its replica ready and no bridge missing. The answer comes once
+        the cluster state shows the move; the rest goes on after it (`GET
+        …/move`). Refusals, before anything is written, are 409
+        `move_refused` with `details.reason`: `level`, `not_current`,
+        `not_owner`, `moving`, `not_target` ("change the target first, wait
+        for its first copy, then move"), `maintenance`,
+        `target_unusable`, `not_ready`, `busy`, `full_copy_needed`, and the
+        old owner's: `replica_pool` (the guest is not in the nodes'
+        `replication.pool`), `quarantined`, `failed`, `has_snapshots` (the
+        guest has snapshots of its own: `discard_snapshots` destroys them
+        on the old node), `has_clones`, `held`, `replica_present`; 409
+        `activation_refused` when the target could not activate its copy
+        (`details.reason`: `not_ready`, `wrong_base`, `name_in_use`,
+        `mac_in_use`, `interface_in_use`, `missing_bridges`,
+        `bhyve_unavailable`, `firmware_missing`, `place_taken`,
+        `parent_unusable`, `quota_below_usage`). Without
+        quorum 503 `no_quorum`. Takes no `node` parameter.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MoveRequest"
+      responses:
+        "202":
+          description: The move has begun.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MoveStarted"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/MoveRefused"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    get:
+      tags: [containers]
+      operationId: getContainerMove
+      summary: The guest's move under way and its last move
+      x-skep-permission: container:read
+      description: |
+        Served by the guest's owner (forwarded there) and without quorum.
+        Whether the guest is moving, the step the serving node is at
+        (`marking`, `copying`, `stopping`, `last_copy`, `confirming`,
+        `changing_owner`, `activating`, `starting`, `converting`,
+        `aborting`), whether its activation on the new owner is pending,
+        and the last move the cluster state records. Once the owner has
+        changed, the route goes to the new owner.
+      responses:
+        "200":
+          description: The guest's move.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MoveView"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /containers/{id}/move/abort:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,64}$"
+    post:
+      tags: [containers]
+      operationId: abortContainerMove
+      summary: Abort the guest's move
+      x-skep-permission: ha:manage
+      description: |
+        Needs quorum. Asks the move `move_id` to abort: the guest stays on
+        its owner and starts again if it ran. Once the owner entry is being
+        written it is too late: 409 `move_refused`, `details.reason`
+        `too_late`; no move of that ID under way is `no_move`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MoveAbortRequest"
+      responses:
+        "202":
+          description: The move aborts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MoveAbortStarted"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/MoveRefused"
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /containers/{id}/backups:
     parameters:
       - name: id
@@ -3743,6 +3999,15 @@ components:
       description: |
         The replication was refused before anything changed
         (`replication_refused`); `details.reason` says why.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    MoveRefused:
+      description: |
+        The move was refused before anything changed (`move_refused`, or
+        `activation_refused` when the target could not activate its copy);
+        `details.reason` says why.
       content:
         application/json:
           schema:
@@ -5222,6 +5487,103 @@ components:
           type: array
           items:
             type: string
+    MoveRequest:
+      type: object
+      additionalProperties: false
+      required: [to]
+      properties:
+        to:
+          type: string
+          description: The node to move to, by ID or name; the guest's replication target.
+        discard_snapshots:
+          type: boolean
+          description: Destroy the guest's own snapshots on the old node.
+    MoveStarted:
+      type: object
+      required: [move_id, guest_id, from, to, was_running, media_dropped, snapshots_discarded]
+      properties:
+        move_id:
+          type: string
+        guest_id:
+          type: string
+        from:
+          type: string
+        to:
+          type: string
+        was_running:
+          type: boolean
+          description: The guest ran when the move began; it starts on the new node.
+        media_dropped:
+          type: array
+          items:
+            type: string
+          description: Install media a VM leaves behind (they are not copied).
+        snapshots_discarded:
+          type: integer
+          description: The guest's own snapshots that the move destroys on the old node.
+    MoveAbortRequest:
+      type: object
+      additionalProperties: false
+      required: [move_id]
+      properties:
+        move_id:
+          type: string
+          format: uuid
+    MoveAbortStarted:
+      type: object
+      required: [move_id, guest_id]
+      properties:
+        move_id:
+          type: string
+        guest_id:
+          type: string
+    LastMove:
+      type: object
+      required: [move_id, from, to, result]
+      properties:
+        move_id:
+          type: string
+        from:
+          type: string
+        to:
+          type: string
+        result:
+          type: string
+          enum: [completed, aborted]
+        detail:
+          type: string
+          description: Why a move was aborted, or `start_failed` for a completed move whose guest did not start.
+    MoveView:
+      type: object
+      required: [guest_id, moving, activation_pending, start_failed]
+      properties:
+        guest_id:
+          type: string
+        moving:
+          type: boolean
+        move_id:
+          type: string
+        from:
+          type: string
+        to:
+          type: string
+        step:
+          type: string
+          enum: [marking, copying, stopping, last_copy, confirming, changing_owner, activating, starting, converting, aborting]
+          description: The serving node's step; absent when it runs none.
+        message:
+          type: string
+        since:
+          type: string
+          format: date-time
+        activation_pending:
+          type: boolean
+        last_move:
+          allOf:
+            - $ref: "#/components/schemas/LastMove"
+          nullable: true
+        start_failed:
+          type: boolean
     ReplicationView:
       type: object
       required: [guest_id, setting, replica_ready, replica]
@@ -5940,6 +6302,8 @@ components:
                 - node_draining
                 - too_many_guests
                 - replication_refused
+                - move_refused
+                - activation_refused
             message:
               type: string
               description: Human-readable description.

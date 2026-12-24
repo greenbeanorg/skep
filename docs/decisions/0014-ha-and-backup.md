@@ -89,6 +89,15 @@
   web pages of 9a (replication and backups on a guest's page, the page
   "Backups and replicas") and one field of `GET …/backup-job`,
   `schedule.last_refusal`, from the step's fixed decisions D1 to D24.
+- **Amendment 9 (2026-12-19)** is **Accepted** (Andy, 2026-12-24, by
+  sending the prompt of the step's merge run, with the review's fixes of
+  section 9): step 9b-1a as built, a
+  planned move of a guest to its replication target (B11): the entries
+  `guest.moving`, `guest.owner` and `guest.activated`, the agent's tasks
+  `guest.leave`, `guest.leave.cancel`, `guest.activate` and
+  `guest.to_replica`, the mover in `skep-api`, the move routes and
+  `skepctl vm|jail move`, from the step's fixed decisions D1 to D40. It
+  is merged only once Andy has accepted it.
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
   (code, documents, library; cited "probe facts X.n"),
@@ -4139,3 +4148,315 @@ inside a set-aside copy is expected: a discard releases Skep's holds.
 Also accepted as built: the page shows the feature-level note and hides
 its actions below level 2; the README row as reworded.
 
+## Amendment 9 (2026-12-19, Accepted 2026-12-24)
+
+**Status: Accepted.** Andy, 2026-12-24, by sending the prompt of the step's
+merge run. Written with the build of step 9b-1a, a planned
+move of a guest to its replication target (B11), from the step's fixed
+decisions D1 to D40 (the review chat's choices, which Andy approved by
+sending the step's prompt). The facts it rests on are in
+[9b1a-facts-20261219.md](0014-evidence/9b1a-facts-20261219.md).
+
+The lab has shown, on 2026-12-19 with the build before the review's fixes:
+moves of a running and of a stopped jail, and of a VM as far as its
+firmware, there and back between three nodes; the refusals; an abort while
+copying; a restart of the new owner's `skep-api` during the activation;
+the next copy an increment each time; and never two nodes that could start
+the guest
+([results](../../tests/integration/replication/results/), `9b1a-…`).
+Section 9 is the review's fixes. The lab showed on 2026-12-24, with their
+build (`9b1a-fixes-e2173c6-20261224.md`): a move to a node without the
+parent dataset (F1); an abort and a restart of `skep-api` while a jail's
+8-second stop ran, the jail running again 1 s after the stop's end (F6);
+a copy that outlived its aborted move and succeeded (F10); and `starting`
+never shown for a stopped guest (F11). F2, F3, F4, F5's look at start-up,
+F7, F8 and F9 have unit tests only.
+
+### 1. What step 9b-1a builds
+
+**Cluster state (D1 to D7).** Three entry types at level 2, in format 10,
+named by the cluster audit:
+
+- `guest.moving` v1, `{guest_id, move_id, phase}`. `started` adds `to`
+  and `was_running`; it is refused unless the writer (the entry's origin)
+  owns the guest, `to` is its replication target, a member in state
+  `member`, with `replica_ready` ready and no bridge missing, and no move
+  or activation is pending; it sets the guest's `moving`. `ended` adds
+  `result` (`completed` or `aborted`) and `detail` (`[a-z0-9_]`, at most
+  64): `aborted` only while the owner and the origin are `from` and the
+  move under way has that `move_id`; `completed` only while the owner and
+  the origin are `to`, no activation is pending, and the `move_id`
+  matches. `ended` clears `moving` and sets `last_move`.
+- `guest.owner` v1, `{guest_id, from, to, reason: "move", move_id, base}`:
+  refused unless the origin is the owner `from`, `to` is another member
+  with its replica ready, and the move `from`→`to` with that `move_id` is
+  under way. It sets the owner to `to`, the `activation` `{move_id, base,
+  index}`, the replication target to `from` with the interval kept, and
+  empties `replica_ready`. The guests map is copied and the guests index
+  advances; the backup job stays with the guest.
+- `guest.activated` v1, `{guest_id, move_id}`: refused unless the origin
+  owns the guest and that activation is pending; it clears it.
+
+`GuestSettings` gains `moving`, `activation` and `last_move`; each rule
+copies what it does not own, and a reflection test proves it for every
+field. `guest.replication` and `guest.remove` are refused `moving` while
+the guest moves or its activation is pending; `member.removed` of the
+target clears replication and leaves `moving` alone. `ha-write` takes the
+three types with fixed actors: `started` a user; `aborted` a user or
+`skep:move`; `completed`, `guest.owner` and `guest.activated` only
+`skep:move`. `ha-read` gives `moving`, `activation` and `last_move`. No
+level-1 entry applies differently: the level-1 golden tests are
+unchanged.
+
+**Reconciliation (D8).** The inventory round reads `ha-read`; it skips a
+busy guest, removes nothing when the answer is not current, and adds no
+guest that has a move row.
+
+**The agent (D9 to D21).** Migration `agent/0009` adds `guest_moves`, one
+row per guest: an intent row written before any dataset changes, the
+datasets changed, then one transaction that writes the outcome and
+deletes the row (D21); the agent's sweep finishes a row from what the
+datasets show. Four tasks:
+
+- `guest.leave` writes a `leaving` row only (D13): the guest keeps
+  running, and from now on the gate refuses every task on it except the
+  move's own, a stop or force-stop, and a `guest.replicate` carrying the
+  move's `move_id` (D10). Its check (D12) refuses a guest outside
+  `replication.pool`, quarantined, failed or unprovisioned, with own
+  snapshots (unless `discard_snapshots`), clones or foreign holds, or a
+  replica of itself on the node.
+- `guest.leave.cancel` deletes a `leaving` row (D14).
+- `guest.activate` (D16) turns the node's own ready replica record whose
+  base is the request's into the guest: the row `activating`, the rename
+  from `replica/`, the guest's properties, then one transaction that
+  writes the guest's rows and deletes the record and the row. Its checks
+  (D17) refuse a name, ID, MAC or jail interface in use, a missing bridge,
+  missing firmware or bhyve, and a dataset in the guest's place.
+- `guest.to_replica` (D19) turns the stopped, left guest into a replica
+  at the last copy's base: the row `converting`, the guest's own
+  snapshots destroyed only when the move asked, the rename to `replica/`,
+  the replica properties, the rollback to the base, then one transaction
+  that writes the replica record and deletes the guest's rows and the
+  row.
+
+The replicate payload takes `move_id` (D15), and a copy carrying it
+records its base in the row. Maintenance allows `leave.cancel`,
+`activate` and `to_replica`. The node route
+`POST /node/v1/replicas/{guest_id}/activation-check` asks the target's
+agent for D17's checks (D18). The agent's replica read answers
+`converting` while the guest still holds the place (D28).
+
+**The mover in `skep-api` (D22 to D28).** No disk state; one loop on
+`ha-read`; at most one move per `skep-api`; it acts only on a current
+answer. A's steps: the checks (the target's activation check and an
+increment as the next copy included), `guest.moving started` and the
+wait to see it, `guest.leave`, a copy while running, the stop (a VM's
+force-stop after the stop's timeout), the last copy (an increment), the
+check that the target's base is the last copy's and D18 again,
+`guest.owner` (repeated with one operation ID until its outcome is seen),
+then `guest.to_replica`. B, from the state: `guest.activate`,
+`guest.activated`, the start if `was_running`, `guest.moving ended
+completed` (detail `start_failed` when the start failed), retried every
+30 s, never given up. The abort (D25): `ended aborted`, the wait for the
+state to show owner A and no move, `guest.leave.cancel`, the start; while
+an outcome is unknown the same operation ID is repeated and the state
+read; owner B means the abort lost, and A converts. A move aborts on a
+failure before `guest.owner`, on the operator's request, after ten minutes
+without progress, and when `skep-api` starts with a move of its own under
+way; never for lack of quorum (D26). A leaving row without a move (D27):
+owner self and no move → cancel and start; owner another node or no
+guest → `to_replica`; another cluster ID → nothing, and health names it.
+The scheduler waits on a moving guest without counting a failure; nothing
+copies onto a converting replica; `PUT …/replication` and `…/run` answer
+`replication_refused`, reason `moving` (D28).
+
+**Public API and `skepctl` (D29 to D33).** `POST`, `GET` and
+`POST …/abort` under `/vms/{id}/move` and `/containers/{id}/move`;
+`move_refused` and `activation_refused` are 409; a read on B during the
+activation is 409 `resource_busy`, reason `activating`; `replrelay`'s
+check answers 503 `no_quorum` when `skep-cluster` is silent;
+`skepctl vm|jail move`, `move show`, `move abort`; the health check
+`moves`, not critical, from memory.
+
+### 2. Differences from Part B, and why
+
+| Part B | Built | Why |
+|---|---|---|
+| M2 stop, M3 leave, M4 one final increment | `guest.leave` first (a row only), then a copy while the guest runs, then the stop, then the last copy | The guest is down only for the last increment, which is small after a copy while running. The gate keeps it safe: while `leaving`, only the stop and the move's own copy are allowed |
+| `ended` reasons `completed`, `aborted`, `owner_lost` | `result` `completed` or `aborted`, with a `detail` | `owner_lost` is HA's (9c); `detail` carries why an abort happened and `start_failed` |
+| M1 and the abort written by A's `skep-api` | `started` and an operator's `aborted` carry the user as actor; the rest `skep:move` | The audit names who asked |
+| M5 compares B's base | The base compared, then the target's activation check (D18) again before `guest.owner` | A clash that appeared during the move (a name, a MAC, a bridge) ends the move while A still owns the guest, instead of an activation that retries forever |
+| M7: the guest's rows written in state `activating` | An intent row in `guest_moves`; the guest's rows only in the final transaction | One table holds every move's intent; a half-written guest row never exists |
+| M10 ends with A's `replica_ready` | A's replication upkeep writes it, as for any replica | One writer of `replica_ready` |
+| B11.1's abort: cancel only | D27: cancel, then start if it ran | The guest returns to its state before the move |
+| The move refused when HA is paused and the guest is under HA | Not built | HA is 9c |
+
+### 3. The crash tables, with their tests
+
+| Moment | What is true | Test |
+|---|---|---|
+| A's `skep-api` stops after `started` | At its start it finds its own move under way, not run: it aborts (`restarted`) and the guest runs on A | `TestMoveUnknownAndRestart/started_answer_lost`; `TestMoveModel` |
+| A leave row, the state not current | Nothing is cancelled, converted or started until the state is current | `TestMoveUnknownAndRestart/no_cancel_from_a_state_not_current` (fails when `Follow`'s check is removed) |
+| `guest.owner` applied, its answer lost, A's `skep-api` restarts | A finds owner B and converts; B activates and starts | `TestMoveUnknownAndRestart/owner_answer_lost`; `TestMoveModel` |
+| A's read right after `guest.owner` answers the state from before the move (two reads in flight came back out of order) | The answer is older than one A has seen: not current; A converts, B activates | `TestMoveOlderAnswer` (fails without the check: two startable) |
+| A's `skep-api` restarts after B's activation, before converting, and first reads the move still under way | It takes the move up; its abort loses to the owner change; it converts with the base of its agent's leave row | `TestMoveTakenUpAfterTheActivation` (without the row's base it asks `to_replica` with none, for ever) |
+| A clash on B before `started` | Refused, nothing written, the guest runs | `TestMoveActivationClash/before` |
+| A clash on B after `started` | The second check refuses; the move aborts (`activation_refused`); the guest runs on A | `TestMoveActivationClash/after_started` |
+| The agent crashes inside `guest.to_replica`, after each of drop, protect, rename, owner, rollback, the run directory, the interfaces, and with the row only | The sweep or the repeated task finishes from the datasets; never two startable, nothing destroyed | `TestToReplicaCrashTable` (15 cases) |
+| The agent crashes inside `guest.activate`, after each of its steps | The same | `TestActivateCrashTable` (16 cases) |
+| A `leaving` row while the guest runs | The sweep leaves it alone | `TestSweepLeavesLeavingAndRunning` |
+| A's `skep-api` stops between the cancel and the start of an abort | At its start it reads the agent's tasks: the newest on the guest is that move's cancel with `start_due`, so it starts the guest; after any other task it leaves the guest alone (section 9, F5) | `TestFixStartOwed`; `TestMoveModel` |
+| An abort arrives after the target's last check, before `guest.owner` is written | Accepted, and kept: `guest.owner` is not written, the move aborts (section 9, F7) | `TestFixAcceptedAbortIsKept` |
+| Any of the above at random, with entries, answers and tasks lost or delayed, lagging reads, restarts of either side and an operator's abort or delete | After every change at most one agent would start the guest, a complete copy exists and no dataset was destroyed; at the end the guest is on exactly one node, startable, with its settings and its replica ready, and runs if it ran before (section 9) | `TestMoveModel` (D39), 2,000 seeds in CI, 100,000 once |
+
+### 4. What an older build does
+
+| New thing | A build before this step |
+|---|---|
+| A `guest.moving`, `guest.owner` or `guest.activated` entry | Not in its level-2 table: its state machine stops at the entry (ADR 0013 B5's backstop). Upgrade every member before the first move |
+| A format-10 snapshot holding `moving`, `activation` or `last_move` | Refused at restore (strict decoding) |
+| `agent.db` at migration 9 | The older agent refuses to run against a newer schema |
+| The new routes | 404 from an older node; forwarding answers `node_version_mismatch` |
+| The node route `activation-check` on an older target | Not 200: the move is refused before anything is written |
+
+### 5. What a compromised `skep-api` gains
+
+Beyond amendments 5 to 7:
+
+- It can move any guest its node owns to the guest's replication target,
+  under any user's name (the actor of `started` is the body's user), as
+  an operator with `ha:manage` could.
+- It can write `guest.owner` for its node's guest without a last copy;
+  the target then activates its replica at the base the entry names,
+  which must be the target's own record's base (D16): the guest's changes
+  since that copy are lost, the old copy is not destroyed (it stays a
+  `leaving` guest until its own `skep-api` converts it).
+- **It can ask its own agent to activate a ready replica that its node
+  holds, with no move under way**: the agent checks its own record and
+  datasets, not the cluster state, so the replica becomes a startable
+  guest while its owner still runs it. Two copies are then startable, on
+  two nodes. Before this step no replica could be started. The model
+  test's break (c) shows that the mover never asks this without a
+  pending activation; nothing in the agent prevents it. Closing it needs
+  the agent to read the cluster state itself (a root-only read on
+  `skep-cluster`'s socket, as B1 plans for the lease). **Andy accepted
+  this until step 9c-1** (2026-12-24, by sending the prompt of the step's
+  merge run): 9c-1 gives the agent that read, and `guest.activate` and
+  `guest.leave.cancel` must use it **before 0.3 is released**
+  (`docs/backlog.md`). The build run's report said that the agent checks
+  the pending activation itself; that was wrong, and this section right.
+- It can ask its own agent to cancel a leave or convert a left guest:
+  `to_replica` needs the guest stopped and the base of the move's last
+  copy; it destroys only Skep's replication snapshots and, when the
+  leave asked, the guest's own; no dataset.
+- It **cannot** write `guest.owner`, `guest.activated` or `completed` for
+  a guest its node does not own, or an `aborted` once the owner changed:
+  the entry's origin is the calling node's key.
+
+### 6. Root-run code changed
+
+New: `migrations/sqlite/agent/0009_guest_moves.sql`,
+`internal/database/movestore.go`, `internal/hostops/move.go`
+(`MovePlaces`, `MoveSnapshots`, `GuestToReplica`, `ReplicaToGuest`), the
+package `internal/guestmove` (`service.go`, `gate.go`, `check.go`,
+`leave.go`, `activate.go`, `sweep.go`, `rows.go`),
+`internal/internalapi/moves.go`. Changed: `internal/database`
+(`replicastore.go`, `vmstore.go`, `containerstore.go`: helpers inside a
+transaction), `internal/hostops/hostops.go` and `sys_freebsd.go`
+(`Ops.Moves`), `internal/replication` (`receive.go`, `sweep.go`: refuse a
+moving guest; `send.go`: the move's base; `service.go`: the converting
+read), `internal/backup/setaside.go` (the move's busy refusal),
+`internal/tasks/maintenance.go` (the allow-list),
+`internal/internalapi` (`handler.go`, `operations.go`, `vms.go`,
+`containers.go`), `cmd/skep-agent/main.go`.
+
+### 7. Not built
+
+The web pages, the time-bounded kill loop, and the no-quorum refusal on
+the lab (9b-1b); HA (9c); the backlog rows of D37.
+
+### 8. Faults the model test found, and their fixes
+
+The first 100,000-seed run of the model (D39) on the mover as first
+committed found two faults; both are fixed, each with a fixed scenario
+that fails without its fix:
+
+1. **Two startable copies.** Right after `guest.owner` applied, A's read
+   answered an older state (owner A, no move): A took it for an abort that
+   had won, cancelled its leave and started the guest, while B activated
+   its copy. On a node, two reads in flight at once (the follow loop's
+   long poll and a step's read) can come back in either order. Every
+   read of the mover now marks an answer older than one it has seen as not
+   current, so no step is taken from it.
+2. **A conversion that never ended.** A move taken up after a restart,
+   whose abort lost to the owner change once the activation was no longer
+   pending, asked `guest.to_replica` with no base. It now takes the base
+   from the agent's leave row of the move.
+
+### 9. The review's fixes (2026-12-24)
+
+The review of the step's code found faults that the tests and the lab
+could not show, because the fakes and the lab's hosts were kinder than a
+real host. Each fix has a test that fails on the code before it
+(`internal/guestmove/fixes_test.go` unless named otherwise). No entry, no
+apply rule, no table, no gate rule and no order of an abort changed.
+
+- **F1. The parent dataset.** `zfs rename` makes no parent, so on a node
+  that never held a VM (or a jail) the activation failed after the owner
+  had changed, for ever: the guest could start nowhere. The activation now
+  makes `<root>/vm` or `<root>/jail` as a restore does (`PrepareRestore`),
+  after the intent row and before the rename, safe to repeat. D17's check
+  refuses beforehand a parent that exists and cannot be used
+  (`parent_unusable`): its key is not loaded; it is encrypted and the
+  replica is not, which ZFS refuses to rename; or `CheckJailsParent`
+  refuses it.
+- **F2. The disk quota.** ZFS refuses a `refquota` below what the dataset
+  references, and a received copy can reference more than the original. The
+  check refuses `quota_below_usage` before the owner changes; the
+  activation itself never fails for it, but goes on without the quota
+  (`quota_not_set` in the result, the audit and the log): a guest without
+  its quota is better than a guest nowhere.
+- **F3. The firmware.** The check existed and was not connected. It is,
+  and it is asked before bhyve's, which is unavailable without the files
+  and would hide the reason. `guestmove.New` refuses a missing check.
+- **F4. A start waits for what passes by itself,** on both nodes: the agent
+  not answering (or of another version, during an upgrade), a drain, a full
+  queue, an agent shutting down, another task on the guest, an interrupted
+  start. It asks every 5 s, at once after a task it waited for, for ten
+  minutes at most. Maintenance is not waited for. On the old node a guest
+  that stays down is named by the health check `moves`.
+- **F5. A start that is owed survives a restart of `skep-api`.**
+  `guest.leave.cancel` answers `start_due`: the guest ran before the move
+  and does not when the row goes. The agent's tasks are the record (see
+  the crash table); the cancel's result is read by its ID, because the
+  agent's task list carries no results (found on the lab: the first
+  build of this fix read the list). A cancel that found no row changed nothing and is
+  passed over. An interrupted cancel is not taken as owing a start at that
+  look; a mover that is still running, and knows that the guest ran, takes
+  it as one.
+- **F6. A cancel refused because the stop is under way** waits for that
+  task's end and is asked again at once, not after 30 s. Whether the guest
+  runs is read only after the cancel succeeded, by the agent itself.
+- **F7. An accepted abort is kept:** the check of the abort and the mark
+  "the owner entry is being sent" are one step under one lock.
+- **F8. The index guard belongs to a cluster.** Section 8's first fix
+  compared indexes across clusters: after a wipe and a join, or a restore,
+  with `skep-api` not restarted, every answer looked old and the mover
+  stood still. An answer of another cluster ID starts the guard again.
+- **F9. "Not listed" is an answer.** Once B has completed the move and
+  replicated the guest elsewhere, or deleted it, A's state no longer lists
+  it: the owner change then goes on to `to_replica`, and an abort ends and
+  leaves the row to D27. Both looped for ever before.
+- **F10. A copy the target accepted succeeds** although its move ended
+  meanwhile (`internal/replication/move_test.go`). It was counted as a
+  failure of the guest's replication.
+- **F11. `starting` is shown only for a guest that ran.**
+
+The model test (D39) gained stops that take time, starts that are refused
+or dropped for a while, B's operator changing the target or deleting the
+guest right after the move, and a node without the parent datasets; and
+the end condition that a guest that ran before runs after, on whichever
+node owns it. Two exceptions remain and are counted: the operator deleted
+it, or `skep-api` stopped when a later task than the cancel was the
+guest's newest (F5 leaves such a guest alone; an interrupted start is such
+a task).

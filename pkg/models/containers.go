@@ -305,6 +305,9 @@ type Container struct {
 	ObservedAt  *time.Time `json:"observed_at,omitempty"`
 	CreatedAt   time.Time  `json:"created_at"`
 	UpdatedAt   time.Time  `json:"updated_at"`
+	// Moving is set while the agent holds a move row of this jail (ADR
+	// 0014 amendment 9, D10).
+	Moving *GuestMoving `json:"moving,omitempty"`
 }
 
 // ContainerCreate is a request to create a jail from a template.

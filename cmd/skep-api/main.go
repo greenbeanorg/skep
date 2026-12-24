@@ -37,6 +37,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/database"
 	"github.com/greenbeanorg/skep/internal/forward"
 	"github.com/greenbeanorg/skep/internal/guestinv"
+	"github.com/greenbeanorg/skep/internal/guestmover"
 	"github.com/greenbeanorg/skep/internal/logging"
 	"github.com/greenbeanorg/skep/internal/maintenance"
 	"github.com/greenbeanorg/skep/internal/privdrop"
@@ -278,7 +279,7 @@ func runServer(ctx context.Context, args []string, e env) error {
 	members := memberapi.NewClient(cfg.ClusterSocket)
 	inventory := guestinv.New(guestapi.NewClient(cfg.ClusterSocket), log)
 	reconciler := guestinv.NewReconciler(guestinv.ReconcilerOptions{
-		Agent: agent, Inventory: inventory, Quorum: ucopy.Quorum, Logger: log,
+		Agent: agent, Inventory: inventory, HA: haapi.NewClient(cfg.ClusterSocket), Quorum: ucopy.Quorum, Logger: log,
 		NodeID: func(ctx context.Context) (string, error) {
 			v, err := members.Status(ctx)
 			return v.NodeID, err
@@ -332,16 +333,26 @@ func runServer(ctx context.Context, args []string, e env) error {
 	daily := dailybackup.New(dailybackup.Options{Agent: agent, HA: haapi.NewClient(cfg.ClusterSocket), Quorum: ucopy.Quorum, Logger: log})
 	dailyDone := make(chan struct{})
 	go func() { defer close(dailyDone); daily.RunSchedule(upkeepCtx) }()
+	// Planned moves (step 9b-1a, D22): one loop follows ha-read; the
+	// moves' steps run until the mover is stopped, after the loops above
+	// and before the replication runs end.
+	mover := guestmover.New(guestmover.Options{HA: haapi.NewClient(cfg.ClusterSocket), Agent: guestmover.ClientAgent{Client: agent},
+		Relay: repl, Quorum: ucopy.Quorum, Logger: log, Resolve: repl.ResolveNode})
+	moverDone := make(chan struct{})
+	go func() { defer close(moverDone); mover.Follow(upkeepCtx) }()
 	defer func() {
 		stopUpkeep()
 		<-upkeepDone
 		<-scheduleDone
 		<-dailyDone
+		<-moverDone
+		mover.Stop()
 		repl.Stop()
 	}()
 
 	checks := map[string]models.HealthProbe{usercopy.CheckName: ucopy.Health, forward.CheckName: node.Health,
-		maintenance.CheckName: applier.Health, replrelay.CheckName: repl.Health, dailybackup.CheckName: daily.Health}
+		maintenance.CheckName: applier.Health, replrelay.CheckName: repl.Health, dailybackup.CheckName: daily.Health,
+		guestmover.CheckName: mover.Health}
 	if archive != nil {
 		checks[models.CheckAccessAuditArchive] = archive.Health
 	}
@@ -366,6 +377,7 @@ func runServer(ctx context.Context, args []string, e env) error {
 		Replication:    repl,
 		Backups:        agent,
 		BackupJobs:     daily,
+		Moves:          mover,
 	}
 	handler := api.NewHandler(apiOpts)
 	// The node listener's handler shares the backends and the audit, and

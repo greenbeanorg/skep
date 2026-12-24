@@ -29,6 +29,8 @@ type Agent interface {
 	CancelTask(ctx context.Context, id string) (models.Task, error)
 	DialSend(ctx context.Context, taskID string) (*websocket.Conn, error)
 	DialReceive(ctx context.Context, guestID string) (*websocket.Conn, error)
+	// CheckActivation is a planned move's check on the target (D18).
+	CheckActivation(ctx context.Context, guestID, base string) (models.MoveCheck, error)
 }
 
 // HA is skep-cluster's ha-read and ha-write: haapi.Client.

@@ -285,6 +285,12 @@ func (s *state) applyGuest(e Entry, index uint64) (ch change, err error) {
 		if g.Owner != d.Owner {
 			return change{}, refuse(CodeNotOwner, "the guest %s belongs to node %s", d.ID, s.holderName(g.Owner))
 		}
+		// Step 9b-1a, D5: refused while the guest is moving or its
+		// activation is pending. Only level 2 has such a state, so no
+		// level-1 log applies differently.
+		if s.settings[d.ID].Busy() {
+			return change{}, refuse(CodeMoving, "the guest %s is moving or its activation is pending; it is removed when the move has ended", d.ID)
+		}
 		delete(guests, d.ID)
 		s.forgetSettings(d.ID)
 	default:

@@ -113,6 +113,9 @@ func (h *handler) vmCollection(w http.ResponseWriter, r *http.Request) {
 		httpkit.Fail(h.log, w, r, err)
 		return
 	}
+	for i := range list.Items {
+		list.Items[i].Moving = h.markMoving(r.Context(), list.Items[i].ID)
+	}
 	httpkit.WriteJSON(w, r, http.StatusOK, list)
 }
 
@@ -147,6 +150,7 @@ func (h *handler) vmItem(w http.ResponseWriter, r *http.Request) {
 			httpkit.Fail(h.log, w, r, err)
 			return
 		}
+		found.Moving = h.markMoving(r.Context(), id)
 		httpkit.WriteJSON(w, r, http.StatusOK, found)
 	}
 }
