@@ -4420,7 +4420,9 @@ apply rule, no table, no gate rule and no order of an abort changed.
 - **F5. A start that is owed survives a restart of `skep-api`.**
   `guest.leave.cancel` answers `start_due`: the guest ran before the move
   and does not when the row goes. The agent's tasks are the record (see
-  the crash table). A cancel that found no row changed nothing and is
+  the crash table); the cancel's result is read by its ID, because the
+  agent's task list carries no results (found on the lab: the first
+  build of this fix read the list). A cancel that found no row changed nothing and is
   passed over. An interrupted cancel is not taken as owing a start at that
   look; a mover that is still running, and knows that the guest ran, takes
   it as one.

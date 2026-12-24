@@ -469,7 +469,9 @@ func (a modelAgent) Tasks(_ context.Context, opts models.TaskListOptions) (model
 	}
 	var out models.TaskList
 	for ; from > 0 && len(out.Items) < 2; from-- {
-		out.Items = append(out.Items, mn.tasks[mn.order[from-1]].Task)
+		t := mn.tasks[mn.order[from-1]].Task
+		t.Result = nil // the agent's list leaves it out; only Task has it
+		out.Items = append(out.Items, t)
 	}
 	if from > 0 {
 		out.NextCursor = strconv.Itoa(from)

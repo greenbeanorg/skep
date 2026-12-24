@@ -176,7 +176,11 @@ func (m *Mover) owed(ctx context.Context, kind, guestID, moveID string, ranBefor
 				continue
 			}
 			var res models.GuestMoveResult
-			if err := result(models.TaskDetail{Task: t}, &res); err != nil {
+			d, err := m.o.Agent.Task(ctx, t.ID) // the list has no results
+			if err == nil {
+				err = result(d, &res)
+			}
+			if err != nil {
 				return false, "", err
 			}
 			if res.MoveID != moveID || res.Changed {
