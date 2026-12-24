@@ -108,6 +108,9 @@ type world struct {
 	deaf, slow bool
 	stopLimit  time.Duration
 	onCopy     func(last bool)
+	// afterCancel runs right after a guest.leave.cancel, under the agents'
+	// lock, before the mover can see its answer.
+	afterCancel func(a modelAgent)
 }
 
 // The breaks of amendment 10 (world.breaks): the mover reads the states as
@@ -571,6 +574,9 @@ func (a modelAgent) SubmitMove(ctx context.Context, typ string, req models.Guest
 		mn.restartAgent()
 	}
 	done := a.finish(typ, err, res)
+	if hook := mn.w.afterCancel; hook != nil && typ == models.TaskGuestLeaveCancel {
+		hook(a)
+	}
 	if mn.w.roll(0.05) {
 		return models.Task{}, unavailable // done, its answer lost
 	}

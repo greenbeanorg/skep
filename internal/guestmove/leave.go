@@ -83,6 +83,7 @@ func (s *Service) runCancel(ctx context.Context, t tasks.Task, _ tasks.Reporter)
 		return nil, err
 	}
 	res.WasRunning, res.Changed, res.StartDue = row.WasRunning, true, due
+	res.Stopping = due && running
 	return res, nil
 }
 

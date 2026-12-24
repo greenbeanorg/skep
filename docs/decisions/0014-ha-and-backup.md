@@ -4511,7 +4511,8 @@ The model had missed it because its agent knew only "runs" and "stopped".
   An abort during a VM's shutdown, with the agent stopped in between, found
   the VM still active, owed it no start, and left it down when it powered
   off. `guest.leave.cancel` now answers `start_due` also for a guest that
-  ran before, is active, and whose `desired_state` is `stopped`. The mover
+  ran before, is active, and whose `desired_state` is `stopped`, and says
+  `stopping` with it. The mover
   waits until it has stopped, ten minutes at most, and only while that
   cancel is the newest task on the guest; then it starts it. A guest that
   still runs after that is left running, and this is logged. A jail did not

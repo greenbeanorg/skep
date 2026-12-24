@@ -316,6 +316,38 @@ func TestAbortOutlivedByAStop(t *testing.T) {
 			t.Fatal("a VM an operator forced off was started")
 		}
 	})
+	// The same before the mover has looked once: the guest is down at its
+	// first look, by the operator's task.
+	t.Run("a later task before the first look", func(t *testing.T) {
+		w := vmScenario(t)
+		forced := make(chan struct{})
+		w.afterCancel = func(a modelAgent) {
+			defer close(forced)
+			if _, err := a.act(context.Background(), w.kind, w.guest, models.TaskVMForceStop, false); err != nil {
+				t.Errorf("the operator's force-stop: %v", err)
+			}
+		}
+		w.stopTakes, w.stopLimit = time.Hour, time.Minute
+		w.startMovers(t)
+		st := w.move(t)
+		a := w.nodes[0]
+		within(t, "the stop is under way", func() bool {
+			a.lock.Lock()
+			defer a.lock.Unlock()
+			return a.busy != ""
+		})
+		if _, err := a.mover.Abort(moveCtx(context.Background()), w.kind, w.guest, st.MoveID); err != nil {
+			t.Fatal(err)
+		}
+		a.lock.Lock()
+		a.restartAgent()
+		a.lock.Unlock()
+		<-forced
+		time.Sleep(200 * time.Millisecond)
+		if w.runs(a) {
+			t.Fatal("a VM an operator forced off was started")
+		}
+	})
 	t.Run("the wait ends", func(t *testing.T) {
 		w := vmScenario(t)
 		w.stall = 100 * time.Millisecond

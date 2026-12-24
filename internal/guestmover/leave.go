@@ -620,7 +620,7 @@ func (m *Mover) giveBack(ctx context.Context, kind, guestID, moveID, clusterID s
 	m.setProblem(guestID, "")
 	// No row was left: an earlier cancel, whose answer was lost, says it.
 	if res.StartDue || (!res.Changed && wasRunning && m.waitOwed(ctx, kind, guestID, moveID, wasRunning)) {
-		m.startAgain(ctx, kind, guestID, moveID, wasRunning, say)
+		m.startAgain(ctx, kind, guestID, moveID, wasRunning, res.Stopping || !res.StartDue, say)
 	}
 }
 

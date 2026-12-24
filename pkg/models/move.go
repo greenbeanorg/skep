@@ -138,6 +138,9 @@ type GuestMoveResult struct {
 	// did not run when the row went (review fix F5), or still ran with a
 	// stop begun (amendment 10).
 	StartDue bool `json:"start_due,omitempty"`
+	// Stopping is guest.leave.cancel's: the start is due once that stop is
+	// over.
+	Stopping bool `json:"stopping,omitempty"`
 	// QuotaNotSet is guest.activate's: the jail's disk quota is below what
 	// its copy uses, and the guest has none now (review fix F2).
 	QuotaNotSet bool `json:"quota_not_set,omitempty"`
