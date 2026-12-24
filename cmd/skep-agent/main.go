@@ -330,7 +330,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	guards = guestGuards{repl: replicas, backups: backups}
 	// A planned move's agent side (ADR 0014 amendment 9): the intent rows,
 	// the gate, the checks and the four tasks.
-	moves = guestmove.New(guestmove.Options{
+	firmware, available := moveChecks(host, engineBhyve)
+	moves, err = guestmove.New(guestmove.Options{
 		Engine:   engine,
 		Ops:      host,
 		Store:    database.NewMoveStore(db),
@@ -345,15 +346,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			active, _, err := guestActive(ctx, engineBhyve, host, kind, id)
 			return active, err
 		},
-		Busy: backups.MoveBusy,
-		Bhyve: func(ctx context.Context) error {
-			if caps := engineBhyve.Capabilities(ctx); !caps.Available {
-				return errors.New(caps.Reason)
-			}
-			return nil
-		},
-		Logger: log,
+		Busy:     backups.MoveBusy,
+		Firmware: firmware,
+		Bhyve:    available,
+		Logger:   log,
 	})
+	if err != nil {
+		return err
+	}
 	if err := moves.Register(); err != nil {
 		return err
 	}
@@ -879,6 +879,22 @@ func guestActive(ctx context.Context, hv *bhyve.Adapter, host hostops.Ops, kind,
 		return true, models.ContainerRunning, nil
 	}
 	return false, models.ContainerStopped, nil
+}
+
+// moveChecks are what an activation asks this host for a VM (ADR 0014
+// amendment 9, D17): the UEFI firmware's files, and bhyve.
+func moveChecks(host hostops.Ops, hv *bhyve.Adapter) (firmware func(context.Context, models.VM) error, available func(context.Context) error) {
+	return func(ctx context.Context, v models.VM) error {
+			if info := host.VMM.Capabilities(ctx); v.Firmware == models.FirmwareUEFI && (!info.FirmwareCode || !info.FirmwareVars) {
+				return errors.New("the UEFI firmware is not in " + host.Conf.FirmwareDir + " on this node (install the edk2-bhyve package)")
+			}
+			return nil
+		}, func(ctx context.Context) error {
+			if caps := hv.Capabilities(ctx); !caps.Available {
+				return errors.New(caps.Reason)
+			}
+			return nil
+		}
 }
 
 // checkBackupDirectory refuses a backup directory inside a mounted dataset

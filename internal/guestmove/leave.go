@@ -47,7 +47,8 @@ func (s *Service) runLeave(ctx context.Context, t tasks.Task, _ tasks.Reporter) 
 }
 
 // runCancel is guest.leave.cancel (D14): a leaving row of that move goes.
-// No row: nothing to do. A converting row is refused.
+// No row: nothing to do. A converting row is refused. Its start_due says
+// that the guest ran before the move and does not now (review fix F5).
 func (s *Service) runCancel(ctx context.Context, t tasks.Task, _ tasks.Reporter) (any, error) {
 	req, err := parseRequest(t.Payload, false)
 	if err != nil {
@@ -66,10 +67,15 @@ func (s *Service) runCancel(ctx context.Context, t tasks.Task, _ tasks.Reporter)
 		return nil, models.MoveRefused(models.ReasonConverting, "the move's row is "+row.State+"; it can no longer be cancelled here",
 			map[string]any{"state": row.State})
 	}
+	// Read before the row goes: a cancel that fails here is asked again.
+	running, err := s.o.Running(ctx, row.Kind, row.GuestID)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.o.Store.Delete(ctx, req.GuestID, req.MoveID, models.MoveLeaving); err != nil {
 		return nil, err
 	}
-	res.WasRunning, res.Changed = row.WasRunning, true
+	res.WasRunning, res.Changed, res.StartDue = row.WasRunning, true, row.WasRunning && !running
 	return res, nil
 }
 
@@ -123,7 +129,7 @@ func (s *Service) runToReplica(ctx context.Context, t tasks.Task, _ tasks.Report
 // snapshot the last copy's on every dataset, the definition stored, the
 // row converting.
 func (s *Service) prepareConversion(ctx context.Context, req models.GuestMoveRequest, row database.MoveRow) error {
-	running, err := s.isRunning(ctx, req.Kind, req.GuestID)
+	running, err := s.o.Running(ctx, req.Kind, req.GuestID)
 	if err != nil {
 		return err
 	}

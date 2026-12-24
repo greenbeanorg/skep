@@ -62,6 +62,11 @@ const (
 	ReasonConverting      = "converting"
 	ReasonQuorum          = "no_quorum"
 	ReasonNotCurrent      = "not_current"
+	// ReasonParentUnusable: the dataset the guest would go under exists and
+	// cannot take it; ReasonQuotaBelowUsage: the jail's disk quota is below
+	// what the copy uses (review fixes F1, F2).
+	ReasonParentUnusable  = "parent_unusable"
+	ReasonQuotaBelowUsage = "quota_below_usage"
 )
 
 // MoveRefused is a move_refused refusal (409).
@@ -129,6 +134,12 @@ type GuestMoveResult struct {
 	TemplateID         string `json:"template_id,omitempty"`
 	ClonedFrom         string `json:"cloned_from,omitempty"`
 	SnapshotsDiscarded int    `json:"snapshots_discarded,omitempty"`
+	// StartDue is guest.leave.cancel's: the guest ran before the move and
+	// did not run when the row went (review fix F5).
+	StartDue bool `json:"start_due,omitempty"`
+	// QuotaNotSet is guest.activate's: the jail's disk quota is below what
+	// its copy uses, and the guest has none now (review fix F2).
+	QuotaNotSet bool `json:"quota_not_set,omitempty"`
 }
 
 // GuestMoveRow is an agent's move row as its list gives it (health, D33).

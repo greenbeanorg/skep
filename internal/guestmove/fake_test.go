@@ -52,6 +52,7 @@ type ftree struct {
 	written   bool
 	mounted   bool
 	quota     int64
+	used      int64 // what the top references
 	next, old bool
 }
 
@@ -59,6 +60,10 @@ type ftree struct {
 type fakeDisk struct {
 	mu    sync.Mutex
 	trees map[string]*ftree
+	// parents are the datasets guests go under (<root>/vm, <root>/jail),
+	// by kind; parentBad names one that exists and cannot be used.
+	parents   map[string]bool
+	parentBad string
 	// crash names a step after which the next call fails once.
 	crash string
 	// destroyed lists every dataset destroyed: a move destroys none.
@@ -72,7 +77,7 @@ type fakeDisk struct {
 }
 
 func newDisk(t *testing.T) *fakeDisk {
-	return &fakeDisk{trees: map[string]*ftree{}, runDirs: map[string]bool{}, vars: map[string][]byte{}, varsDir: t.TempDir(),
+	return &fakeDisk{trees: map[string]*ftree{}, parents: map[string]bool{hostops.OwnerVM: true, hostops.OwnerContainer: true}, runDirs: map[string]bool{}, vars: map[string][]byte{}, varsDir: t.TempDir(),
 		interfaces: map[string]bool{}}
 }
 
@@ -111,6 +116,8 @@ func (f *fakeDisk) tree(o hostops.Owner, place string) hostops.Tree {
 		d := hostops.Dataset{Name: join(top, rel), Type: "filesystem"}
 		if rel != "" {
 			d.Type = "volume"
+		} else {
+			d.ReferencedBytes = t.used
 		}
 		if t.owner {
 			if o.Kind == hostops.OwnerVM {
@@ -252,6 +259,18 @@ func (f *fakeDisk) GuestToReplica(_ context.Context, _ string, o hostops.Owner, 
 	return f.step("rollback")
 }
 
+var errNoParent = errors.New("zfs rename: parent does not exist")
+
+// CheckGuestParent is hostops's: a parent that exists and cannot be used.
+func (f *fakeDisk) CheckGuestParent(_ context.Context, _ string, o hostops.Owner) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.parents[o.Kind] && f.parentBad == o.Kind {
+		return models.ActivationRefused("parent_unusable", "its key is not loaded", nil)
+	}
+	return nil
+}
+
 func (f *fakeDisk) ReplicaToGuest(_ context.Context, _ string, o hostops.Owner, base int64, disks map[string]string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -282,6 +301,11 @@ func (f *fakeDisk) ReplicaToGuest(_ context.Context, _ string, o hostops.Owner, 
 		t.owner, t.protected = true, false
 		if err := f.step("a-props"); err != nil {
 			return err
+		}
+		// zfs rename makes no parent: "cannot create ...: parent does not
+		// exist".
+		if !f.parents[o.Kind] {
+			return errNoParent
 		}
 		t.place = "guest"
 		if err := f.step("a-rename"); err != nil {
@@ -320,6 +344,9 @@ func (j fakeJails) RemoveJailRun(id string) error {
 func (j fakeJails) SetJailQuota(_ context.Context, _, id string, bytes int64) error {
 	j.d.mu.Lock()
 	defer j.d.mu.Unlock()
+	if used := j.d.trees[id].used; used > bytes {
+		return models.DiskQuotaBelowUsage(id, bytes, used)
+	}
 	j.d.trees[id].quota = bytes
 	return j.d.step("a-quota")
 }
@@ -344,6 +371,17 @@ func (f fakeFiles) StateFilePath(id, name string) (string, error) {
 type fakeBackup struct {
 	hostops.Backup
 	d *fakeDisk
+}
+
+// PrepareRestore makes a missing parent; one that cannot be used is refused.
+func (b fakeBackup) PrepareRestore(_ context.Context, _, kind string) error {
+	b.d.mu.Lock()
+	defer b.d.mu.Unlock()
+	if b.d.parents[kind] && b.d.parentBad == kind {
+		return &models.Error{Code: models.CodeStorageLocked, Message: "its key is not loaded"}
+	}
+	b.d.parents[kind] = true
+	return b.d.step("a-parent")
 }
 
 func (b fakeBackup) WriteVMVars(id string, data []byte) error {
@@ -551,11 +589,14 @@ func nodeOn(t *testing.T, name string, db *sql.DB) *node {
 			defer n.guests.mu.Unlock()
 			return n.guests.running[id], nil
 		},
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return clock }}
-	n.svc = New(n.opts)
+		Busy:     func(context.Context, string, string) error { return nil },
+		Firmware: func(context.Context, models.VM) error { return nil },
+		Bhyve:    func(context.Context) error { return nil },
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return clock }}
+	n.svc = newSvc(n.opts)
 	return n
 }
 
 // restart is the agent after a crash: a new service, the same database
 // and disk.
-func (n *node) restart() { n.svc = New(n.opts) }
+func (n *node) restart() { n.svc = newSvc(n.opts) }

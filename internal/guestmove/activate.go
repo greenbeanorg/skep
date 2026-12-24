@@ -26,6 +26,8 @@ type newRows struct {
 	MediaDropped []string          `json:"media_dropped"`
 	TemplateID   string            `json:"template_id,omitempty"`
 	ClonedFrom   string            `json:"cloned_from,omitempty"`
+	// quotaNotSet is what activate found, not a part of the row.
+	quotaNotSet bool
 }
 
 // runActivate is guest.activate on the new owner (D16).
@@ -60,7 +62,7 @@ func (s *Service) runActivate(ctx context.Context, t tasks.Task, _ tasks.Reporte
 		return nil, err
 	}
 	return result{models.GuestMoveResult{GuestID: req.GuestID, Kind: req.Kind, MoveID: req.MoveID, Changed: true,
-		MediaDropped: rows.MediaDropped, TemplateID: rows.TemplateID, ClonedFrom: rows.ClonedFrom}}, nil
+		MediaDropped: rows.MediaDropped, TemplateID: rows.TemplateID, ClonedFrom: rows.ClonedFrom, QuotaNotSet: rows.quotaNotSet}}, nil
 }
 
 // activated answers a finished activation of this move: the guest's rows
@@ -171,11 +173,24 @@ func (s *Service) activate(ctx context.Context, guestID string) (newRows, error)
 			}
 		}
 	}
+	// A node that never held a guest of this kind has no dataset to rename
+	// it under: made as a restore makes it (review fix F1).
+	if err := s.o.Ops.Backup.PrepareRestore(ctx, s.o.Pool, row.Kind); err != nil {
+		return rows, err
+	}
 	if err := s.o.Ops.Moves.ReplicaToGuest(ctx, s.o.Pool, o, n, disks); err != nil {
 		return rows, err
 	}
 	if rows.Container != nil && rows.Container.Limits.DiskQuota > 0 {
-		if err := s.o.Ops.Jails.SetJailQuota(ctx, s.o.Pool, guestID, int64(rows.Container.Limits.DiskQuota)); err != nil {
+		// The owner has changed: a quota ZFS refuses because the copy uses
+		// more is left out, never a reason to stop (review fix F2).
+		err := s.o.Ops.Jails.SetJailQuota(ctx, s.o.Pool, guestID, int64(rows.Container.Limits.DiskQuota))
+		var me *models.Error
+		if errors.As(err, &me) && me.Code == models.CodeContainerDiskQuotaBelowUsage {
+			rows.quotaNotSet = true
+			s.log.Warn("move: the jail's disk quota is below what its copy uses; the jail has no quota now", "guest_id", guestID,
+				"move_id", row.MoveID, "disk_quota", int64(rows.Container.Limits.DiskQuota), "error", me.Message)
+		} else if err != nil {
 			return rows, err
 		}
 	}

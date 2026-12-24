@@ -69,7 +69,7 @@ func TestToReplicaCrashTable(t *testing.T) {
 func TestActivateCrashTable(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []string{hostops.OwnerContainer, hostops.OwnerVM} {
-		steps := []string{"row", "a-drop", "a-props", "a-rename", "a-inherit", "a-mount", "insert"}
+		steps := []string{"row", "a-parent", "a-drop", "a-props", "a-rename", "a-inherit", "a-mount", "insert"}
 		if kind == hostops.OwnerContainer {
 			steps = append(steps, "a-quota")
 		} else {

@@ -69,10 +69,10 @@ type Options struct {
 	// Running says whether a guest runs (or is starting or stopping).
 	Running func(ctx context.Context, kind, id string) (bool, error)
 	// Busy refuses a guest with an unfinished backup, restore or set-aside
-	// (D12 busy); nil refuses nothing.
+	// (D12 busy).
 	Busy func(ctx context.Context, kind, id string) error
 	// Firmware refuses a VM whose firmware this node lacks; Bhyve refuses
-	// a VM when bhyve is not available here (D17). Nil refuses nothing.
+	// a VM when bhyve is not available here (D17).
 	Firmware func(ctx context.Context, vm models.VM) error
 	Bhyve    func(ctx context.Context) error
 	Logger   *slog.Logger
@@ -92,15 +92,18 @@ type Service struct {
 	problems map[string]string
 }
 
-// New returns the service.
-func New(o Options) *Service {
+// New returns the service. A check left out is an error (review fix F3).
+func New(o Options) (*Service, error) {
+	if o.Running == nil || o.Busy == nil || o.Firmware == nil || o.Bhyve == nil {
+		return nil, errors.New("guestmove: Running, Busy, Firmware and Bhyve are required")
+	}
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &Service{o: o, log: o.Logger, running: map[string]bool{}, problems: map[string]string{}}
+	return &Service{o: o, log: o.Logger, running: map[string]bool{}, problems: map[string]string{}}, nil
 }
 
 // Timeouts of the four tasks.
@@ -262,6 +265,12 @@ func (r result) AuditDetails() map[string]any {
 	}
 	if r.ClonedFrom != "" {
 		d["cloned_from"] = r.ClonedFrom
+	}
+	if r.StartDue {
+		d["start_due"] = true
+	}
+	if r.QuotaNotSet {
+		d["quota_not_set"] = true
 	}
 	if r.SnapshotsDiscarded > 0 {
 		d["snapshots_discarded"] = r.SnapshotsDiscarded

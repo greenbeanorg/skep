@@ -258,3 +258,64 @@ func TestReplicaToGuestCommands(t *testing.T) {
 		t.Error("renamed without a disk ID")
 	}
 }
+
+// The review's fix F1: a dataset the guest would go under that is missing
+// is no refusal; one whose key is not loaded, that is encrypted while the
+// replica is not, or that is not the private jails directory, is refused
+// parent_unusable. Nothing is changed.
+func TestCheckGuestParent(t *testing.T) {
+	ctx := context.Background()
+	root, rep := "skeptest/skep", "skeptest/skep/replica/"+vmA
+	dsList := "zfs list -H -p -t filesystem,volume -o " + listCols + " "
+	ds := func(name, enc, key string) string {
+		return zline(name, "filesystem", "encryption", enc, "keystatus", key)
+	}
+	mount := func(run *script, name, mounted, mp string) {
+		run.answers["zfs get -H -p -o value mounted,mountpoint "+name] = mounted + "\n" + mp + "\n"
+	}
+	dir := t.TempDir() // 0755 and not root's: not a private directory
+	for _, c := range []struct {
+		name, kind string
+		prep       func(run *script)
+		refused    string // the dataset or directory named, "" when accepted
+	}{
+		{"no root", OwnerVM, func(run *script) { run.answers[dsList+root] = noSuchDataset() }, ""},
+		{"no vm", OwnerVM, func(run *script) { run.answers[dsList+root+"/vm"] = noSuchDataset() }, ""},
+		{"no jail", OwnerContainer, func(run *script) { run.answers[dsList+root+"/jail"] = noSuchDataset() }, ""},
+		{"vm", OwnerVM, func(*script) {}, ""},
+		{"root locked", OwnerVM, func(run *script) { run.answers[dsList+root] = ds(root, "aes-256-gcm", "unavailable") }, root},
+		{"vm locked", OwnerVM, func(run *script) { run.answers[dsList+root+"/vm"] = ds(root+"/vm", "aes-256-gcm", "unavailable") }, root + "/vm"},
+		{"vm encrypted", OwnerVM, func(run *script) { run.answers[dsList+root+"/vm"] = ds(root+"/vm", "aes-256-gcm", "available") }, root + "/vm"},
+		{"both encrypted", OwnerVM, func(run *script) {
+			run.answers[dsList+root+"/vm"] = ds(root+"/vm", "aes-256-gcm", "available")
+			run.answers[dsList+rep] = ds(rep, "aes-256-gcm", "available")
+		}, ""},
+		{"jail not mounted", OwnerContainer, func(run *script) { mount(run, root+"/jail", "no", dir) }, root + "/jail"},
+		{"jail not private", OwnerContainer, func(run *script) { mount(run, root+"/jail", "yes", dir) }, dir},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run := &script{answers: map[string]any{
+				dsList + rep: ds(rep, "off", "-"), dsList + root: ds(root, "off", "-"),
+				dsList + root + "/vm": ds(root+"/vm", "off", "-"), dsList + root + "/jail": ds(root+"/jail", "off", "-"),
+			}}
+			c.prep(run)
+			err := testHost(t, run, true).CheckGuestParent(ctx, "skeptest", Owner{Kind: c.kind, ID: vmA})
+			for _, call := range run.calls {
+				if !strings.HasPrefix(call, "zfs list ") && !strings.HasPrefix(call, "zfs get ") {
+					t.Errorf("a check ran %s", call)
+				}
+			}
+			if c.refused == "" {
+				if err != nil {
+					t.Fatalf("refused: %v\n%s", err, strings.Join(run.calls, "\n"))
+				}
+				return
+			}
+			var me *models.Error
+			if !errors.As(err, &me) || me.Code != models.CodeActivationRefused || me.Details["reason"] != models.ReasonParentUnusable ||
+				!strings.Contains(me.Message, c.refused) {
+				t.Fatalf("error %v, want parent_unusable naming %s\n%s", err, c.refused, strings.Join(run.calls, "\n"))
+			}
+		})
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -42,10 +43,8 @@ func (s *Service) CheckLeave(ctx context.Context, req models.GuestMoveRequest) (
 	if err := replication.CheckUnencrypted(tree, leaveRefusals); err != nil {
 		return out, err
 	}
-	if s.o.Busy != nil {
-		if err := s.o.Busy(ctx, req.Kind, req.GuestID); err != nil {
-			return out, err
-		}
+	if err := s.o.Busy(ctx, req.Kind, req.GuestID); err != nil {
+		return out, err
 	}
 	switch {
 	case def.Container != nil && def.Container.State == models.ContainerFailed:
@@ -85,7 +84,7 @@ func (s *Service) CheckLeave(ctx context.Context, req models.GuestMoveRequest) (
 		return out, models.MoveRefused(models.ReasonReplicaPresent, "this node holds a replica of the guest under replica/"+
 			req.GuestID+"; it must be empty before the guest can move away", nil)
 	}
-	running, err := s.isRunning(ctx, req.Kind, req.GuestID)
+	running, err := s.o.Running(ctx, req.Kind, req.GuestID)
 	if err != nil {
 		return out, err
 	}
@@ -94,19 +93,6 @@ func (s *Service) CheckLeave(ctx context.Context, req models.GuestMoveRequest) (
 		out.MediaDropped = def.Media
 	}
 	return out, nil
-}
-
-func (s *Service) isRunning(ctx context.Context, kind, id string) (bool, error) {
-	if s.o.Running != nil {
-		return s.o.Running(ctx, kind, id)
-	}
-	if kind == hostops.OwnerVM {
-		vm, err := s.o.Guests.VM(ctx, id)
-		st := vm.Observed.State
-		return st == models.VMRunning || st == "starting" || st == "stopping", err
-	}
-	c, err := s.o.Guests.Container(ctx, id)
-	return c.State == models.ContainerRunning || c.State == "starting" || c.State == "stopping", err
 }
 
 // CheckActivation is the activation's check on the new owner (D17). It
@@ -120,7 +106,32 @@ func (s *Service) CheckActivation(ctx context.Context, guestID, base string) (mo
 	if def.Media != nil {
 		out.MediaDropped = def.Media
 	}
-	return out, s.checkClashes(ctx, rec, def, "")
+	if err := s.checkClashes(ctx, rec, def, ""); err != nil {
+		return out, err
+	}
+	return out, s.checkQuota(ctx, guestID, def)
+}
+
+// checkQuota refuses a jail whose disk quota is below what its copy here
+// references: ZFS would refuse it as refquota (review fix F2). Only the
+// check asks, before the owner changes; an activation goes on without the
+// quota.
+func (s *Service) checkQuota(ctx context.Context, guestID string, def replication.Definition) error {
+	if def.Container == nil || def.Container.Limits.DiskQuota <= 0 {
+		return nil
+	}
+	quota := int64(def.Container.Limits.DiskQuota)
+	tree, err := s.o.Ops.Repl.ReplicaTree(ctx, s.o.Pool, guestID, hostops.ReplicaMain)
+	if err != nil {
+		return err
+	}
+	for _, d := range tree.Datasets {
+		if tree.Rel(d.Name) == "" && d.ReferencedBytes > quota {
+			return models.ActivationRefused(models.ReasonQuotaBelowUsage, fmt.Sprintf("the jail's disk quota is %d bytes and its copy on this node uses %d; "+
+				"raise the quota first", quota, d.ReferencedBytes), map[string]any{"disk_quota": quota, "referenced_bytes": d.ReferencedBytes})
+		}
+	}
+	return nil
 }
 
 // readyReplica returns the guest's replica record, ready (and at base when
@@ -206,16 +217,17 @@ func (s *Service) checkClashes(ctx context.Context, rec recordView, def replicat
 			map[string]any{"missing_bridges": missing})
 	}
 	if def.VM != nil {
-		if s.o.Bhyve != nil {
-			if err := s.o.Bhyve(ctx); err != nil {
-				return models.ActivationRefused(models.ReasonBhyve, "bhyve is not available on this node: "+err.Error(), nil)
-			}
+		// The firmware first: without it bhyve is not available either, and
+		// the reason names what is missing (review fix F3).
+		if err := s.o.Firmware(ctx, *def.VM); err != nil {
+			return models.ActivationRefused(models.ReasonFirmwareMissing, err.Error(), nil)
 		}
-		if s.o.Firmware != nil {
-			if err := s.o.Firmware(ctx, *def.VM); err != nil {
-				return models.ActivationRefused(models.ReasonFirmwareMissing, err.Error(), nil)
-			}
+		if err := s.o.Bhyve(ctx); err != nil {
+			return models.ActivationRefused(models.ReasonBhyve, "bhyve is not available on this node: "+err.Error(), nil)
 		}
+	}
+	if err := s.o.Ops.Moves.CheckGuestParent(ctx, s.o.Pool, hostops.Owner{Kind: rec.Kind, ID: id}); err != nil {
+		return err
 	}
 	places, err := s.o.Ops.Moves.MovePlaces(ctx, s.o.Pool, hostops.Owner{Kind: rec.Kind, ID: id})
 	if err != nil {

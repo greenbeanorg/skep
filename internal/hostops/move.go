@@ -2,6 +2,7 @@ package hostops
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -28,6 +29,12 @@ type Moves interface {
 	// Skep's replication snapshots of the guest, each with its clones and
 	// the tags of holds Skep did not take (D12).
 	MoveSnapshots(ctx context.Context, pool string, o Owner) ([]MoveSnapshot, error)
+	// CheckGuestParent refuses (parent_unusable) a dataset the guest would
+	// go under that exists and cannot take its replica: its key is not
+	// loaded, it is encrypted and the replica is not (ZFS refuses the
+	// rename), or CheckJailsParent refuses it. A missing one is fine: the
+	// activation makes it (review fix F1).
+	CheckGuestParent(ctx context.Context, pool string, o Owner) error
 	// GuestToReplica is D19 steps 3 to 5 on the old owner. The guest must
 	// be stopped. Snapshots other than base are destroyed (the guest's own
 	// only when discard is set: otherwise it refuses and changes nothing
@@ -40,7 +47,8 @@ type Moves interface {
 	// owner properties set (disks names each disk dataset's new disk ID, by
 	// its name relative to the top), skep:replication set on base's
 	// snapshot of every dataset, the rename into the guest's place, and
-	// skep:replica_of removed; a jail is mounted.
+	// skep:replica_of removed; a jail is mounted. The dataset it goes
+	// under must exist (PrepareRestore makes it).
 	ReplicaToGuest(ctx context.Context, pool string, o Owner, base int64, disks map[string]string) error
 }
 
@@ -82,6 +90,52 @@ func (h *host) MovePlaces(ctx context.Context, pool string, o Owner) (MovePlaces
 	list, err := h.listDatasets(ctx, final, false)
 	p.Guest = len(list) > 0
 	return p, err
+}
+
+func (h *host) CheckGuestParent(ctx context.Context, pool string, o Owner) error {
+	final, err := h.conf.OwnerDataset(pool, o)
+	if err != nil {
+		return err
+	}
+	rep, err := h.conf.ReplicaDataset(pool, o.ID, ReplicaMain)
+	if err != nil {
+		return err
+	}
+	if err := h.zfsLoaded(); err != nil {
+		return err
+	}
+	replica, err := h.listDatasets(ctx, rep, false)
+	if err != nil {
+		return err
+	}
+	unusable := func(name, why string) error {
+		return models.ActivationRefused(models.ReasonParentUnusable, "the guest cannot be put under "+name+" on this node: "+why,
+			map[string]any{"dataset": name})
+	}
+	encrypted := func(l []Dataset) bool { return len(l) > 0 && l[0].Encryption != "" && l[0].Encryption != "off" }
+	parent, name := final[:strings.LastIndex(final, "/")], pool
+	for _, part := range strings.Split(strings.TrimPrefix(parent, pool+"/"), "/") {
+		name += "/" + part
+		list, err := h.listDatasets(ctx, name, false)
+		if err != nil || len(list) == 0 {
+			return err
+		}
+		if err := checkUnlocked(list); err != nil {
+			return unusable(name, err.Error())
+		}
+		if name == parent && encrypted(list) && !encrypted(replica) {
+			return unusable(name, "it is encrypted and the replica is not")
+		}
+	}
+	if o.Kind == OwnerContainer {
+		var me *models.Error
+		if err := h.CheckJailsParent(ctx, pool); errors.As(err, &me) {
+			return unusable(parent, me.Message)
+		} else if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (h *host) MoveSnapshots(ctx context.Context, pool string, o Owner) ([]MoveSnapshot, error) {
