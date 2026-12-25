@@ -20,6 +20,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { formatBytes, formatDateTime } from "@/lib/format";
 import { BackToList } from "@/components/back-to-list";
 import { GuestCopyCards } from "@/pages/guests/GuestCopyCards";
+import { GuestMoveProvider, MOVING_TEXT, MovingReason, useGuestMove, useGuestMoveState, useOwnerKey } from "@/pages/guests/move";
+import { MoveNotices } from "@/pages/guests/MoveNotice";
+import { StopWhileMoving, isStop } from "@/pages/guests/stop";
 
 import { CONTAINER_CLONE_NOTE, QUARANTINE_NOTE, RCTL_LIMITS, isActive } from "./container";
 import { ContainerSnapshotsCard } from "./ContainerSnapshotsCard";
@@ -63,16 +66,24 @@ export function powerActions(c: Container): ContainerActionName[] {
  */
 export function ContainerDetailPage() {
   const { id = "" } = useParams();
+  return <ContainerPage key={id} id={id} />;
+}
+
+function ContainerPage({ id }: { id: string }) {
   const served = useQuery(`container:${id}`, (o) => api.containerServed(id, o), { refreshMs: 2_000 });
-  const ct: Query<Container> = { ...served, data: served.data?.body };
+  const { move, servedBy, error } = useGuestMoveState("container", id, served, isActive);
+  const ct: Query<Container> = { ...served, data: served.data?.body, error };
   return (
-    <GuestScope servedBy={served.data?.servedBy}>
-      <ContainerView ct={ct} />
+    <GuestScope servedBy={servedBy}>
+      <GuestMoveProvider value={move}>
+        <ContainerView id={id} ct={ct} />
+      </GuestMoveProvider>
     </GuestScope>
   );
 }
 
-function ContainerView({ ct }: { ct: Query<Container> }) {
+function ContainerView({ id, ct }: { id: string; ct: Query<Container> }) {
+  const { moving } = useGuestMove();
   const flagged = useFlaggedIds("container");
   const { can } = useSession();
   const system = useSystem();
@@ -112,6 +123,7 @@ function ContainerView({ ct }: { ct: Query<Container> }) {
       <>
         <BackToList to="/containers" label="Containers" />
         <PageHeader title="Container" />
+        <MoveNotices kind="container" id={id} name={undefined} />
         {ct.error ? <ErrorNotice error={ct.error} onRetry={ct.reload} /> : null}
       </>
     );
@@ -143,6 +155,7 @@ function ContainerView({ ct }: { ct: Query<Container> }) {
         actions={<RefreshButton onClick={ct.reload} updatedAt={ct.updatedAt} />}
       />
       {ct.error ? <ErrorNotice error={ct.error} onRetry={ct.reload} stale /> : null}
+      <MoveNotices kind="container" id={c.id} name={c.name} />
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
         {can(PERMISSIONS.containerPower)
@@ -151,7 +164,8 @@ function ContainerView({ ct }: { ct: Query<Container> }) {
                 key={a}
                 size="sm"
                 variant={a === "start" ? "default" : "outline"}
-                disabled={busy}
+                disabled={busy || (moving && !isStop(a))}
+                title={moving && !isStop(a) ? MOVING_TEXT : undefined}
                 onClick={() => run(() => api.containerAction(c.id, a))}
               >
                 {ACTION_LABEL[a]}
@@ -162,8 +176,8 @@ function ContainerView({ ct }: { ct: Query<Container> }) {
           <Button
             size="sm"
             variant="outline"
-            disabled={busy || c.state !== "stopped"}
-            title={c.state !== "stopped" ? "Stop the jail to edit it." : undefined}
+            disabled={busy || moving || c.state !== "stopped"}
+            title={moving ? MOVING_TEXT : c.state !== "stopped" ? "Stop the jail to edit it." : undefined}
             onClick={() => setEditing(true)}
           >
             Edit
@@ -174,13 +188,15 @@ function ContainerView({ ct }: { ct: Query<Container> }) {
             size="sm"
             variant="ghost"
             className="text-bad"
-            disabled={busy || active}
-            title={active ? "Stop the jail to delete it." : undefined}
+            disabled={busy || moving || active}
+            title={moving ? MOVING_TEXT : active ? "Stop the jail to delete it." : undefined}
             onClick={() => setConfirmDelete(true)}
           >
             Delete
           </Button>
         ) : null}
+        <MovingReason />
+        {can(PERMISSIONS.containerPower) && powerActions(c).some(isStop) ? <StopWhileMoving /> : null}
       </div>
       {task ? (
         <div className="mb-4">
@@ -307,7 +323,7 @@ function ContainerView({ ct }: { ct: Query<Container> }) {
         <UsageCard c={c} />
         <ConsoleLogCard id={c.id} tick={logTick} />
         {c.provisioned ? <ContainerSnapshotsCard c={c} onTask={setTask} /> : null}
-        {c.provisioned ? <GuestCopyCards kind="container" id={c.id} name={c.name} /> : null}
+        {c.provisioned ? <GuestCopyCards guest={{ kind: "container", id: c.id, name: c.name, state: c.state, media: [] }} /> : null}
       </div>
 
       {editing ? (
@@ -327,12 +343,13 @@ function ContainerView({ ct }: { ct: Query<Container> }) {
         description="The jail's dataset and every snapshot of it are destroyed. This cannot be undone. A jail whose snapshots have linked clones cannot be deleted until the clones are."
       >
         <DialogActions>
+          <MovingReason className="self-center" />
           <Button variant="outline" onClick={() => setConfirmDelete(false)}>
             Cancel
           </Button>
           <Button
             variant="destructive"
-            disabled={busy}
+            disabled={busy || moving}
             onClick={async () => {
               setConfirmDelete(false);
               setBusy(true);
@@ -399,7 +416,7 @@ function LimitsCard({ c }: { c: Container }) {
 }
 
 function ConsoleLogCard({ id, tick }: { id: string; tick: number }) {
-  const log = useQuery(`container:${id}:console:${tick}`, (o) => api.containerConsoleLog(id, o));
+  const log = useQuery(useOwnerKey(`container:${id}:console:${tick}`), (o) => api.containerConsoleLog(id, o));
   return (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between gap-2">

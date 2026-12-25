@@ -25,6 +25,9 @@ import { formatBytes, formatDateTime } from "@/lib/format";
 import { SerialConsole } from "./SerialConsole";
 import { CLONE_IDENTITY_NOTE, SnapshotsCard } from "./SnapshotsCard";
 import { GuestCopyCards } from "@/pages/guests/GuestCopyCards";
+import { GuestMoveProvider, MOVING_TEXT, MovingReason, useGuestMove, useGuestMoveState } from "@/pages/guests/move";
+import { MoveNotices } from "@/pages/guests/MoveNotice";
+import { StopWhileMoving, isStop } from "@/pages/guests/stop";
 import { hasConsole, isActive, vmErrorHint } from "./vm";
 
 const ACTION_LABEL: Record<VMActionName, string> = {
@@ -64,16 +67,24 @@ function TaskLine({ task: t }: { task: Task }) {
  */
 export function VMDetailPage() {
   const { id = "" } = useParams();
+  return <VMPage key={id} id={id} />;
+}
+
+function VMPage({ id }: { id: string }) {
   const served = useQuery(`vm:${id}`, (o) => api.vmServed(id, o), { refreshMs: 2_000 });
-  const vm: Query<VM> = { ...served, data: served.data?.body };
+  const { move, servedBy, error } = useGuestMoveState("vm", id, served, isActive);
+  const vm: Query<VM> = { ...served, data: served.data?.body, error };
   return (
-    <GuestScope servedBy={served.data?.servedBy}>
-      <VMView vm={vm} />
+    <GuestScope servedBy={servedBy}>
+      <GuestMoveProvider value={move}>
+        <VMView id={id} vm={vm} />
+      </GuestMoveProvider>
     </GuestScope>
   );
 }
 
-function VMView({ vm }: { vm: Query<VM> }) {
+function VMView({ id, vm }: { id: string; vm: Query<VM> }) {
+  const { moving, ownerId } = useGuestMove();
   const flagged = useFlaggedIds("vm");
   const { can } = useSession();
   const owner = useNodeScope();
@@ -115,6 +126,7 @@ function VMView({ vm }: { vm: Query<VM> }) {
       <>
         <BackToList to="/vms" label="Virtual machines" />
         <PageHeader title="Virtual machine" />
+        <MoveNotices kind="vm" id={id} name={undefined} />
         {vm.error ? <ErrorNotice error={vm.error} onRetry={vm.reload} /> : null}
       </>
     );
@@ -155,6 +167,7 @@ function VMView({ vm }: { vm: Query<VM> }) {
         actions={<RefreshButton onClick={vm.reload} updatedAt={vm.updatedAt} />}
       />
       {vm.error ? <ErrorNotice error={vm.error} onRetry={vm.reload} stale /> : null}
+      <MoveNotices kind="vm" id={v.id} name={v.name} />
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
         {can(PERMISSIONS.vmPower)
@@ -163,7 +176,8 @@ function VMView({ vm }: { vm: Query<VM> }) {
                 key={a}
                 size="sm"
                 variant={a === "force_stop" ? "destructive" : a === "start" ? "default" : "outline"}
-                disabled={busy}
+                disabled={busy || (moving && !isStop(a))}
+                title={moving && !isStop(a) ? MOVING_TEXT : undefined}
                 onClick={() => run(() => api.vmAction(v.id, a))}
               >
                 {ACTION_LABEL[a]}
@@ -176,10 +190,12 @@ function VMView({ vm }: { vm: Query<VM> }) {
           </Button>
         ) : null}
         {can(PERMISSIONS.vmDelete) && !active ? (
-          <Button size="sm" variant="ghost" className="text-bad" disabled={busy} onClick={() => setConfirmDelete(true)}>
+          <Button size="sm" variant="ghost" className="text-bad" disabled={busy || moving} title={moving ? MOVING_TEXT : undefined} onClick={() => setConfirmDelete(true)}>
             Delete
           </Button>
         ) : null}
+        <MovingReason />
+        {can(PERMISSIONS.vmPower) && actions.some(isStop) ? <StopWhileMoving /> : null}
       </div>
       {task ? (
         <div className="mb-4">
@@ -236,7 +252,7 @@ function VMView({ vm }: { vm: Query<VM> }) {
             </Facts>
           </CardContent>
         </Card>
-        <MediaCard vm={v} busy={busy || taskActive} canEdit={can(PERMISSIONS.vmWrite) && !active && v.provisioned} onChange={run} />
+        <MediaCard vm={v} key={ownerId} busy={busy || taskActive || moving} canEdit={can(PERMISSIONS.vmWrite) && !active && v.provisioned} onChange={run} />
         <Card>
           <CardHeader>
             <CardTitle>Disks</CardTitle>
@@ -309,7 +325,7 @@ function VMView({ vm }: { vm: Query<VM> }) {
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         {v.provisioned ? <SnapshotsCard vm={v} onTask={setTask} /> : null}
-        {v.provisioned ? <GuestCopyCards kind="vm" id={v.id} name={v.name} /> : null}
+        {v.provisioned ? <GuestCopyCards guest={{ kind: "vm", id: v.id, name: v.name, state: v.observed.state, media: attachedMedia(v) }} /> : null}
       </div>
 
       <Dialog
@@ -319,12 +335,13 @@ function VMView({ vm }: { vm: Query<VM> }) {
         description="The VM and its disks are destroyed. This cannot be undone. Install media files are not touched."
       >
         <DialogActions>
+          <MovingReason className="self-center" />
           <Button variant="outline" onClick={() => setConfirmDelete(false)}>
             Cancel
           </Button>
           <Button
             variant="destructive"
-            disabled={busy}
+            disabled={busy || moving}
             onClick={async () => {
               setConfirmDelete(false);
               setBusy(true);
@@ -347,6 +364,11 @@ function VMView({ vm }: { vm: Query<VM> }) {
   );
 }
 
+/** The install media attached to a VM. */
+function attachedMedia(vm: VM): string[] {
+  return vm.disks.filter((d) => d.bus === "ahci-cd").map((d) => d.media ?? "");
+}
+
 function MediaCard({
   vm,
   busy,
@@ -358,7 +380,7 @@ function MediaCard({
   canEdit: boolean;
   onChange: (fn: () => Promise<Task>) => void;
 }) {
-  const attached = vm.disks.filter((d) => d.bus === "ahci-cd").map((d) => d.media ?? "");
+  const attached = attachedMedia(vm);
   const media = useNodeQuery(canEdit ? "storage:media" : null, (o) => api.media(o));
   const [choice, setChoice] = useState("");
   const options = (media.data?.items ?? []).filter((m) => !attached.includes(m.name));
@@ -413,6 +435,7 @@ function MediaCard({
             </Button>
           </div>
         ) : null}
+        {canEdit ? <MovingReason /> : null}
         {!canEdit && isActive(vm) ? (
           <Notice tone="info">Media can be attached and detached while the VM is stopped.</Notice>
         ) : null}

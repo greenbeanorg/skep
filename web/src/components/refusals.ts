@@ -1,13 +1,22 @@
 // The refusals of replication, backups, restores and set-aside copies in
-// plain words (ADR 0014, step 9a-4, D17). REFUSAL_REASONS is every
-// details.reason the Go code gives with each of the four codes, from the
-// step's facts (docs/decisions/0014-evidence/9a4-facts-20261215.md, R7);
+// plain words (ADR 0014, step 9a-4, D17), and those of a planned move
+// (amendment 11, D18). REFUSAL_REASONS is every details.reason the Go code
+// gives with each code, from the facts files
+// (docs/decisions/0014-evidence/9a4-facts-20261215.md, R7, and
+// 9b1b-facts-20261224.md, "Why a move is refused");
 // refusals.test.ts fails when one has no text. A reason not in the table
 // falls back to the server's words, never to a code alone.
 
 import type { ApiError } from "@/api/client";
 
-export const REFUSAL_CODES = ["replication_refused", "backup_refused", "restore_refused", "set_aside_refused"] as const;
+export const REFUSAL_CODES = [
+  "replication_refused",
+  "backup_refused",
+  "restore_refused",
+  "set_aside_refused",
+  "move_refused",
+  "activation_refused",
+] as const;
 export type RefusalCode = (typeof REFUSAL_CODES)[number];
 
 /** Every details.reason of R7's table, by code. */
@@ -36,6 +45,7 @@ export const REFUSAL_REASONS: Record<RefusalCode, readonly string[]> = {
     "not_current",
     "in_use",
     "not_target",
+    "moving",
   ],
   backup_refused: [
     "invalid",
@@ -73,6 +83,50 @@ export const REFUSAL_REASONS: Record<RefusalCode, readonly string[]> = {
     "has_clones",
   ],
   set_aside_refused: ["busy", "invalid", "has_clones", "held"],
+  move_refused: [
+    "level",
+    "not_current",
+    "not_owner",
+    "moving",
+    "not_target",
+    "maintenance",
+    "target_unusable",
+    "not_ready",
+    "busy",
+    "full_copy_needed",
+    "invalid",
+    "invalid_request",
+    "no_move",
+    "too_late",
+    "replica_pool",
+    "directory_pool",
+    "no_zfs_disk",
+    "several_pools",
+    "encrypted",
+    "quarantined",
+    "failed",
+    "has_snapshots",
+    "has_clones",
+    "held",
+    "replica_present",
+    "converting",
+    "running",
+    "wrong_base",
+  ],
+  activation_refused: [
+    "not_ready",
+    "wrong_base",
+    "quota_below_usage",
+    "name_in_use",
+    "mac_in_use",
+    "interface_in_use",
+    "missing_bridges",
+    "firmware_missing",
+    "bhyve_unavailable",
+    "place_taken",
+    "parent_unusable",
+    "converting",
+  ],
 };
 
 /** Texts shared by more than one code. */
@@ -108,6 +162,7 @@ export const REFUSAL_TEXT: Record<RefusalCode, Record<string, string>> = {
     not_current: "This node's copy of the cluster state is not current: nothing was discarded",
     in_use: "This replica is in use: this node is the guest's replication target",
     not_target: "The target says it is not the guest's replication target",
+    moving: "The guest is moving",
   },
   backup_refused: {
     ...SHARED,
@@ -138,19 +193,71 @@ export const REFUSAL_TEXT: Record<RefusalCode, Record<string, string>> = {
     has_clones: "A clone depends on a snapshot of this copy: delete it first",
     held: "A snapshot of this copy has a hold Skep did not take: release it first",
   },
+  move_refused: {
+    ...SHARED,
+    not_current: "This node's copy of the cluster state is not current: ask again",
+    moving: "The guest is moving already",
+    not_target: "A guest moves only to its replication target",
+    maintenance: "The guest's node or its target is in maintenance",
+    target_unusable: "The target cannot be used now",
+    not_ready: "The target has not said yet that its replica is ready",
+    busy: "The guest's node runs another move, or a backup or a restore of the guest has not finished",
+    full_copy_needed: "The next copy to the target would be a full one: wait for the first copy",
+    invalid: "The cluster refused the move",
+    invalid_request: "The cluster refused the move",
+    no_move: "There is no such move to abort: it is over, or another one is under way",
+    too_late: "It is too late to abort: the guest's owner has changed, or the move has ended",
+    replica_pool: "The guest is not in the nodes' replication pool",
+    directory_pool: "The guest is in a directory pool: only guests on ZFS pools can be moved",
+    encrypted: "The guest's dataset is encrypted: this version does not move encrypted guests",
+    quarantined: "The jail is quarantined: delete or repair it first",
+    failed: "The VM is in state failed: stop it or force-stop it first",
+    has_snapshots: "The guest has snapshots that a move destroys",
+    has_clones: "A clone depends on a snapshot of the guest: delete the clone first",
+    held: "A snapshot of the guest has a hold Skep did not take: release it first",
+    replica_present: "The guest's own node still holds a replica of it",
+    converting: "The old copy is being turned into the replica",
+    running: "The guest still runs: its last copy needs it stopped",
+    wrong_base: "The guest's data is not at the move's last copy",
+  },
+  activation_refused: {
+    not_ready: "The target holds no ready replica of the guest",
+    wrong_base: "The target's replica is not at the copy the move made",
+    quota_below_usage: "The jail's disk quota is below what its copy uses: raise the quota first",
+    name_in_use: "The target has another guest with this name",
+    mac_in_use: "A guest on the target holds one of this guest's MAC addresses",
+    interface_in_use: "A jail on the target has this jail's interface name",
+    missing_bridges: "The target lacks bridges the guest's network interfaces use",
+    firmware_missing: "The target lacks the UEFI firmware this VM boots with",
+    bhyve_unavailable: "bhyve cannot run a VM on the target",
+    place_taken: "A dataset is already where the guest would go on the target",
+    parent_unusable: "The dataset the guest would go under on the target cannot take it",
+    converting: "The target is still turning its own copy of the guest into the replica: try again shortly",
+  },
 };
 
 export function isRefusalCode(code: string): code is RefusalCode {
   return (REFUSAL_CODES as readonly string[]).includes(code);
 }
 
+/** Whether the guest is read on its new node while it is being activated there. */
+export function isActivating(error: ApiError | undefined): boolean {
+  return error?.code === "resource_busy" && error.details?.reason === "activating";
+}
+
 /**
- * A refusal of one of the four codes, or the gate's resource_busy, in
+ * A refusal of one of the codes above, or the gate's resource_busy, in
  * plain words: the table's text as the title, and the server's words,
  * which name what the reason is about (the clones, the bridges, the
  * owner). Undefined for any other error.
  */
 export function describeRefusal(error: ApiError): { title: string; text: string } | undefined {
+  if (isActivating(error)) {
+    return { title: "The guest is being activated on its new node", text: `${error.message}.` };
+  }
+  if (error.code === "resource_busy" && error.details?.reason === "moving") {
+    return { title: "The guest is moving", text: `${error.message}. Nothing was changed.` };
+  }
   if (error.code === "resource_busy") {
     return {
       title: "The guest is busy with another task",
@@ -160,6 +267,10 @@ export function describeRefusal(error: ApiError): { title: string; text: string 
   if (!isRefusalCode(error.code)) return undefined;
   const reason = typeof error.details?.reason === "string" ? error.details.reason : "";
   const known = REFUSAL_TEXT[error.code][reason];
+  // Restore over a guest that has moved away meanwhile: who owns it now.
+  if (error.code === "restore_refused" && reason === "not_owner" && error.details?.owner_name) {
+    return { title: known ?? "Refused", text: `The guest is on ${String(error.details.owner_name)} now. Nothing was changed.` };
+  }
   const nothing = error.code === "set_aside_refused" || error.code === "restore_refused" ? " Nothing was changed." : "";
   if (known) return { title: known, text: `${error.message}.${nothing}` };
   // A reason the table does not have: the server's words, never a code alone.
