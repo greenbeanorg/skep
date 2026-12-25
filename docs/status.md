@@ -289,7 +289,9 @@ lab cluster, a single pass of each case:
   [a guest that is still active](../tests/integration/replication/results/9b1b-active-2bb6841-20261225.md),
   [guide](administration/moving-guests.md)). The VM in those moves had no
   operating system, and neither guest had a NIC.
-  The web interface's pages for a move have not been checked on the lab yet.
+  The web interface's pages for a move have been checked on the lab
+  ([results](../tests/integration/replication/results/9b1b-8e39702-20261225.md),
+  [the second check](../tests/integration/replication/results/9b1b-fixes-925db66-20261225.md)).
 
 ## Not yet
 

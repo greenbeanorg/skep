@@ -4665,18 +4665,20 @@ had no NIC, and the VM no operating system.
   the new agent starts a second one beside it. The jail's shutdown scripts
   run twice; none was cut short.
 
-Two faults of the product, neither fixed in this step:
+That check also showed the last two faults of section 2. Both were then
+fixed and checked on build `925db66` the same evening
+([results](../../tests/integration/replication/results/9b1b-fixes-925db66-20261225.md)):
 
-- **A second request for the same guest can be refused with the wrong
-  reason:** `busy` ("another move") instead of `moving`, for the moment in
-  which the node's own copy of the cluster state does not have the move yet.
-- **A move asked for just after quorum is lost is not refused at once.**
-  `skep-api` notices the loss a little later than the cluster page shows it.
-  Until then the request passes the check and waits, for as long as the client
-  does, instead of answering `503 no_quorum`.
+- **A second request for the same guest** was refused with `moving` each time,
+  on the page in plain words and six times without it. Four of the seven
+  requests were refused by the check of the move slot, before the node's own
+  copy of the cluster state had the move.
+- **A move asked for just after quorum was lost** was answered `503 no_quorum`,
+  `not_written`, after 2.7 s, and at once when `skep-api` had noticed the
+  loss. The guest ran on, and no move began when quorum was back.
 
-Not seen on the lab: the refusal `moving` in words on the page, and the
-refusal `no_quorum` of a move once `skep-api` has noticed.
+Not seen on the lab: the outcome `unknown`, and an entry that applies after the
+mover gave up. Both are tested on the real state machine only.
 
 ### 4. Not built
 
