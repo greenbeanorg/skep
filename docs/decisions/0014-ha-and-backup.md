@@ -98,10 +98,11 @@
   `guest.to_replica`, the mover in `skep-api`, the move routes and
   `skepctl vm|jail move`, from the step's fixed decisions D1 to D40. It
   is merged only once Andy has accepted it.
-- **Amendment 10 (2026-12-24)** is **Proposed**: a guest counts as stopped
-  for a move only in state `stopped`, the agent refuses the last copy of an
-  active guest, and a start owed after an abort waits for a stop that is
-  still going on. It is merged only once Andy has accepted it.
+- **Amendment 10 (2026-12-24)** is **Accepted** (Andy, 2026-12-25, by
+  sending the prompt of its merge run): a guest counts as stopped for a move
+  only in state `stopped`, the agent refuses the last copy of an active
+  guest, a start owed after an abort waits for a stop that is still going on,
+  and a VM's stop that the agent's restart interrupted is asked again.
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
   (code, documents, library; cited "probe facts X.n"),
@@ -4465,9 +4466,10 @@ it, or `skep-api` stopped when a later task than the cancel was the
 guest's newest (F5 leaves such a guest alone; an interrupted start is such
 a task).
 
-## Amendment 10 (2026-12-24, Proposed)
+## Amendment 10 (2026-12-24, Accepted)
 
-**Status: Proposed.** It corrects a fault of amendment 9 as built. No
+**Status: Accepted** (Andy, 2026-12-25, by sending the prompt of its merge
+run). It corrects a fault of amendment 9 as built. No
 decision of Part A, C1 to C14 or amendments 1 to 9 changes, and no entry
 type, apply rule, migration, gate rule or order of an abort does.
 
