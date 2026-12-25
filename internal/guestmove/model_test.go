@@ -150,6 +150,11 @@ type mnode struct {
 	// life counts the guest's runs here: a shutdown begun in one run does
 	// not end the next.
 	life int
+	// askedIn is the run that was asked to shut down: a VM's runner passes
+	// one request to the guest, and a second one changes nothing.
+	askedIn int
+	// moverStops are the mover's own graceful stops of a VM, by task.
+	moverStops []string
 	// leftBy is the newest task on the guest when skep-api stopped, if it
 	// is an interrupted start or another's: a guest with a later task than
 	// the cancel is left alone (F5).
@@ -691,7 +696,8 @@ func (a modelAgent) act(ctx context.Context, kind, id, typ string, running bool)
 		}
 	}
 	if !running && (v || c) {
-		return a.stopGuest(kind, id, typ), nil
+		_, mover := agentproto.CallerFrom(ctx) // an operator's stop here has none
+		return a.stopGuest(kind, id, typ, mover), nil
 	}
 	if v || c {
 		mn.life++
@@ -713,12 +719,15 @@ func (a modelAgent) act(ctx context.Context, kind, id, typ string, running bool)
 // removed. A VM's asks the guest: the shutdown is the guest's and goes on
 // when the task gives up (stop_timeout) or the agent dies; the VM stays in
 // state stopping until it is over. The caller holds the agents' lock.
-func (a modelAgent) stopGuest(kind, id, typ string) models.Task {
+func (a modelAgent) stopGuest(kind, id, typ string, mover bool) models.Task {
 	mn := a.mn
 	w, g := mn.w, mn.n.guests
 	vm := kind == hostops.OwnerVM
 	takes := w.stopTime()
 	deaf := vm && mn == w.nodes[0] && w.deaf
+	if typ == models.TaskVMForceStop && mover {
+		w.checkForce(mn)
+	}
 	if typ == models.TaskVMForceStop || (takes == 0 && !deaf) {
 		mn.life++
 		g.set(id, false, "", models.VMStopped)
@@ -730,12 +739,16 @@ func (a modelAgent) stopGuest(kind, id, typ string) models.Task {
 	g.set(id, true, models.VMStopping, models.VMStopped)
 	d := a.add(typ, models.TaskRunning, nil)
 	mn.busy = d.ID
+	if vm && mover {
+		mn.moverStops = append(mn.moverStops, d.ID)
+	}
 	if !vm {
 		w.endLater(mn, d.ID, takes, func() { mn.life++; g.set(id, false, "", "") })
 		return d.Task
 	}
-	if !deaf {
-		mn.powerOffLater(id, d.ID, takes)
+	if !deaf && mn.askedIn != mn.life+1 {
+		mn.askedIn = mn.life + 1
+		mn.powerOffLater(id, takes)
 	}
 	w.stops.Add(1)
 	go func() {
@@ -752,9 +765,31 @@ func (a modelAgent) stopGuest(kind, id, typ string) models.Task {
 	return d.Task
 }
 
+// checkForce is the condition of amendment 10's section 5: the move forces a
+// VM off only after a graceful stop had its full time, or after the agent's
+// restarts interrupted the first request and the three after it. A scenario
+// that shortens the step's ten minutes is not judged. The caller holds the
+// agents' lock.
+func (w *world) checkForce(mn *mnode) {
+	interrupted := 0
+	for _, id := range mn.moverStops {
+		t := mn.tasks[id]
+		if t.Status == models.TaskFailed && t.Error.Code == models.CodeStopTimeout {
+			return
+		}
+		if t.Status == models.TaskInterrupted {
+			interrupted++
+		}
+	}
+	if interrupted < 4 && w.stall == 0 {
+		w.fail("%s: the move forced the VM off before a graceful stop had its full time (%d asked, %d interrupted)", mn.name, len(mn.moverStops), interrupted)
+	}
+}
+
 // powerOffLater is the guest's own shutdown: it ends the run it was asked
-// in, whatever became of the task taskID ("" for none).
-func (mn *mnode) powerOffLater(id, taskID string, takes time.Duration) {
+// in, whatever became of the task that asked, and with it the stop task that
+// waits for it then.
+func (mn *mnode) powerOffLater(id string, takes time.Duration) {
 	life := mn.life
 	mn.w.stops.Add(1)
 	go func() {
@@ -768,9 +803,9 @@ func (mn *mnode) powerOffLater(id, taskID string, takes time.Duration) {
 		mn.life++
 		mn.n.guests.set(id, false, "", "")
 		mn.w.note("%s the guest powered off", mn.name)
-		if t, ok := mn.tasks[taskID]; ok && t.Status == models.TaskRunning {
+		if t, ok := mn.tasks[mn.busy]; ok && t.Type == models.TaskVMStop && t.Status == models.TaskRunning {
 			t.Status = models.TaskSucceeded
-			mn.tasks[taskID], mn.busy = t, ""
+			mn.tasks[mn.busy], mn.busy = t, ""
 		}
 		mn.w.check("power-off")
 	}()
@@ -967,6 +1002,7 @@ func (mn *mnode) restartAgent() {
 		// the agent serves its socket (completeStop); a VM's shutdown goes
 		// on by itself.
 		t.Status = models.TaskInterrupted
+		t.Error = &models.TaskError{Code: tasks.CodeAgentRestart, Message: "the agent restarted before this task finished; it was not resumed"}
 		mn.tasks[mn.busy], mn.busy = t, ""
 		if t.Type == models.TaskContainerStop {
 			mn.life++
@@ -1220,7 +1256,7 @@ func (w *world) powerOffSlow() {
 	defer a.lock.Unlock()
 	if _, has, _ := a.n.moves.Get(context.Background(), w.guest); w.slow && has {
 		w.slow = false
-		a.powerOffLater(w.guest, "", time.Duration(w.intn(6000))*time.Microsecond)
+		a.powerOffLater(w.guest, time.Duration(w.intn(6000))*time.Microsecond)
 	}
 }
 

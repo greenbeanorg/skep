@@ -2,6 +2,7 @@ package guestmove
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -415,6 +416,115 @@ func TestAbortOutlivedByAStop(t *testing.T) {
 		if h := a.mover.Health(context.Background()); !w.runs(a) || h != "" {
 			t.Fatalf("runs %v, health %q", w.runs(a), h)
 		}
+	})
+}
+
+// stopTasks counts A's stop tasks on the guest: the graceful ones and the
+// force-stops.
+func (w *world) stopTasks() (graceful, force int) {
+	a := w.nodes[0]
+	a.lock.Lock()
+	defer a.lock.Unlock()
+	for _, t := range a.tasks {
+		switch t.Type {
+		case models.TaskVMStop:
+			graceful++
+		case models.TaskVMForceStop:
+			force++
+		}
+	}
+	return graceful, force
+}
+
+// killDuringStop restarts A's agent while the move's n-th graceful stop runs.
+func (w *world) killDuringStop(t *testing.T, n int) {
+	t.Helper()
+	a := w.nodes[0]
+	within(t, fmt.Sprintf("graceful stop %d is under way", n), func() bool {
+		a.lock.Lock()
+		defer a.lock.Unlock()
+		if len(a.moverStops) != n || a.busy != a.moverStops[n-1] {
+			return false
+		}
+		a.restartAgent()
+		return true
+	})
+}
+
+// The agent restarts while a VM shuts down for a move (amendment 10, section
+// 5): the guest is asked again with the full time, not forced off.
+func TestStopInterruptedByAnAgentRestart(t *testing.T) {
+	wantStops := func(t *testing.T, w *world, graceful, force int) {
+		t.Helper()
+		if g, f := w.stopTasks(); g != graceful || f != force {
+			t.Fatalf("%d graceful stops and %d force-stops, want %d and %d", g, f, graceful, force)
+		}
+	}
+	t.Run("the shutdown outlives it", func(t *testing.T) {
+		w := vmScenario(t)
+		w.stopTakes, w.stopLimit = 100*time.Millisecond, time.Minute
+		w.startMovers(t)
+		w.move(t)
+		w.killDuringStop(t, 1)
+		w.movedToB(t)
+		wantStops(t, w, 2, 0)
+	})
+	t.Run("a VM that ignores every request", func(t *testing.T) {
+		w := vmScenario(t)
+		w.deaf, w.stopLimit = true, 30*time.Millisecond
+		w.startMovers(t)
+		w.move(t)
+		w.killDuringStop(t, 1)
+		w.movedToB(t)
+		wantStops(t, w, 2, 1)
+	})
+	t.Run("the agent restarts every time", func(t *testing.T) {
+		w := vmScenario(t)
+		w.deaf, w.stopLimit = true, time.Minute
+		w.startMovers(t)
+		w.move(t)
+		for n := 1; n <= 4; n++ {
+			w.killDuringStop(t, n)
+		}
+		w.movedToB(t)
+		wantStops(t, w, 4, 1)
+	})
+	t.Run("the step's time is over", func(t *testing.T) {
+		w := vmScenario(t)
+		w.deaf, w.stopLimit, w.stall = true, time.Minute, 200*time.Millisecond
+		w.startMovers(t)
+		w.move(t)
+		a := w.nodes[0]
+		within(t, "the stop is under way", func() bool { g, _ := w.stopTasks(); return g == 1 })
+		time.Sleep(250 * time.Millisecond)
+		a.lock.Lock()
+		a.restartAgent()
+		a.lock.Unlock()
+		w.movedToB(t)
+		wantStops(t, w, 1, 1)
+	})
+	t.Run("an abort during the second try", func(t *testing.T) {
+		w := vmScenario(t)
+		w.stopTakes, w.stopLimit = 200*time.Millisecond, time.Minute
+		w.startMovers(t)
+		st := w.move(t)
+		a := w.nodes[0]
+		w.killDuringStop(t, 1)
+		within(t, "the second try is under way", func() bool { g, _ := w.stopTasks(); return g == 2 })
+		if v, err := a.mover.Show(context.Background(), w.kind, w.guest); err != nil || !strings.Contains(v.Message, "the agent restarted") {
+			t.Errorf("the move's message is %q (%v)", v.Message, err)
+		}
+		if _, err := a.mover.Abort(moveCtx(context.Background()), w.kind, w.guest, st.MoveID); err != nil {
+			t.Fatal(err)
+		}
+		within(t, "the VM went down and runs again", func() bool {
+			a.lock.Lock()
+			defer a.lock.Unlock()
+			return a.life >= 2 && w.runs(a)
+		})
+		w.settle(t)
+		w.onA(t, "operator")
+		wantStops(t, w, 2, 0)
 	})
 }
 
