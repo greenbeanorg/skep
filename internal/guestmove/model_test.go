@@ -97,10 +97,12 @@ type world struct {
 	notCurrentOn string
 	onCheck      func()
 	// after is what B's operator does the moment the move completed:
-	// "target" (replicate to the third member) or "delete"; afterDone says
-	// it was done.
-	after     string
-	afterDone bool
+	// "target" (replicate to the third member) or "delete"; afterTaken says
+	// that it has begun, so that it is done once; afterDone that it is
+	// finished, the guest gone from B's store and disk too.
+	after      string
+	afterTaken bool
+	afterDone  bool
 	// outcomeLeft: the guest was left down as F5 says.
 	outcomeLeft bool
 
@@ -435,16 +437,17 @@ func (w *world) operatorOnB() {
 	w.mu.Lock()
 	s, _ := w.m.GuestSettings(w.guest)
 	g, ok := w.m.GuestByID(w.guest)
-	if w.after == "" || w.afterDone || !ok || s.Busy() || g.Owner != b.n.id {
+	if w.after == "" || w.afterTaken || !ok || s.Busy() || g.Owner != b.n.id {
 		w.mu.Unlock()
 		return
 	}
-	w.afterDone = true
+	w.afterTaken = true
 	if w.after == "target" {
 		if _, err := w.apply(clusterstate.TypeGuestReplication, "op-target", "user:andy", b.n.id,
 			clusterstate.GuestReplication{GuestID: w.guest, Target: thirdID, IntervalS: 900}); err != nil {
 			w.failed = cmpOr(w.failed, "B's operator could not change the target: "+err.Error())
 		}
+		w.afterDone = true
 		w.mu.Unlock()
 		return
 	}
@@ -466,6 +469,10 @@ func (w *world) operatorOnB() {
 	b.n.disk.mu.Lock()
 	delete(b.n.disk.trees, w.guest)
 	b.n.disk.mu.Unlock()
+	// Under B's lock, as everywhere: a node's lock first, then the world's.
+	w.mu.Lock()
+	w.afterDone = true
+	w.mu.Unlock()
 }
 
 // The agent as the mover uses it (guestmover.Agent): each call takes the
