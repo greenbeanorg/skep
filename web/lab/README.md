@@ -119,17 +119,25 @@ only when "Replicate now" on `w4-j1` is approved.
 `move.lab.ts` checks a planned move in the web interface (cases W1 to
 W6), each a single pass, all on one login to smith. It needs, made
 beforehand through `skepctl`: the jail `mb-j1` on langrishe (running, from
-`lab-tpl`, not replicated, with an rc.d script whose stop takes about 8
-seconds), and the VM `mb-v1` on smith (never started, replicated to
+`lab-tpl`, not replicated, with the rc.d script `slowstop` below), and the VM `mb-v1` on smith (never started, replicated to
 langrishe, its first copy done).
+
+`slowstop` (`/usr/local/etc/rc.d/slowstop`, `KEYWORD: shutdown`, enabled in
+the jail's own `rc.conf`) does this in its stop: it sleeps 8 s; if
+`/stopdata` exists, it writes 400 MiB of random data to `/f2` and removes
+`/stopdata`; as its last line it writes the time to `/slowstop.done`. The
+new data for a move's last copy so comes from the jail's own stop. A write
+from outside could outlast the shutdown and still go to the old copy while
+the move goes on.
 
 - **W1** the card says to set up replication first; **sets replication to
   star** from the page; after the first copy the button reads "Move to
   star".
 - **W2** **moves `mb-j1` to star** from the page: the steps, the disabled
   buttons with their reason, the page on star without a reload, the replica
-  not ready and then ready. **Writes a 400 MiB file `f2` in the jail's
-  root** as root, over ssh, while the jail stops.
+  not ready and then ready. **Creates the empty file `/stopdata` in the
+  jail's root** as root, over ssh, before the move starts, and writes
+  nothing during it.
 - **W3** **takes the snapshot `s1`** and **moves the jail back**, which
   **destroys `s1`**; wrong names are tried first.
 - **W4** starts a move to star and **aborts it** at `stopping`.
