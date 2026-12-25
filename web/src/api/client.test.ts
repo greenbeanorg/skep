@@ -351,6 +351,14 @@ describe("the node parameter", () => {
       path: `/vms/${id}/replication`,
       call: () => api.setReplication("vm", id, { target: "star", interval_s: 900 }),
     },
+    move: { takesNode: false, method: "GET", path: `/vms/${id}/move`, call: (n) => api.move("vm", id, opts(n)) },
+    startMove: {
+      takesNode: false,
+      method: "POST",
+      path: `/containers/${id}/move`,
+      call: () => api.startMove("container", id, { to: "n2", discard_snapshots: false }),
+    },
+    abortMove: { takesNode: false, method: "POST", path: `/vms/${id}/move/abort`, call: () => api.abortMove("vm", id, "m1") },
     runReplication: {
       takesNode: false,
       method: "POST",
@@ -441,6 +449,10 @@ describe("the node parameter", () => {
     expect(lastInit(fn).body).toBe('{"target":"star","interval_s":900}');
     await api.setReplication("vm", id, { target: null });
     expect(lastInit(fn).body).toBe('{"target":null}');
+    await api.startMove("container", id, { to: "n2", discard_snapshots: false });
+    expect(lastInit(fn).body).toBe('{"to":"n2","discard_snapshots":false}');
+    await api.abortMove("vm", id, "m1");
+    expect(lastInit(fn).body).toBe('{"move_id":"m1"}');
     await api.setBackupJob("vm", id, { enabled: true, keep: 7 });
     expect(lastInit(fn).body).toBe('{"enabled":true,"keep":7}');
     await api.discardSetAside(snap, id, "star");
@@ -448,11 +460,15 @@ describe("the node parameter", () => {
     expect(lastInit(fn).body).toBe(`{"guest_id":"${id}"}`);
     await api.restoreBackup({ backup_id: id, mode: "over" }, "star");
     expect(lastInit(fn).body).toBe(`{"backup_id":"${id}","mode":"over"}`);
-    expect(fn).toHaveBeenCalledTimes(5);
+    expect(fn).toHaveBeenCalledTimes(7);
     // A failed change is not sent again.
     const failing = respond(503, { error: { code: "node_unreachable", message: "x", details: { outcome: "unknown" } } });
     await api.runReplication("container", id).catch(() => undefined);
     expect(failing).toHaveBeenCalledTimes(1);
+    await api.startMove("container", id, { to: "n2" }).catch(() => undefined);
+    expect(failing).toHaveBeenCalledTimes(2);
+    await api.abortMove("container", id, "m1").catch(() => undefined);
+    expect(failing).toHaveBeenCalledTimes(3);
   });
 
   it("encodes the node and keeps the other parameters", () => {

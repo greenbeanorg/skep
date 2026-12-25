@@ -17,6 +17,7 @@ import { FieldText, Input, Label, Select } from "@/components/ui/input";
 import { Notice } from "@/components/ui/notice";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatBytes, formatDateTime } from "@/lib/format";
+import { MOVING_TEXT, MovingReason, useAfterMove, useGuestMove, useOwnerKey } from "@/pages/guests/move";
 
 import { newerSnapshots } from "../vms/vm";
 import {
@@ -47,7 +48,9 @@ type Pending =
  */
 export function ContainerSnapshotsCard({ c, onTask }: { c: Container; onTask: (t: Task) => void }) {
   const { can } = useSession();
-  const snaps = useQuery(`container:${c.id}:snapshots`, (o) => api.containerSnapshots(c.id, o), { refreshMs: 5_000 });
+  const snaps = useQuery(useOwnerKey(`container:${c.id}:snapshots`), (o) => api.containerSnapshots(c.id, o), { refreshMs: 5_000 });
+  useAfterMove(snaps.refresh);
+  const { moving } = useGuestMove();
   const [pending, setPending] = useState<Pending | undefined>();
   const [error, setError] = useState<ApiError | undefined>();
   const [busy, setBusy] = useState(false);
@@ -80,14 +83,15 @@ export function ContainerSnapshotsCard({ c, onTask }: { c: Container; onTask: (t
     <Card className="lg:col-span-2">
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
         <CardTitle>Snapshots</CardTitle>
-        <div className="flex gap-2">
+        <div className="flex items-center gap-2">
+          {canSnapshot ? <MovingReason /> : null}
           {canSnapshot ? (
-            <Button size="sm" variant="outline" onClick={() => setPending({ kind: "create" })}>
+            <Button size="sm" variant="outline" disabled={moving} title={moving ? MOVING_TEXT : undefined} onClick={() => setPending({ kind: "create" })}>
               Take snapshot
             </Button>
           ) : null}
           {mayClone ? (
-            <Button size="sm" variant="outline" disabled={Boolean(blocked)} title={blocked} onClick={() => setPending({ kind: "clone" })}>
+            <Button size="sm" variant="outline" disabled={Boolean(blocked) || moving} title={moving ? MOVING_TEXT : blocked} onClick={() => setPending({ kind: "clone" })}>
               Clone
             </Button>
           ) : null}
@@ -151,8 +155,8 @@ export function ContainerSnapshotsCard({ c, onTask }: { c: Container; onTask: (t
                       <Button
                         size="sm"
                         variant="ghost"
-                        disabled={!stopped}
-                        title={stopped ? undefined : "Stop the jail to roll it back."}
+                        disabled={!stopped || moving}
+                        title={moving ? MOVING_TEXT : stopped ? undefined : "Stop the jail to roll it back."}
                         onClick={() => setPending({ kind: "rollback", snap: s })}
                       >
                         Roll back
@@ -162,8 +166,8 @@ export function ContainerSnapshotsCard({ c, onTask }: { c: Container; onTask: (t
                       <Button
                         size="sm"
                         variant="ghost"
-                        disabled={Boolean(blocked)}
-                        title={blocked}
+                        disabled={Boolean(blocked) || moving}
+                        title={moving ? MOVING_TEXT : blocked}
                         onClick={() => setPending({ kind: "clone", snap: s })}
                       >
                         Clone
@@ -174,8 +178,8 @@ export function ContainerSnapshotsCard({ c, onTask }: { c: Container; onTask: (t
                         size="sm"
                         variant="ghost"
                         className="text-bad"
-                        disabled={s.clones.length > 0}
-                        title={s.clones.length > 0 ? "Linked clones depend on this snapshot." : undefined}
+                        disabled={s.clones.length > 0 || moving}
+                        title={moving ? MOVING_TEXT : s.clones.length > 0 ? "Linked clones depend on this snapshot." : undefined}
                         onClick={() => setPending({ kind: "delete", snap: s })}
                       >
                         Delete
@@ -219,10 +223,11 @@ export function ContainerSnapshotsCard({ c, onTask }: { c: Container; onTask: (t
           description="The snapshot of the jail's root is destroyed. The jail itself is not changed, and may keep running."
         >
           <DialogActions>
+            <MovingReason className="self-center" />
             <Button variant="outline" onClick={() => setPending(undefined)}>
               Cancel
             </Button>
-            <Button variant="destructive" disabled={busy} onClick={() => submit(() => api.deleteContainerSnapshot(c.id, pending.snap.id))}>
+            <Button variant="destructive" disabled={busy || moving} onClick={() => submit(() => api.deleteContainerSnapshot(c.id, pending.snap.id))}>
               Delete snapshot
             </Button>
           </DialogActions>
@@ -246,12 +251,13 @@ function CreateSnapshotDialog({
   onClose: () => void;
   onSubmit: (name: string, description: string) => void;
 }) {
+  const { moving } = useGuestMove();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const bad = name !== "" && !CONTAINER_NAME_RE.test(name);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (name === "" || bad) return;
+    if (name === "" || bad || moving) return;
     onSubmit(name, description);
   };
   return (
@@ -273,10 +279,11 @@ function CreateSnapshotDialog({
           </Notice>
         ) : null}
         <DialogActions>
+          <MovingReason className="self-center" />
           <Button type="button" variant="outline" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" disabled={busy || name === "" || bad}>
+          <Button type="submit" disabled={busy || moving || name === "" || bad}>
             Take snapshot
           </Button>
         </DialogActions>
@@ -300,6 +307,7 @@ function RollbackDialog({
   onClose: () => void;
   onSubmit: (destroyNewer: boolean) => void;
 }) {
+  const { moving } = useGuestMove();
   const [confirm, setConfirm] = useState(false);
   const needsDestroy = newer.length > 0;
   return (
@@ -328,10 +336,11 @@ function RollbackDialog({
         ) : null}
       </div>
       <DialogActions>
+        <MovingReason className="self-center" />
         <Button variant="outline" onClick={onClose}>
           Cancel
         </Button>
-        <Button variant="destructive" disabled={busy || (needsDestroy && !confirm)} onClick={() => onSubmit(needsDestroy)}>
+        <Button variant="destructive" disabled={busy || moving || (needsDestroy && !confirm)} onClick={() => onSubmit(needsDestroy)}>
           Roll back
         </Button>
       </DialogActions>
@@ -361,6 +370,7 @@ function CloneDialog({
   const at = useNodePath();
   const system = useSystem();
   const bridges = system.data?.bhyve?.bridges ?? [];
+  const { moving } = useGuestMove();
   const [name, setName] = useState("");
   const [hostname, setHostname] = useState("");
   const [snapId, setSnapId] = useState(initial?.id ?? "");
@@ -381,7 +391,7 @@ function CloneDialog({
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!ready || busy) return;
+    if (!ready || busy || moving) return;
     const req: ContainerClone = {
       name,
       ...(hostname.trim() ? { hostname: hostname.trim() } : {}),
@@ -477,10 +487,11 @@ function CloneDialog({
         ) : null}
         {error ? <InlineError error={error} /> : null}
         <DialogActions>
+          <MovingReason className="self-center" />
           <Button type="button" variant="outline" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" disabled={busy || !ready}>
+          <Button type="submit" disabled={busy || moving || !ready}>
             Clone
           </Button>
         </DialogActions>

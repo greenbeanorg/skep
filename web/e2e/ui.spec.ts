@@ -298,6 +298,10 @@ test.describe("as the administrator", () => {
     // The two cards of step 9a-4: not replicated; backups refused on this
     // stack in the server's words, the rest of the page unaffected.
     await expect(page.getByTestId("not-replicated")).toBeVisible();
+    // The Move card: this cluster of one is below feature level 2, or has
+    // nothing replicated; either way no move is offered.
+    await expect(page.getByTestId("move-card").getByTestId(/^(level-note|move-needs-replication)$/)).toBeVisible();
+    await expect(page.getByTestId("move-card").getByRole("button", { name: /^Move to/ })).toHaveCount(0);
     await expect(page.getByTestId("backups-card")).toContainText("backups are not available on this host");
     await expect(page.getByRole("button", { name: "Start" })).toBeVisible({ timeout: 15_000 });
     await page.getByRole("button", { name: "Start" }).click();

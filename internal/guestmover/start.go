@@ -26,7 +26,7 @@ type down struct {
 // one that does not answer. Maintenance does not pass.
 func passing(err error) (why, taskID string, ok bool) {
 	var me *models.Error
-	if errors.Is(err, errStopping) {
+	if errors.Is(err, errStopping) || errors.Is(err, errStarting) {
 		return err.Error(), "", true
 	}
 	if !errors.As(err, &me) {
@@ -46,8 +46,12 @@ func passing(err error) (why, taskID string, ok bool) {
 	return me.Message, taskID, true
 }
 
-// errStopping is a start asked while the guest still stops.
-var errStopping = errors.New("the guest is still stopping")
+// errStopping is a start asked while the guest still stops, errStarting one
+// asked while it starts already (amendment 11).
+var (
+	errStopping = errors.New("the guest is still stopping")
+	errStarting = errors.New("the guest is starting already")
+)
 
 // taskEnd waits until a task has ended, whatever it came to; a task the
 // agent does not know has. It waits until the time given (zero: for ever),
@@ -79,8 +83,11 @@ func (m *Mover) startGuest(ctx context.Context, kind, id string, say func(string
 			return nil
 		}
 		var t models.Task
-		if err == nil && state == stateStopping {
+		switch {
+		case err == nil && state == stateStopping:
 			err = errStopping
+		case err == nil && state == models.VMStarting:
+			err = errStarting
 		}
 		if err == nil {
 			t, err = m.o.Agent.Start(ctx, kind, id)
