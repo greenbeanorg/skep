@@ -289,6 +289,7 @@ lab cluster, a single pass of each case:
   [a guest that is still active](../tests/integration/replication/results/9b1b-active-2bb6841-20261225.md),
   [guide](administration/moving-guests.md)). The VM in those moves had no
   operating system, and neither guest had a NIC.
+  The web interface's pages for a move have not been checked on the lab yet.
 
 ## Not yet
 
@@ -298,5 +299,5 @@ in the web interface, network management, graphical consoles, metric history,
 fencing, high availability, live migration, guest backup in a release (the 0.3
 development line has replication, backups and restore through the API,
 `skepctl` and the web interface, and a planned move of a replicated guest to
-its replication target through the API and `skepctl`:
+its replication target through the API, `skepctl` and the web interface:
 [guide](administration/moving-guests.md)).
