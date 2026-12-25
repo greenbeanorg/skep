@@ -116,6 +116,31 @@ It changes nothing but the one copy of X1, and stops when a backup file,
 set-aside copy or replica held before is gone, or one is added. Run it
 only when "Replicate now" on `w4-j1` is approved.
 
+`move.lab.ts` checks a planned move in the web interface (cases W1 to
+W6), each a single pass, all on one login to smith. It needs, made
+beforehand through `skepctl`: the jail `mb-j1` on langrishe (running, from
+`lab-tpl`, not replicated, with an rc.d script whose stop takes about 8
+seconds), and the VM `mb-v1` on smith (never started, replicated to
+langrishe, its first copy done).
+
+- **W1** the card says to set up replication first; **sets replication to
+  star** from the page; after the first copy the button reads "Move to
+  star".
+- **W2** **moves `mb-j1` to star** from the page: the steps, the disabled
+  buttons with their reason, the page on star without a reload, the replica
+  not ready and then ready. **Writes a 400 MiB file `f2` in the jail's
+  root** as root, over ssh, while the jail stops.
+- **W3** **takes the snapshot `s1`** and **moves the jail back**, which
+  **destroys `s1`**; wrong names are tried first.
+- **W4** starts a move to star and **aborts it** at `stopping`.
+- **W5** **moves `mb-v1`**, stopped, to langrishe and back.
+- **W6** `skepctl` (`SKEP_LAB_SKEPCTL`, logged in to langrishe) **moves the
+  jail to star**; the page's own second request is refused in words; the
+  page **moves it back**.
+
+It leaves both guests where they were, `mb-j1` replicated to star. Run it
+only when all of that is approved.
+
 ## What it needs
 
 - ssh as `aba` to the three hosts with passwordless `sudo` (the status
@@ -154,6 +179,7 @@ and node before any guest exists, backup after the guests are made):
 web/lab/run.sh cluster.lab.ts node.lab.ts
 web/lab/run.sh backup.lab.ts
 web/lab/run.sh fixes.lab.ts
+SKEP_LAB_SKEPCTL=/path/to/skepctl web/lab/run.sh move.lab.ts
 ```
 
 One file:

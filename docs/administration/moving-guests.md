@@ -92,6 +92,33 @@ carry `quota_not_set`, and the agent logs a warning. The jail's settings
 still name the old quota; change it to a value above what is in use to
 have one again ([jails.md](jails.md)).
 
+## In the web interface
+
+The guest's page has a **Move** card. Without replication it says to set
+that up first. Otherwise it names the target and offers **Move to …** (it
+needs the permission `ha:manage`). The dialog says what will happen, then:
+
+- a guest without snapshots of its own needs one confirmation;
+- a guest with snapshots: the dialog lists them by the names you gave them.
+  The move destroys them, so you type the guest's name to confirm. A
+  snapshot made with `zfs` by hand is listed by its ZFS name.
+
+While the guest moves, a notice at the top of the page shows the steps, the
+present one with its message, and **Abort the move** for as long as an abort
+is possible. Buttons whose action would be refused are off. Stop and Force
+stop stay, but a guest that ran when the move began is started again all the
+same.
+
+The page follows the guest: when it has arrived, the page shows its new
+node, without a reload, and says "… is on … now". For a moment before that
+the new node does not serve the guest yet, and the page says that it is
+being activated there.
+
+After a move the card says that there is no ready replica yet, until the old
+node has turned its copy into the replica (about half a minute). If it takes
+longer than three minutes, the card points to that node's health. The API
+records no time for the last move, so the card does not say when it was.
+
 ## While a guest moves
 
 - Starting, changing, snapshotting, backing up, restoring or deleting the
@@ -170,7 +197,8 @@ since (your own start or stop, or a start that was interrupted): then the
 guest is left as it is, and you start it.
 
 `move show` prints the last move: `completed`, or `aborted` with why:
-`operator`, `restarted` (skep-api started again), `stalled` (ten
+`operator`, `restarted` (skep-api started again), `marking` (the
+guest's node did not see the move begin), `stalled` (ten
 minutes without progress), `leave_refused`, `copy_failed`,
 `stop_failed`, `full_copy` (the last copy would have been a full copy),
 `base_mismatch`, `confirm_failed`, `activation_refused` (the target can
