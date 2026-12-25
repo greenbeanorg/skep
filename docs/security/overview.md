@@ -1,16 +1,26 @@
 # Security overview
 
-This document describes the security posture of Skep 0.1.0 as of
-Milestone 5. It states plainly what is and is not protected.
+This document describes the security posture of Skep on `main`, the 0.3
+development line. It states plainly what is and is not protected. The
+latest release is 0.2.0; replication, guest backups and planned moves
+([ADR 0014](../decisions/0014-ha-and-backup.md)) are on `main` only.
 
 ## Status
 
-Milestone 4 ([ADR 0006](../decisions/0006-api-split-authentication-tls.md))
-is done: the split into two processes, TLS, accounts, sessions, and
-permission checks. Milestone 5 ([ADR 0008](../decisions/0008-web-ui.md))
-adds the web interface, a client of the API with no privileged path of
-its own. One endpoint acts on the node: cancelling a task. Nothing in the
-API creates or changes host resources yet.
+Skep is a pre-release, not for production. It has run on FreeBSD only on
+lab virtual machines nested under KVM, and neither the agent nor
+`skep-cluster` has had an external security review.
+
+**The API changes the host.** Through it, a user with the permission
+creates, starts, stops and deletes virtual machines and jails, their disks
+and snapshots, and jail templates; on `main` also backups, restores,
+replicas and planned moves. The unprivileged `skep-api` authenticates and
+authorizes the request, and the root `skep-agent` carries it out
+([the privilege boundary](#the-privilege-boundary),
+[host operations and confinement](#host-operations-and-confinement-milestone-6)).
+A third service, `skep-cluster`, is unprivileged and holds the cluster's
+state. The web interface is a client of the API with no privileged path of
+its own.
 
 `skep-api` listens on `127.0.0.1:8443` by default. Opening it to a network
 is an explicit change of `listen_address`.
@@ -116,11 +126,15 @@ session and permissions, audited like any other client's.
 
 ## What else is enforced
 
-**No command execution from input.** No API input reaches a command line.
-The only external commands are `zpool list -H -p -o ...` and
-`qemu-* --version`, with fixed argument lists, run through `exec.Command`
-without a shell, with a fixed minimal environment, no stdin, a timeout, and a
-cap on captured output.
+**No arbitrary command execution.** No operation takes a command or a shell
+string. The agent does run external programs (`zfs`, `ifconfig`, `jail`,
+`bhyve`, `pkg` and others): each by a fixed absolute path with an explicit
+argument list and no shell. A value from a request is checked as a typed
+value before it becomes an argument
+([host operations](#host-operations-and-confinement-milestone-6)). Discovery
+runs only `zpool list -H -p -o ...` and `qemu-* --version`, with fixed
+arguments, a fixed minimal environment, no stdin, a timeout, and a cap on
+captured output.
 
 **Binaries are not resolved through `$PATH`.** Discovery looks for
 executables in a fixed list of system directories, so the environment of a
@@ -173,8 +187,8 @@ agent starts itself, and the authenticated user for a request that came
 through the API.
 
 **Task control.** Tasks can be listed, read, and, with `task:cancel`,
-cancelled. They cannot be submitted over the API; submission arrives with
-the first operation that needs it.
+cancelled. A task starts only through a typed operation with its own
+permission, for example starting a VM; no route submits a task of any type.
 
 **Task content.** Task payloads are not returned by the API. Results,
 errors, and events are, so handlers must not put secrets in them. Unexpected
@@ -188,13 +202,14 @@ and a request body limit are set. Responses carry `X-Content-Type-Options: nosni
 
 - **One role per user, global scope.** A role is a set of
   `resource:action` permission strings, declared in one file
-  (`internal/auth/permissions.go`). This milestone defines
-  `system:read`, `node:read`, `task:read`, `task:cancel`, `user:read`,
-  `user:manage`, `role:read`, and `audit:read`.
+  (`internal/auth/permissions.go`). They cover the node, tasks, users,
+  roles, the audit log, VMs, storage, jails, the cluster, HA and backups.
 - **Built-in roles**, created by migration: `admin` (stored as `*`: every
-  permission, including later ones), `operator` (all reads plus
-  operational actions, never `user:manage`), `viewer` (reads, without
-  `user:read` and `audit:read`). Roles cannot be edited in this release.
+  permission, including later ones), `operator` (all reads, and the full VM
+  and jail lifecycle with snapshots and the VM console), `viewer` (reads,
+  without `user:read` and `audit:read`). Only `admin` has `user:manage`,
+  `storage:write` (building and deleting jail templates),
+  `cluster:manage`, `ha:manage` and `backup:manage`. Roles cannot be edited in this release.
 - **Deny by default, in one place.** Every route is declared in one table
   with the permission it requires, and one function enforces it. A route
   with a missing or unknown requirement is refused for everyone, the
@@ -221,7 +236,8 @@ and a request body limit are set. Responses carry `X-Content-Type-Options: nosni
   The first administrator is created with `skep-api admin create` on the
   host. The command opens `api.db` directly, so it runs as the service
   account: started as root it gives up root first, and as any other user
-  it fails on file permissions. There is no first-run page and no setup
+  it fails on file permissions. The new user is written through
+  `skep-cluster`, which must be running with quorum. There is no first-run page and no setup
   token.
 - **Passwords are never accepted as an argument or from the environment.**
   They are read from the terminal with echo off, or from standard input
@@ -337,10 +353,12 @@ implemented:
   with 400 before any handler runs, reads included. The agent records the
   actor and the verified peer UID. It cannot verify the actor and makes no
   authorization decision from it; that is the API's job.
-- The internal API carries the read operations, task cancellation, and
-  the VM operations (create, update, delete, the power actions, the
-  console). Every one is a typed request that becomes a task, or, for the
-  console, a byte stream to one VM. There is no operation that takes a
+- The internal API is a closed list of typed operations: reads, task
+  cancellation, VMs, jails, storage and templates, maintenance and the
+  drain, and on `main` replication, backups and moves
+  ([the whole list](../architecture/overview.md#the-internal-apis-operations-step-8d-1)).
+  Work on the host becomes a task; the VM console and the replica streams
+  are byte streams to one guest. There is no operation that takes a
   command, a path, or a shell string.
 - **Every operation names its callers** (step 8d-1): one table
   (`internalapi.Operations`) says whether root and the API account may
@@ -429,8 +447,8 @@ procedure in [Joining hosts into a cluster](../administration/cluster.md).
   again to the end.
 - **Its socket admits root and `skep` only,** by kernel peer credentials
   on top of file permissions, and each operation names which of the two
-  may call it. `admit`, `admit --withdraw` and `remove` are root-only in
-  this step.
+  may call it. Since step 8c-2 `admit`, `admit --withdraw` and `remove` are
+  open to `skep-api` too, for users with `cluster:manage`.
 - **The guest inventory** (step 8d-1): `guests-write` is open to the API
   account only, and its request has no owner field: the owner of an entry
   is this node, or, for a write a member passes to the leader, the node of
@@ -521,9 +539,24 @@ procedure in [Joining hosts into a cluster](../administration/cluster.md).
   it can read and write the replicas of the guests its node owns or is
   the target of, ask the target of a guest its node owns to discard that
   replica, set or turn off the replication of its node's guests,
-  and say a replica on its node is ready when it is not (activation, in a
-  later release, must check the replica itself). It can reach no other
-  guest and no user route with a node envelope.
+  and say a replica on its node is ready when it is not. It can reach no
+  other guest and no user route with a node envelope.
+
+- **Backups and planned moves (`main` only; ADR 0014 amendments 5 to 9).**
+  Backup files hold the guests' disks unencrypted, and the daily copy of
+  Skep's own state holds every user's password hash: both are only as safe
+  as the backup directory (`root`, `0700`). **What a compromised `skep-api`
+  can do grows:** for the guests its node owns it can fill the backup
+  directory, restore a backup as a new guest or over a stopped one, remove a
+  guest's older backups through "keep N", discard a set-aside copy, and move
+  a guest to its replication target, or hand it over without the last copy,
+  which loses the changes since the copy before. It cannot name a path
+  outside the backup directory.
+- **Open until 0.3 is released:** a compromised `skep-api` can ask its own
+  agent to activate a ready replica although no move is under way, because
+  the agent checks its own records and not the cluster's state. The guest
+  could then be started on two nodes. Closing it is planned before the 0.3
+  release (ADR 0014 amendment 9, section 5; [backlog](../backlog.md)).
 
 **Trust between nodes: pinned keys.** There is no cluster CA. Each node
 generates its own key; the replicated membership stores the SHA-256 of
@@ -580,7 +613,7 @@ cluster is **one trust domain for Skep-managed resources**:
 
 - **Root on one node** has that node's cluster key and a full copy of the
   replicated store. It can propose any entry and, as a voter, become
-  leader. Once users are replicated (step 8c) and requests forwarded (8e),
+  leader. With users replicated (step 8c) and requests forwarded (8e),
   that means creating an administrator, changing roles, editing the guest
   inventory, and through them controlling Skep-managed guests, volumes and
   jails on **every** node, including reading and changing the guests'
@@ -700,11 +733,8 @@ broken audit stops the service, which prints the way out (move it aside,
 keep it, begin a new one).
 
 **Clock health.** Each node measures the other members' clock offsets
-and warns (5 s) or reports critical (15 s); nothing is refused because
-of a clock until forwarding (8e).
-
-**Not built yet:** replicated users (8c), forwarding (8e), skep-api's
-node-to-node key.
+and warns (5 s) or reports critical (15 s). A request is not forwarded to
+a node whose clock is more than 15 s away.
 
 **The cluster-store backup (step 8f-1).** `skep-cluster db backup` and the
 socket operation `backup` are root's alone: the copy holds every user's
@@ -720,7 +750,7 @@ such.
 
 ## Host operations and confinement (Milestone 6)
 
-The agent changes the host for the first time in Milestone 6
+The agent has changed the host since Milestone 6
 ([ADR 0009](../decisions/0009-first-vm-bhyve.md)). How that is bounded:
 
 - **One package holds every privileged call** (`internal/hostops`): ZFS,
@@ -1132,8 +1162,8 @@ rules of [ADR 0012](../decisions/0012-installer.md) Decision 2:
   asks. Its path checks refuse anything else. It is refused while a Skep
   guest runs, and when a guest dataset's ZFS key file is under
   `/var/db/skep` (Skep itself keeps no ZFS key).
-- The package's scripts set a fixed `PATH`, only create the account
-  (fixed UID/GID 409), and **warn** while Skep guests run when the
+- The package's scripts set a fixed `PATH`, only create the two
+  accounts (`skep`, UID/GID 409, and `skep-cluster`, 410), and **warn** while Skep guests run when the
   package is deleted. They do not prevent the deletion: pkg 2.9.2 deletes
   the files although the pre-deinstall script fails. The guard against
   removing Skep under running guests is `skep-setup remove`, which
@@ -1171,9 +1201,8 @@ is why the scripts now only warn.
 
 ## Reporting a vulnerability
 
-Skep is pre-release software with no deployed users. Until a security
-contact is published, report issues privately to the repository owner rather
-than in a public issue.
+Report it privately, as [SECURITY.md](../../SECURITY.md) describes, not in
+a public issue.
 
 ## The agent's start check
 

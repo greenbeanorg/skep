@@ -2,7 +2,7 @@
 
 ## Status
 
-Skep 0.1 is a single-host preview, validated only on lab virtual machines
+Skep 0.2 is a cluster preview, validated only on lab virtual machines
 nested under KVM. It is not for production use. `skep-agent` runs as root,
 and the boundary between it and `skep-api` has had no external security
 review. The [README](README.md) status note and the
