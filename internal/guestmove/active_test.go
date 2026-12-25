@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -377,11 +378,17 @@ func TestAbortOutlivedByAStop(t *testing.T) {
 	t.Run("a later task before the first look", func(t *testing.T) {
 		w := vmScenario(t)
 		forced := make(chan struct{})
+		var once sync.Once
 		w.afterCancel = func(a modelAgent) {
-			defer close(forced)
-			if _, err := a.act(context.Background(), w.kind, w.guest, models.TaskVMForceStop, false); err != nil {
-				t.Errorf("the operator's force-stop: %v", err)
-			}
+			// A second cancel is possible: the mover's look at the agent's
+			// rows can have read the row just before the first deleted it.
+			// It finds no row; the operator stops the VM once.
+			once.Do(func() {
+				defer close(forced)
+				if _, err := a.act(context.Background(), w.kind, w.guest, models.TaskVMForceStop, false); err != nil {
+					t.Errorf("the operator's force-stop: %v", err)
+				}
+			})
 		}
 		w.stopTakes, w.stopLimit = time.Hour, time.Minute
 		w.startMovers(t)
