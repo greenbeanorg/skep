@@ -103,8 +103,9 @@
   only in state `stopped`, the agent refuses the last copy of an active
   guest, a start owed after an abort waits for a stop that is still going on,
   and a VM's stop that the agent's restart interrupted is asked again.
-- **Amendment 11 (2026-12-25)** is **Proposed**: step 9b-1b, a planned move
-  in the web interface, five small faults of the mover, and what the kill
+- **Amendment 11 (2026-12-25)** is **Accepted** (Andy, 2026-12-25, by
+  sending the prompt of its merge run): step 9b-1b, a planned move in the
+  web interface, five small faults of the mover, and what the kill
   loop and the moves without quorum showed on the lab.
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
@@ -4580,10 +4581,10 @@ The model test has the condition that the move forces no VM off before a
 graceful stop had its full time (or was interrupted four times). It found
 the fault in 11 of 2,000 seeds before the fix.
 
-## Amendment 11 (2026-12-25, Proposed)
+## Amendment 11 (2026-12-25, Accepted)
 
-**Status: Proposed.** It adds the second half of step 9b-1. No decision of
-Part A, C1 to C14 or amendments 1 to 10 changes. No entry type, apply rule,
+**Status: Accepted** (Andy, 2026-12-25, by sending the prompt of its merge
+run). It adds the second half of step 9b-1. No decision of Part A, C1 to C14 or amendments 1 to 10 changes. No entry type, apply rule,
 migration, gate rule, route, message between nodes or order of an abort
 does either.
 
