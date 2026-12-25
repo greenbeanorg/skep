@@ -262,3 +262,79 @@ jobs:
               exit 1
             fi
           done
+
+  # The real package, made by pkg create on FreeBSD 15.1 (ZFS root) in a
+  # virtual machine of this runner, installed, started as a single host and
+  # removed: scripts/ci-freebsd-smoke.sh, step by step. It starts no guest,
+  # has one node, and upgrades nothing: runtime behaviour is validated on
+  # the lab hosts, not here.
+  freebsd:
+    name: Package and smoke test on FreeBSD
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      # The workspace is copied into the VM: no token in .git/config.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: web/.node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Stage the package
+        run: |
+          make web-install
+          make stage
+
+      - name: Compile the FreeBSD-only tests
+        run: make freebsd-tests
+
+      # The whole workspace is copied into the VM and back.
+      - name: Leave out what the VM does not need
+        run: rm -rf web/node_modules
+
+      # A third-party action, pinned to the commit of tag v1.6.1. The
+      # release must be named: its default is another one.
+      - name: Package, install, start, check and remove on FreeBSD 15.1
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
+        with:
+          release: "15.1-zfs"
+          run: sh scripts/ci-freebsd-smoke.sh
+
+      # For a pull request the checkout is its merge commit, and that is
+      # what the binaries carry; the file is named after the PR's head.
+      - name: Say what the package is
+        id: package
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          short="$(printf '%.7s' "$HEAD_SHA")"
+          built="$(printf '%.7s' "$GITHUB_SHA")"
+          {
+            echo "An unsigned test build of commit $short by CI, not a release."
+            if [ "$built" = "$short" ]; then
+              echo "Its programs carry commit $built."
+            else
+              echo "Its programs carry commit $built, the merge of $short into the pull request's base."
+            fi
+          } > dist/ci-smoke/README.txt
+          (cd dist/ci-smoke && sha256sum -c ./*.sha256)
+          cat dist/ci-smoke/README.txt
+          echo "short=$short" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: skep-freebsd-unsigned-${{ steps.package.outputs.short }}
+          path: dist/ci-smoke/
+          if-no-files-found: error
+          retention-days: 7
