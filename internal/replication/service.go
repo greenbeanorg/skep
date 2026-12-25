@@ -83,10 +83,12 @@ type Options struct {
 }
 
 // MoveRows is what replication asks of a move (D15, D20): whether a guest
-// has a move row, and the base of a move's copy.
+// has a move row, the base of a move's copy, and whether the guest is
+// stopped, as its last copy needs it (amendment 10).
 type MoveRows interface {
 	HasRow(ctx context.Context, guestID string) (bool, error)
 	SetBase(ctx context.Context, guestID, moveID string, base models.ReplicaBase) error
+	CheckStopped(ctx context.Context, kind, guestID string) error
 }
 
 // SetMoves sets the move rows after New (the move service is made from

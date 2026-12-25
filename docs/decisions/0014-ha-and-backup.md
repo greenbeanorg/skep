@@ -98,6 +98,11 @@
   `guest.to_replica`, the mover in `skep-api`, the move routes and
   `skepctl vm|jail move`, from the step's fixed decisions D1 to D40. It
   is merged only once Andy has accepted it.
+- **Amendment 10 (2026-12-24)** is **Accepted** (Andy, 2026-12-25, by
+  sending the prompt of its merge run): a guest counts as stopped for a move
+  only in state `stopped`, the agent refuses the last copy of an active
+  guest, a start owed after an abort waits for a stop that is still going on,
+  and a VM's stop that the agent's restart interrupted is asked again.
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
   (code, documents, library; cited "probe facts X.n"),
@@ -4460,3 +4465,113 @@ node owns it. Two exceptions remain and are counted: the operator deleted
 it, or `skep-api` stopped when a later task than the cancel was the
 guest's newest (F5 leaves such a guest alone; an interrupted start is such
 a task).
+
+## Amendment 10 (2026-12-24, Accepted)
+
+**Status: Accepted** (Andy, 2026-12-25, by sending the prompt of its merge
+run). It corrects a fault of amendment 9 as built. No
+decision of Part A, C1 to C14 or amendments 1 to 9 changes, and no entry
+type, apply rule, migration, gate rule or order of an abort does.
+
+### 1. The fault
+
+A planned move could leave the guest running on both nodes. The mover asked
+whether the guest was in state `running` and took every other state for
+stopped. A guest that is `stopping` or `starting`, a VM in `failed` with a
+live instance, or one in state `unknown` can still run and write. The mover
+then made no stop, took the last copy of a live guest, and changed the
+owner; the target started its copy. Nothing after that looked at the guest
+until `guest.to_replica`, which refused it when it was too late.
+
+An operator reached it with ordinary commands:
+
+- **a VM whose stop had timed out,** then moved. Such a VM stays `stopping`
+  with its bhyve alive. Both copies ran, without end, and the API could no
+  longer stop the old one: a guest's actions go to its owner;
+- **a stop asked while the move copied the guest,** which the agent accepts.
+  Both copies ran for as long as the shutdown outlasted the last copy, and
+  what the guest wrote in that time was lost.
+
+It was found by reading and shown in the model test, not seen on a host.
+The model had missed it because its agent knew only "runs" and "stopped".
+
+### 2. The fix
+
+- **The mover** reads the guest's state. Before the last copy only `stopped`
+  counts as stopped; every other state, one it does not know included, is
+  active. It waits for a stop already under way (ten minutes at most), then
+  stops the guest, then forces a VM off. If the guest is still not stopped,
+  the move aborts before `guest.owner` (`stop_failed`, or `stalled` when the
+  ten minutes ran out). This is about a stop begun once the guest is marked
+  as leaving. While a stop task still runs when the move begins,
+  `guest.leave` is refused as before and the move aborts (`leave_refused`);
+  the guest is left stopped, as the operator asked.
+- **The agent** refuses the last copy by itself. The request for it carries
+  `last_copy`, from `skep-api` to its own agent only; no message between
+  nodes changes. Before the snapshot the agent looks at the host, as
+  `guest.to_replica` does, and answers `move_refused`, reason `running`, if
+  the guest is active; the move aborts (`copy_failed`). A guest with a
+  `leaving` row cannot be started, so it stays stopped from there. The copy
+  made while the guest runs is not affected.
+- **A start owed after an abort** waits for a stop that is still going on.
+  An abort during a VM's shutdown, with the agent stopped in between, found
+  the VM still active, owed it no start, and left it down when it powered
+  off. `guest.leave.cancel` now answers `start_due` also for a guest that
+  ran before, is active, and whose `desired_state` is `stopped`, and says
+  `stopping` with it. The mover
+  waits until it has stopped, ten minutes at most, and only while that
+  cancel is the newest task on the guest; then it starts it. A guest that
+  still runs after that is left running, and this is logged. A jail did not
+  have this fault: the agent finishes an interrupted stop before it answers.
+
+### 3. What this does not cover
+
+A compromised `skep-api` can leave `last_copy` out: the agent's refusal
+guards against a mover that is wrong, not one that lies. What such a
+`skep-api` can do is in amendment 9, section 5.
+
+### 4. Tests
+
+The fake agents now report the real agent's states: a VM's shutdown goes on
+after its task has timed out or the agent has died, and a VM can ignore the
+request. The model test (D39) gained those states, an operator's stop at any
+moment of a move, and the condition that the guest is never active on two
+nodes, nor on the old one once the owner has changed.
+`TestMoveModelWithoutTheFix` takes the fix out again: without either half
+the model finds the fault, and each half alone keeps it away.
+
+**On FreeBSD (2026-12-25, build 2bb6841, three lab hosts).** The hosts
+themselves were read about four times a second. In no case was the guest
+active on two nodes, or on the old one once the owner had changed. A jail
+whose operator's stop outlasted the copy by 12 s was waited for, and only
+then copied a last time. A VM frozen with SIGSTOP, left `stopping` by a stop
+that had timed out, got the move's 90 s and was then forced off in 5 s. It
+was gone from the old node 1.0 s before the owner changed. A move begun while
+a stop ran aborted `leave_refused`, and the jail stayed stopped. The agent
+killed with `kill -9` during a VM's shutdown was back after about 5 s; the
+guest was asked again and shut down by itself, with no force-stop (section
+5). The faults themselves were not reproduced on a build without the fix.
+Each case ran once:
+[9b1b-active-2bb6841-20261225.md](../../tests/integration/replication/results/9b1b-active-2bb6841-20261225.md).
+
+### 5. The agent restarts while a VM shuts down
+
+A VM's shutdown outlives the agent, but the stop task that waits for it
+does not: it ends `interrupted`. The mover took that for a stop that had
+failed and forced the VM off at once, although the guest had had only part
+of its time. Its disk was then copied as after a power cut. No second copy
+ran. The fault is older than this amendment.
+
+- **The same graceful stop is submitted again, with its full time,** when
+  the guest is not stopped yet. It makes no difference whether the agent
+  died or was restarted in order.
+- This happens at most three times in one move, and not once the step's ten
+  minutes are over. After that the VM is forced off as before.
+- Every other failed stop goes on as before, and so does a jail's: the agent
+  finishes an interrupted jail stop before it answers.
+- The guest gets one power-button request in all: a VM's runner does not
+  pass on a second one. The new stop gives the shutdown time.
+
+The model test has the condition that the move forces no VM off before a
+graceful stop had its full time (or was interrupted four times). It found
+the fault in 11 of 2,000 seeds before the fix.

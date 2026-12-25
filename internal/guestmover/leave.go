@@ -256,7 +256,7 @@ func (r *run) forward(rctx, ctx context.Context) error {
 	// 4: a copy while it runs.
 	if r.wasRunning {
 		r.set(models.MoveStepCopying, "copying the guest while it runs")
-		if _, err := r.copy(ctx); err != nil {
+		if _, err := r.copy(ctx, false); err != nil {
 			return r.why("copy_failed", err)
 		}
 	}
@@ -267,7 +267,7 @@ func (r *run) forward(rctx, ctx context.Context) error {
 	}
 	// 6: the last copy, an increment.
 	r.set(models.MoveStepLastCopy, "copying the stopped guest a last time")
-	res, err := r.copy(ctx)
+	res, err := r.copy(ctx, true)
 	if err != nil {
 		return r.why("copy_failed", err)
 	}
@@ -348,10 +348,10 @@ func (r *run) taskDetail(ctx context.Context, submit func(context.Context) (mode
 	}
 }
 
-func (r *run) copy(ctx context.Context) (models.ReplicateResult, error) {
+func (r *run) copy(ctx context.Context, last bool) (models.ReplicateResult, error) {
 	var res models.ReplicateResult
 	d, err := r.taskDetail(ctx, func(c context.Context) (models.Task, error) {
-		return r.m.o.Relay.RunMove(c, r.kind, r.guestID, r.moveID)
+		return r.m.o.Relay.RunMove(c, r.kind, r.guestID, r.moveID, last)
 	})
 	if err != nil {
 		return res, err
@@ -359,28 +359,77 @@ func (r *run) copy(ctx context.Context) (models.ReplicateResult, error) {
 	return res, result(d, &res)
 }
 
+// stopAgain is how often one move asks a VM again to shut down after the
+// agent's restart interrupted the stop (amendment 10, section 5).
+const stopAgain = 3
+
+// stop is D23 step 5: the guest must be in state stopped, and nothing else
+// counts (amendment 10). A stop already under way is waited for; then the
+// guest is stopped, and a VM that does not stop is forced off. A VM's
+// shutdown outlives the agent: a stop that the agent's restart interrupted
+// is asked again with its full time, not followed by the force-stop.
 func (r *run) stop(ctx context.Context) error {
 	m := r.m
-	_, running, err := m.o.Agent.Guest(ctx, r.kind, r.guestID)
-	if err != nil {
-		return err
+	until := m.o.Now().Add(m.o.StallAfter)
+	ways := []bool{false}
+	if r.kind == "vm" {
+		ways = append(ways, true)
 	}
-	if running {
-		err = r.task(ctx, func(c context.Context) (models.Task, error) { return m.o.Agent.Stop(c, r.kind, r.guestID, false) })
-		if err != nil && r.kind == "vm" && ctx.Err() == nil {
-			r.say("the guest did not shut down in time; forcing it off")
-			err = r.task(ctx, func(c context.Context) (models.Task, error) { return m.o.Agent.Stop(c, r.kind, r.guestID, true) })
+	var last error
+	again := 0
+	for _, force := range ways {
+		for {
+			if stopped, err := r.stopped(ctx); err != nil || stopped {
+				return err
+			}
+			if force {
+				r.say("the guest did not shut down in time; forcing it off")
+			}
+			var d models.TaskDetail
+			d, last = r.taskDetail(ctx, func(c context.Context) (models.Task, error) { return m.o.Agent.Stop(c, r.kind, r.guestID, force) })
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if r.kind == "vm" && !force && d.Status == models.TaskInterrupted && again < stopAgain && m.o.Now().Before(until) {
+				again++
+				r.say("the agent restarted while the guest was shutting down; asking the guest again")
+				continue
+			}
+			_, busy, _ := passing(last)
+			if busy == "" {
+				break
+			}
+			r.say("waiting for the guest's task to end")
+			if err := m.pause(ctx, busy, until); err != nil {
+				return err
+			}
 		}
-		if err != nil {
+	}
+	// A guest that has just stopped is refused a stop as not running before
+	// its state says stopped: the agent looks at a VM every watch_interval
+	// (a minute at most), and a jail's stop clears up first.
+	record := m.o.Now().Add(min(m.o.StallAfter, 90*time.Second))
+	for {
+		if stopped, err := r.stopped(ctx); err != nil || stopped {
+			return err
+		}
+		var me *models.Error
+		if !errors.As(last, &me) || (me.Code != models.CodeVMNotRunning && me.Code != models.CodeContainerNotRunning) || m.o.Now().After(record) {
+			break
+		}
+		if err := sleep(ctx, min(m.o.RetryEvery, 2*time.Second)); err != nil {
 			return err
 		}
 	}
-	if _, running, err = m.o.Agent.Guest(ctx, r.kind, r.guestID); err != nil {
-		return err
-	} else if running {
-		return errors.New("the guest still runs after its stop")
+	if last == nil {
+		last = errors.New("the guest is not stopped after its stop")
 	}
-	return nil
+	return last
+}
+
+func (r *run) stopped(ctx context.Context) (bool, error) {
+	_, state, err := r.m.o.Agent.Guest(ctx, r.kind, r.guestID)
+	return err == nil && state == stateStopped, err
 }
 
 // changeOwner is D23 step 8: guest.owner, repeated with the same op ID
@@ -550,8 +599,9 @@ func (r *run) abortRest(ctx context.Context) {
 }
 
 // giveBack cancels the leave row and starts the guest when the cancel says
-// that it ran before and is stopped (D25 steps 3 and 4, D27). A cancel the
-// guest's stop refuses is asked again when that has ended (review fix F6).
+// that it ran before and is stopped, or is stopping (D25 steps 3 and 4,
+// D27). A cancel the guest's stop refuses is asked again when that has
+// ended (review fix F6).
 func (m *Mover) giveBack(ctx context.Context, kind, guestID, moveID, clusterID string, wasRunning bool, say func(string)) {
 	req := models.GuestMoveRequest{Kind: kind, GuestID: guestID, MoveID: moveID, ClusterID: clusterID}
 	var res models.GuestMoveResult
@@ -585,7 +635,7 @@ func (m *Mover) giveBack(ctx context.Context, kind, guestID, moveID, clusterID s
 	m.setProblem(guestID, "")
 	// No row was left: an earlier cancel, whose answer was lost, says it.
 	if res.StartDue || (!res.Changed && wasRunning && m.waitOwed(ctx, kind, guestID, moveID, wasRunning)) {
-		m.startAgain(ctx, kind, guestID, moveID, say)
+		m.startAgain(ctx, kind, guestID, moveID, wasRunning, res.Stopping || !res.StartDue, say)
 	}
 }
 

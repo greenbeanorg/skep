@@ -31,6 +31,8 @@ type prepared struct {
 	guest  haapi.Guest
 	target peerapi.Peer
 	moveID string
+	// lastCopy is set for a move's last copy.
+	lastCopy bool
 }
 
 // check is D11's step 1: every condition, before anything changes.
@@ -225,8 +227,9 @@ func (s *Service) start(ctx context.Context, pre prepared, kind, guestID string)
 // the move under way, then a copy that must be an increment onto the
 // target's ready replica; it carries the move ID to the agent, which
 // records the copy's base in the move row. It waits for a run of the guest
-// going here first (a scheduled copy under way).
-func (s *Service) RunMove(ctx context.Context, kind, guestID, moveID string) (models.Task, error) {
+// going here first (a scheduled copy under way). last says to the agent
+// that this is the move's last copy.
+func (s *Service) RunMove(ctx context.Context, kind, guestID, moveID string, last bool) (models.Task, error) {
 	for {
 		if err := s.reserve(guestID); err == nil {
 			break
@@ -249,7 +252,7 @@ func (s *Service) RunMove(ctx context.Context, kind, guestID, moveID string) (mo
 		case r.State != models.ReplicaReady || r.Base == nil:
 			err = refused(models.ReasonFullCopyNeeded, "the target has no ready replica: the move's copy would be a full copy")
 		default:
-			pre.moveID = moveID
+			pre.moveID, pre.lastCopy = moveID, last
 			t, err = s.submit(ctx, pre, kind, guestID, r)
 		}
 	}
@@ -275,7 +278,7 @@ func (s *Service) submit(ctx context.Context, pre prepared, kind, guestID string
 		// converted its copy. Wait; never a full copy because of it.
 		return models.Task{}, refused(models.ReasonConverting, "the target still holds the guest it is turning into a replica")
 	}
-	req := models.ReplicateRequest{Kind: kind, GuestID: guestID, MoveID: pre.moveID}
+	req := models.ReplicateRequest{Kind: kind, GuestID: guestID, MoveID: pre.moveID, LastCopy: pre.lastCopy}
 	if r.State == models.ReplicaReady && r.Base != nil {
 		req.Base = r.Base
 	}

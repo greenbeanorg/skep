@@ -35,8 +35,10 @@ type Agent interface {
 	Task(ctx context.Context, id string) (models.TaskDetail, error)
 	// Tasks is a page of the agent's tasks, the newest first.
 	Tasks(ctx context.Context, opts models.TaskListOptions) (models.TaskList, error)
-	// Guest reports whether the agent holds the guest and whether it runs.
-	Guest(ctx context.Context, kind, id string) (exists, running bool, err error)
+	// Guest reports whether the agent holds the guest, and its state (the
+	// agent's own word: stateStopped, stateRunning, starting, stopping,
+	// failed, unknown).
+	Guest(ctx context.Context, kind, id string) (exists bool, state string, err error)
 	// Start and Stop submit a guest's start, stop or (a VM's) force-stop.
 	Start(ctx context.Context, kind, id string) (models.Task, error)
 	Stop(ctx context.Context, kind, id string, force bool) (models.Task, error)
@@ -44,10 +46,21 @@ type Agent interface {
 	NextMode(ctx context.Context, kind, id string, base *models.ReplicaBase) (string, error)
 }
 
+// The states the mover names, the same words for a VM and a jail. A
+// guest is stopped only in stateStopped: in every other state, stopping and
+// one not known here included, it may still run and write (amendment 10).
+const (
+	stateStopped  = models.VMStopped
+	stateRunning  = models.VMRunning
+	stateStopping = models.VMStopping
+)
+
 // Relay is replication between nodes (replrelay.Service): the move's
 // copies and what it asks the target.
 type Relay interface {
-	RunMove(ctx context.Context, kind, guestID, moveID string) (models.Task, error)
+	// RunMove is a copy of the move; last says that it is the last one,
+	// which the agent refuses unless the guest is stopped.
+	RunMove(ctx context.Context, kind, guestID, moveID string, last bool) (models.Task, error)
 	// Running is the task ID of a copy of the guest going here, or "".
 	Running(guestID string) string
 	// TargetReplica asks node to for its replica of the guest.

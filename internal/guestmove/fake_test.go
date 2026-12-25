@@ -396,14 +396,42 @@ func (f *fakeDisk) ops() hostops.Ops {
 }
 
 // fakeGuests is a node's guest rows (Guests and Rows): the transaction
-// writes them when it commits.
+// writes them when it commits. running is the host's truth, as guestActive
+// reads it: bhyve or the jail is alive. state is the state the agent has
+// recorded, which can be any of the real ones while the guest is alive;
+// without an entry it is running or stopped, by running. desired is
+// desired_state.
 type fakeGuests struct {
 	mu      sync.Mutex
 	vms     map[string]models.VM
 	cts     map[string]models.Container
 	running map[string]bool
+	state   map[string]string
+	desired map[string]string
 	db      *sql.DB
 	fail    string
+}
+
+// observed is the guest's recorded state; the caller holds g.mu.
+func (g *fakeGuests) observed(id string) string {
+	switch {
+	case g.state[id] != "":
+		return g.state[id]
+	case g.running[id]:
+		return models.VMRunning
+	}
+	return models.VMStopped
+}
+
+// set records what the host shows and what was asked; an empty state or
+// desired leaves that to running, or as it is.
+func (g *fakeGuests) set(id string, active bool, state, desired string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.running[id], g.state[id] = active, state
+	if desired != "" {
+		g.desired[id] = desired
+	}
 }
 
 func (g *fakeGuests) VM(_ context.Context, id string) (models.VM, error) {
@@ -413,6 +441,7 @@ func (g *fakeGuests) VM(_ context.Context, id string) (models.VM, error) {
 	if !ok {
 		return v, models.ErrNotFound
 	}
+	v.Observed.State, v.DesiredState = g.observed(id), g.desired[id]
 	return v, nil
 }
 
@@ -423,6 +452,7 @@ func (g *fakeGuests) Container(_ context.Context, id string) (models.Container, 
 	if !ok {
 		return c, models.ErrNotFound
 	}
+	c.State, c.DesiredState = g.observed(id), g.desired[id]
 	return c, nil
 }
 
@@ -580,7 +610,8 @@ func nodeOn(t *testing.T, name string, db *sql.DB) *node {
 		t.Fatal(err)
 	}
 	n := &node{t: t, id: nodeID, db: db, disk: newDisk(t), moves: database.NewMoveStore(db), recs: database.NewReplicaStore(db)}
-	n.guests = &fakeGuests{vms: map[string]models.VM{}, cts: map[string]models.Container{}, running: map[string]bool{}, db: db}
+	n.guests = &fakeGuests{vms: map[string]models.VM{}, cts: map[string]models.Container{}, running: map[string]bool{},
+		state: map[string]string{}, desired: map[string]string{}, db: db}
 	clock := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	n.opts = Options{Ops: n.disk.ops(), Store: n.moves, Replicas: fakeReplicas{ReplicaStore: n.recs, g: n.guests}, Rows: n.guests,
 		Guests: n.guests, NodeID: nodeID, Pool: pool, Bridges: []string{"bridge0"},
