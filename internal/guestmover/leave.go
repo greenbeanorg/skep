@@ -359,9 +359,15 @@ func (r *run) copy(ctx context.Context, last bool) (models.ReplicateResult, erro
 	return res, result(d, &res)
 }
 
+// stopAgain is how often one move asks a VM again to shut down after the
+// agent's restart interrupted the stop (amendment 10, section 5).
+const stopAgain = 3
+
 // stop is D23 step 5: the guest must be in state stopped, and nothing else
 // counts (amendment 10). A stop already under way is waited for; then the
-// guest is stopped, and a VM that does not stop is forced off.
+// guest is stopped, and a VM that does not stop is forced off. A VM's
+// shutdown outlives the agent: a stop that the agent's restart interrupted
+// is asked again with its full time, not followed by the force-stop.
 func (r *run) stop(ctx context.Context) error {
 	m := r.m
 	until := m.o.Now().Add(m.o.StallAfter)
@@ -370,6 +376,7 @@ func (r *run) stop(ctx context.Context) error {
 		ways = append(ways, true)
 	}
 	var last error
+	again := 0
 	for _, force := range ways {
 		for {
 			if stopped, err := r.stopped(ctx); err != nil || stopped {
@@ -378,9 +385,15 @@ func (r *run) stop(ctx context.Context) error {
 			if force {
 				r.say("the guest did not shut down in time; forcing it off")
 			}
-			last = r.task(ctx, func(c context.Context) (models.Task, error) { return m.o.Agent.Stop(c, r.kind, r.guestID, force) })
+			var d models.TaskDetail
+			d, last = r.taskDetail(ctx, func(c context.Context) (models.Task, error) { return m.o.Agent.Stop(c, r.kind, r.guestID, force) })
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if r.kind == "vm" && !force && d.Status == models.TaskInterrupted && again < stopAgain && m.o.Now().Before(until) {
+				again++
+				r.say("the agent restarted while the guest was shutting down; asking the guest again")
+				continue
 			}
 			_, busy, _ := passing(last)
 			if busy == "" {
