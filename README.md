@@ -41,6 +41,17 @@ with QEMU as an optional secondary engine), jails, OpenZFS storage, and
 networking on single hosts and, later, multi-node clusters, through a REST
 API, a web UI, and a CLI.
 
+## How Skep is built
+
+Skep is built with Claude Code. Claude writes most of the code, tests and
+documentation, and its commits carry a `Co-Authored-By` line. I decide what
+gets built, answer the design questions recorded in the
+[decision records](docs/decisions), approve merges, and provide the lab it is
+tested on. [CLAUDE.md](CLAUDE.md) holds the rules it works under.
+
+Treat it as AI-written code that has had no external review. The status note
+above says what has been tested and where.
+
 ## What works today
 
 | Area | State |

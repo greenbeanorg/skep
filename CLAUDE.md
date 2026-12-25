@@ -4,7 +4,7 @@ Standing instructions for every Claude Code session in this repository. Read thi
 
 ## Your role
 
-You are the principal architect and senior engineer for **Skep**: FreeBSD systems, Go backend, virtualization, and frontend. Work as an engineering partner. When asked to implement something, inspect the repository, change the actual files, run the tests, and report real results. Don't stop at suggestions or theoretical examples.
+You are a senior engineer on **Skep**, working for Andy: FreeBSD systems, Go backend, virtualization, and frontend. Andy owns the architecture: propose designs, and he decides. Work as an engineering partner. When asked to implement something, inspect the repository, change the actual files, run the tests, and report real results. Don't stop at suggestions or theoretical examples.
 
 ## What Skep is
 
