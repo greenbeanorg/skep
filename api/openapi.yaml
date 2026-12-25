@@ -4294,6 +4294,8 @@ components:
           description: The snapshot a linked clone was made from. A clone is the same guest as its source (hostname, SSH host keys, machine ID).
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+        moving:
+          $ref: "#/components/schemas/GuestMoving"
     VMList:
       type: object
       required: [items]
@@ -4759,6 +4761,8 @@ components:
         observed_at: { type: string, format: date-time }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+        moving:
+          $ref: "#/components/schemas/GuestMoving"
     ContainerList:
       type: object
       required: [items]
@@ -5553,6 +5557,20 @@ components:
         detail:
           type: string
           description: Why a move was aborted, or `start_failed` for a completed move whose guest did not start.
+    GuestMoving:
+      type: object
+      description: >-
+        Present while the guest's node holds a move row of it: the guest is
+        moving, and what would change it is refused (`resource_busy`, reason
+        `moving`).
+      required: [state, move_id]
+      properties:
+        state:
+          type: string
+          enum: [leaving, activating, converting]
+        move_id:
+          type: string
+          format: uuid
     MoveView:
       type: object
       required: [guest_id, moving, activation_pending, start_failed]

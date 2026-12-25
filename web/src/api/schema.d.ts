@@ -2390,6 +2390,7 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             updated_at: string;
+            moving?: components["schemas"]["GuestMoving"];
         };
         VMList: {
             items: components["schemas"]["VM"][];
@@ -2709,6 +2710,7 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             updated_at: string;
+            moving?: components["schemas"]["GuestMoving"];
         };
         ContainerList: {
             items: components["schemas"]["Container"][];
@@ -3263,6 +3265,13 @@ export interface components {
             result: "completed" | "aborted";
             /** @description Why a move was aborted, or `start_failed` for a completed move whose guest did not start. */
             detail?: string;
+        };
+        /** @description Present while the guest's node holds a move row of it: the guest is moving, and what would change it is refused (`resource_busy`, reason `moving`). */
+        GuestMoving: {
+            /** @enum {string} */
+            state: "leaving" | "activating" | "converting";
+            /** Format: uuid */
+            move_id: string;
         };
         MoveView: {
             guest_id: string;
