@@ -18,6 +18,9 @@ export const MOVE_ACTIVE_MS = 1_000;
 /** How long a page says "being activated" before it shows the ordinary error (D13). */
 export const ACTIVATING_MS = 60_000;
 
+/** How long the page looks every second for a move it started and does not see. */
+export const UNSEEN_MS = 30_000;
+
 /** The words beside everything the agent refuses while the guest moves (D14). */
 export const MOVING_TEXT = "The guest is moving";
 
@@ -112,6 +115,15 @@ export function useGuestMoveState<T extends { moving?: unknown }>(
     if (started !== undefined && v?.last_move?.move_id === started.move_id) setStarted(undefined);
   }, [started, v]);
 
+  // A started move that is not seen any more, for example because another
+  // one ended while the page was hidden, is not waited for longer.
+  const waits = started !== undefined && !underWay(v);
+  useEffect(() => {
+    if (!waits) return;
+    const t = window.setTimeout(() => setStarted(undefined), UNSEEN_MS);
+    return () => window.clearTimeout(t);
+  }, [waits]);
+
   // While the new owner activates the guest it refuses to read it (R4):
   // the last data stays, for a minute at most.
   const refused = isActivating(served.error);
@@ -131,9 +143,11 @@ export function useGuestMoveState<T extends { moving?: unknown }>(
   }, [to, readAt]);
   const newOwner = to ?? (target !== undefined && target.at === readAt ? target.id : undefined);
   const ownerId = newOwner ?? answeredBy;
+  // Counted at the new owner's first good answer: until then it refuses to
+  // read anything of the guest, and the cards keep their last data.
   const [owner, setOwner] = useState<{ id: string | undefined; generation: number }>({ id: undefined, generation: 0 });
-  if (ownerId !== undefined && owner.id !== ownerId) {
-    setOwner({ id: ownerId, generation: owner.id === undefined ? 0 : owner.generation + 1 });
+  if (answeredBy !== undefined && owner.id !== answeredBy) {
+    setOwner({ id: answeredBy, generation: owner.id === undefined ? 0 : owner.generation + 1 });
   }
 
   // The guest answered from another node than before: it has arrived.
@@ -205,6 +219,22 @@ export function useAfterMove(refresh: () => void): void {
     if (was.current && !moving) refresh();
     was.current = moving;
   }, [moving, refresh]);
+}
+
+/** Whether the guest has changed its node since this component appeared: an open dialog then names the wrong nodes (D15). */
+export function useLeftSince(): boolean {
+  const { generation } = useGuestMove();
+  const [at] = useState(generation);
+  return generation !== at;
+}
+
+/** Beside the button of a dialog the guest has moved away from. */
+export function LeftReason({ className }: { className?: string }) {
+  return (
+    <span className={`text-xs text-muted-foreground ${className ?? ""}`} data-testid="left-reason">
+      The guest is on another node now: close this and open it again.
+    </span>
+  );
 }
 
 /** The reason beside what is disabled while the guest moves (D14). */

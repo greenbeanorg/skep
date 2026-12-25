@@ -618,6 +618,9 @@ func (a modelAgent) Guest(_ context.Context, _, id string) (bool, string, error)
 	if a.mn.w.roll(0.05) {
 		return false, "", unavailable
 	}
+	if err := a.mn.silent(); err != nil {
+		return false, "", err
+	}
 	g := a.mn.n.guests
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -878,6 +881,28 @@ func (w *world) stopFate() string {
 		return passingStops[w.rng.Intn(len(passingStops))]
 	}
 	return ""
+}
+
+// silent is the error of a read on A while the next stop would find no agent,
+// or one of another build: such an agent answers nothing at all. The plan is
+// a scenario's, for the time after the copy.
+func (mn *mnode) silent() error {
+	mn.lock.Lock()
+	copied := len(mn.order) > 0 && mn.tasks[mn.order[len(mn.order)-1]].Type == models.TaskGuestReplicate
+	mn.lock.Unlock()
+	mn.w.mu.Lock()
+	defer mn.w.mu.Unlock()
+	if !copied || mn != mn.w.nodes[0] || len(mn.w.stopPlan) == 0 {
+		return nil
+	}
+	how := mn.w.stopPlan[0]
+	if how != "unavailable" && how != "version_mismatch" {
+		return nil
+	}
+	if !mn.w.stopHold {
+		mn.w.stopPlan = mn.w.stopPlan[1:]
+	}
+	return refusals[how]
 }
 
 // startFate is what the next start on a node comes to, "" when it starts.

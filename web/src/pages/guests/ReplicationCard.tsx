@@ -33,7 +33,7 @@ import {
   useGuestOwner,
   utcAndLocal,
 } from "./common";
-import { MOVING_TEXT, MovingReason, useGuestMove } from "./move";
+import { LeftReason, MOVING_TEXT, MovingReason, useGuestMove, useLeftSince } from "./move";
 
 export const DEFAULT_INTERVAL_MIN = 15;
 export const MIN_INTERVAL_MIN = 1;
@@ -83,7 +83,8 @@ export function ReplicationCard({
   const [task, setTask] = useState<Task | undefined>();
   const [taskEnded, setTaskEnded] = useState(false);
   const [result, setResult] = useState<ReplicationSetResult | undefined>();
-  const [dialog, setDialog] = useState<"set" | "off" | undefined>();
+  // The open dialog keeps what it was opened with, also while the guest moves.
+  const [dialog, setDialog] = useState<{ mode: "set" | "off"; current: ReplicationView; ownerId: string | undefined } | undefined>();
 
   const running = Boolean(live.data?.run_task_id) || (task !== undefined && !taskEnded);
   useEffect(() => onActive(running), [running, onActive]);
@@ -128,7 +129,7 @@ export function ReplicationCard({
 
         {manage && v ? (
           <div className="flex flex-wrap items-center gap-2" data-testid="replication-actions">
-            <Button size="sm" variant={v.setting ? "outline" : "default"} disabled={change.busy || moving} onClick={() => setDialog("set")}>
+            <Button size="sm" variant={v.setting ? "outline" : "default"} disabled={change.busy || moving} onClick={() => setDialog({ mode: "set", current: v, ownerId: owner.id })}>
               {v.setting ? "Change" : "Set up replication"}
             </Button>
             {v.setting ? (
@@ -146,7 +147,7 @@ export function ReplicationCard({
                 >
                   Replicate now
                 </Button>
-                <Button size="sm" variant="ghost" className="text-bad" disabled={change.busy || moving} onClick={() => setDialog("off")}>
+                <Button size="sm" variant="ghost" className="text-bad" disabled={change.busy || moving} onClick={() => setDialog({ mode: "off", current: v, ownerId: owner.id })}>
                   Turn off
                 </Button>
               </>
@@ -155,12 +156,10 @@ export function ReplicationCard({
           </div>
         ) : null}
       </CardContent>
-      {dialog && v ? (
+      {dialog ? (
         <ReplicationDialog
-          mode={dialog}
+          {...dialog}
           name={name}
-          current={v}
-          ownerId={owner.id}
           busy={change.busy}
           onClose={() => setDialog(undefined)}
           onSubmit={async (req) => {
@@ -368,6 +367,7 @@ export function ReplicationDialog({
 }) {
   const { members } = useClusterNodes();
   const { moving } = useGuestMove();
+  const left = useLeftSince();
   const choices = members.filter((m) => m.id !== ownerId);
   const old = current.setting ?? undefined;
   const [target, setTarget] = useState(mode === "set" ? (old?.target_name ?? "") : "");
@@ -379,7 +379,7 @@ export function ReplicationDialog({
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!ok || busy || moving) return;
+    if (!ok || busy || moving || left) return;
     if (mode === "off") onSubmit({ target: null });
     else onSubmit({ target, interval_s: (parsed.minutes ?? DEFAULT_INTERVAL_MIN) * 60 });
   };
@@ -433,11 +433,11 @@ export function ReplicationDialog({
           </div>
         ) : null}
         <DialogActions>
-          <MovingReason className="self-center" />
+          {left && !moving ? <LeftReason className="self-center" /> : <MovingReason className="self-center" />}
           <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
-          <Button type="submit" variant={mode === "off" ? "destructive" : "default"} disabled={busy || !ok || moving}>
+          <Button type="submit" variant={mode === "off" ? "destructive" : "default"} disabled={busy || !ok || moving || left}>
             {mode === "off" ? "Turn off" : "Save"}
           </Button>
         </DialogActions>

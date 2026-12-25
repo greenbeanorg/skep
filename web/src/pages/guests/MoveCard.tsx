@@ -19,7 +19,7 @@ import { Notice } from "@/components/ui/notice";
 import { TypedName } from "@/pages/backups/shared";
 
 import { LEVEL_TEXT, ReloadButton, useBelowLevel2, useChange, useGuestOwner } from "./common";
-import { MOVING_TEXT, MovingReason, underWay, useGuestMove } from "./move";
+import { LeftReason, MOVING_TEXT, MovingReason, underWay, useGuestMove, useLeftSince } from "./move";
 import { abortReason, lostSnapshots } from "./moveText";
 
 /** What the card needs to know of its guest. */
@@ -41,7 +41,8 @@ export function MoveCard({ guest, replication }: { guest: MovableGuest; replicat
   const below = useBelowLevel2();
   const owner = useGuestOwner();
   const move = useGuestMove();
-  const [open, setOpen] = useState(false);
+  // What the open dialog says stays as it was when it was opened (D14).
+  const [open, setOpen] = useState<{ target: { id: string; name: string }; ownerName: string } | undefined>();
   const reload = () => {
     move.query?.reload();
     replication.reload();
@@ -106,7 +107,10 @@ export function MoveCard({ guest, replication }: { guest: MovableGuest; replicat
             ) : null}
             {manage ? (
               <div className="flex flex-wrap items-center gap-2" data-testid="move-actions">
-                <Button size="sm" disabled={move.moving || change.busy} title={move.moving ? MOVING_TEXT : undefined} onClick={() => setOpen(true)}>
+                <Button size="sm" disabled={move.moving || change.busy} title={move.moving ? MOVING_TEXT : undefined} onClick={() =>
+                    setOpen({ target: { id: setting.target, name: setting.target_name }, ownerName: owner.name ?? "this node" })
+                  }
+                >
                   Move to {setting.target_name}
                 </Button>
                 <MovingReason />
@@ -115,13 +119,12 @@ export function MoveCard({ guest, replication }: { guest: MovableGuest; replicat
           </>
         )}
       </CardContent>
-      {open && setting ? (
+      {open ? (
         <MoveDialog
           guest={guest}
-          target={{ id: setting.target, name: setting.target_name }}
-          ownerName={owner.name ?? "this node"}
+          {...open}
           busy={change.busy}
-          onClose={() => setOpen(false)}
+          onClose={() => setOpen(undefined)}
           onSubmit={async (req) => {
             // A has_snapshots refusal goes back to the dialog (D10);
             // anything else is the card's.
@@ -135,7 +138,7 @@ export function MoveCard({ guest, replication }: { guest: MovableGuest; replicat
               }
             });
             if (res && "snapshots" in res) return res.snapshots;
-            setOpen(false);
+            setOpen(undefined);
             if (res) move.started(res.started);
             return undefined;
           }}
@@ -158,7 +161,7 @@ function ReplicaState({ r, last }: { r: ReplicationView; last: LastMove | undefi
   const ready = r.replica_ready ?? undefined;
   const isReady = ready?.ready === true;
   // The old node after a move: it turns its copy into the replica first.
-  const after = !isReady && last?.result === "completed" && last.from === target?.target && !r.schedule?.last_accepted_at;
+  const after = !isReady && last?.result === "completed" && last.from === target?.target;
   const [late, setLate] = useState(false);
   useEffect(() => {
     setLate(false);
@@ -247,6 +250,7 @@ export function MoveDialog({
   onSubmit: (req: MoveRequest) => Promise<string[] | undefined>;
 }) {
   const { moving } = useGuestMove();
+  const left = useLeftSince();
   // Each round reads the guest's snapshots anew, and takes a new name.
   const [round, setRound] = useState(0);
   const [refused, setRefused] = useState<string[]>([]);
@@ -262,7 +266,7 @@ export function MoveDialog({
   const read = own.data !== undefined && !own.error;
   const lost = read ? lostSnapshots(own.data?.items ?? [], refused) : [];
   const discards = lost.length > 0;
-  const ok = read && !moving && (!discards || matches);
+  const ok = read && !moving && !left && (!discards || matches);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -275,7 +279,14 @@ export function MoveDialog({
   };
 
   return (
-    <Dialog open onClose={onClose} title={`Move ${name} to ${target.name}?`}>
+    <Dialog
+      open
+      // Not while the request runs: its refusal may be for this dialog.
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+      title={`Move ${name} to ${target.name}?`}
+    >
       <form onSubmit={(e) => void submit(e)} className="space-y-4" noValidate aria-label="Move">
         <ul className="ml-4 list-disc space-y-1 text-sm" data-testid="move-facts">
           {state === "stopped" ? (
@@ -333,7 +344,7 @@ export function MoveDialog({
           </div>
         ) : null}
         <DialogActions>
-          <MovingReason className="self-center" />
+          {left && !moving ? <LeftReason className="self-center" /> : <MovingReason className="self-center" />}
           <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
             Cancel
           </Button>

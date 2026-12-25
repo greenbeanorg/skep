@@ -477,7 +477,7 @@ describe("the page follows the guest (D13, D15, D16)", () => {
     // It arrived; smith has not reported its replica.
     doc = ok({ ...RUNNING, node_id: STAR }, STAR);
     v = view({ last_move: last("completed") });
-    repl = replicated({ setting: { target: SELF, target_name: "smith", interval_s: 900 }, replica_ready: null, replica: null, schedule: undefined } as never);
+    repl = replicated({ setting: { target: SELF, target_name: "smith", interval_s: 900 }, replica_ready: null, replica: null } as never);
     expect((await screen.findByTestId("arrived-notice", {}, { timeout: 5000 })).textContent).toContain("w4-j1 is on star now");
     await waitFor(() => expect(screen.queryByTestId("move-progress")).toBeNull(), { timeout: 4000 });
     const c = await card();
@@ -503,7 +503,7 @@ describe("the page follows the guest (D13, D15, D16)", () => {
         [`GET ${JP}`]: ok(RUNNING, STAR),
         [`GET ${JP}/move`]: ok(view({ last_move: last("completed", "", { from: LANGRISHE }) })),
         [`GET ${JP}/replication`]: ok(
-          replicated({ setting: { target: LANGRISHE, target_name: "langrishe", interval_s: 900 }, replica_ready: null, replica: null, schedule: undefined } as never),
+          replicated({ setting: { target: LANGRISHE, target_name: "langrishe", interval_s: 900 }, replica_ready: null, replica: null } as never),
         ),
       }),
     );
@@ -603,5 +603,183 @@ describe("requests and lists", () => {
     await u.click(d.getAllByRole("button").at(-1)!);
     expect(await screen.findByText(/The guest is on star now/)).toBeInTheDocument();
     await waitFor(() => expect(calls.filter((c) => c.key === "GET /api/v1/cluster/guests").length).toBeGreaterThan(before));
+  });
+});
+
+// The faults the second reader of this step found.
+describe("what outlives a move", () => {
+  const activating = refusal("resource_busy", "activating", "the guest is being activated on this node after a move; try again shortly", { guest_id: J.id });
+  const to = (id: string, name: string) => replicated({ setting: { target: id, target_name: name, interval_s: 900 } } as never);
+
+  it("an abort's confirmation belongs to its move: it does not open by itself on the next one", async () => {
+    let v = movingAt("copying");
+    fakeApi(replies({ [`GET ${JP}`]: ok(LEAVING), [`GET ${JP}/move`]: () => ok(v) }));
+    renderApp(`/containers/${J.id}`);
+    await user().click(await screen.findByRole("button", { name: "Abort the move" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    v = view({ last_move: last("aborted", "operator") });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), { timeout: 4000 });
+    v = movingAt("copying", { move_id: S2 });
+    await pass(11_000);
+    expect(await screen.findByTestId("move-progress")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("a refused abort is not shown beside a later move", async () => {
+    let v = movingAt("copying");
+    fakeApi(replies({ [`GET ${JP}`]: ok(LEAVING), [`GET ${JP}/move`]: () => ok(v), [`POST ${JP}/move/abort`]: refusal("move_refused", "too_late", "x") }));
+    renderApp(`/containers/${J.id}`);
+    const u = user();
+    await u.click(await screen.findByRole("button", { name: "Abort the move" }));
+    await u.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Abort the move" }));
+    expect(await screen.findByTestId("abort-error")).toBeInTheDocument();
+    v = movingAt("copying", { move_id: S2 });
+    await waitFor(() => expect(screen.queryByTestId("abort-error")).toBeNull(), { timeout: 4000 });
+  });
+
+  it.each([
+    ["Move", "move-card", "Move to star", "Move w4-j1"],
+    ["Replication", "replication-card", "Change", "Save"],
+  ])("the open %s dialog stays as it was when someone else moves the guest; its button stays off", async (_, where, opens, submits) => {
+    let doc: Reply = ok(RUNNING);
+    let v = view();
+    let repl = to(STAR, "star");
+    const calls = fakeApi(replies({ [`GET ${JP}`]: () => doc, [`GET ${JP}/move`]: () => ok(v), [`GET ${JP}/replication`]: () => ok(repl) }));
+    renderApp(`/containers/${J.id}`);
+    const u = user();
+    await u.click(await within(await screen.findByTestId(where)).findByRole("button", { name: opens }));
+    const dialog = await screen.findByRole("dialog");
+    const title = within(dialog).getByRole("heading").textContent;
+    if (submits === "Save") {
+      await u.clear(within(dialog).getByRole("textbox"));
+      await u.type(within(dialog).getByRole("textbox"), "42");
+    }
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: submits })).toBeEnabled());
+    doc = activating;
+    v = movingAt("activating", { activation_pending: true });
+    await screen.findByTestId("activating-notice", {}, { timeout: 4000 });
+    doc = ok({ ...RUNNING, node_id: STAR }, STAR);
+    v = view({ last_move: last("completed") });
+    repl = to(SELF, "smith");
+    await waitFor(() => expect(screen.getByTestId("move-target").textContent).toBe("smith"), { timeout: 5000 });
+    await waitFor(() => expect(within(dialog).getByTestId("left-reason")).toBeInTheDocument(), { timeout: 5000 });
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(within(dialog).getByRole("heading").textContent).toBe(title);
+    expect(within(dialog).getByRole("button", { name: submits })).toBeDisabled();
+    if (submits === "Save") expect(within(dialog).getByRole("textbox")).toHaveValue("42");
+    expect(calls.filter((c) => !c.key.startsWith("GET"))).toEqual([]);
+  });
+
+  it("Escape during the request does not lose a has_snapshots refusal", async () => {
+    let answer: ((r: Reply) => void) | undefined;
+    fakeApi(
+      replies({
+        [`POST ${JP}/move`]: () => new Promise<Reply>((r) => (answer = r)) as never,
+      }),
+    );
+    renderApp(`/containers/${J.id}`);
+    const u = user();
+    await u.click(await (await card()).findByRole("button", { name: "Move to star" }));
+    const dialog = await screen.findByRole("dialog");
+    const b = within(dialog).getByRole("button", { name: "Move w4-j1" });
+    await waitFor(() => expect(b).toBeEnabled());
+    await u.click(b);
+    await waitFor(() => expect(answer).toBeDefined());
+    act(() => void dialog.dispatchEvent(new Event("cancel", { cancelable: true })));
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    answer!(refusal("move_refused", "has_snapshots", "x", { snapshots: [`zroot/j@skep-${S1}`] }));
+    expect(await within(dialog).findByTestId("move-snapshots")).toBeInTheDocument();
+  });
+
+  it("while the new node refuses every read, the cards keep what they showed; the console log is read again once it serves", async () => {
+    let refuses = false;
+    let owner = SELF;
+    let v = view();
+    const log = { text: "old boot", truncated: false };
+    const guarded = (f: () => Reply) => () => (refuses ? activating : f());
+    fakeApi(
+      replies({
+        [`GET ${JP}`]: guarded(() => ok(RUNNING, owner)),
+        [`GET ${JP}/move`]: () => ok(v),
+        [`GET ${JP}/console-log`]: guarded(() => ok(log)),
+        [`GET ${JP}/snapshots`]: guarded(() => ok({ items: [snap(S1, "nightly")] })),
+        [`GET ${JP}/replication`]: guarded(() => ok(owner === STAR ? to(SELF, "smith") : to(STAR, "star"))),
+      }),
+    );
+    renderApp(`/containers/${J.id}`);
+    await waitFor(() => expect(screen.getByTestId("console-log").textContent).toBe("old boot"));
+    await screen.findByText("nightly");
+    v = movingAt("changing_owner");
+    await pass(10_500);
+    await screen.findByTestId("move-progress");
+    refuses = true;
+    v = movingAt("activating", { activation_pending: true });
+    await screen.findByTestId("activating-notice", {}, { timeout: 4000 });
+    await pass(3_000);
+    expect(screen.getByTestId("console-log").textContent).toBe("old boot");
+    expect(screen.getByText("nightly")).toBeInTheDocument();
+    expect(screen.getByTestId("move-target").textContent).toBe("star");
+    refuses = false;
+    log.text = "new boot";
+    owner = STAR;
+    v = view({ last_move: last("completed") });
+    await screen.findByTestId("arrived-notice", {}, { timeout: 4000 });
+    await waitFor(() => expect(screen.getByTestId("console-log").textContent).toBe("new boot"));
+    await waitFor(() => expect(screen.getByTestId("move-target").textContent).toBe("smith"));
+  });
+
+  it("from star to langrishe, logged in to smith: nothing is asked of star after the owner changed (D15)", async () => {
+    let doc: Reply = ok({ ...RUNNING, node_id: STAR }, STAR);
+    let v = view();
+    const legs = { from: STAR, to: LANGRISHE };
+    const calls = fakeApi(
+      replies({
+        [`GET ${JP}`]: () => doc,
+        [`GET ${JP}/move`]: () => ok(v),
+        [`GET ${JP}/replication`]: ok(to(LANGRISHE, "langrishe")),
+        "GET /api/v1/backups?node=star": ok(backupList([])),
+        [`GET /api/v1/backups?node=${STAR}`]: ok(backupList([])),
+      }),
+    );
+    renderApp(`/containers/${J.id}`);
+    await waitFor(() => expect(screen.getByTestId("guest-node").textContent).toContain("star"));
+    await waitFor(() => expect(calls.some((c) => c.key.includes(`node=${STAR}`) || c.key.includes("node=star"))).toBe(true));
+    v = movingAt("activating", { ...legs, activation_pending: true });
+    doc = activating;
+    await screen.findByTestId("activating-notice", {}, { timeout: 4000 });
+    const mark = calls.length;
+    doc = ok({ ...RUNNING, node_id: LANGRISHE }, LANGRISHE);
+    v = view({ last_move: last("completed", "", legs) });
+    await screen.findByTestId("arrived-notice", {}, { timeout: 4000 });
+    await pass(12_000);
+    expect(screen.getByTestId("guest-node").textContent).toContain("langrishe");
+    const later = calls.slice(mark).map((c) => c.key);
+    expect(later.length).toBeGreaterThan(5);
+    expect(later.filter((k) => k.includes("node=star") || k.includes(`node=${STAR}`))).toEqual([]);
+  });
+
+  it("a started move that is never seen does not keep the page asking every second", async () => {
+    const calls = fakeApi(
+      replies({
+        // Another move has ended since: this one's ID is not seen again.
+        [`GET ${JP}/move`]: ok(view({ last_move: last("completed", "", { move_id: S2 }) })),
+        [`POST ${JP}/move`]: { status: 202, body: { move_id: M1, guest_id: J.id, from: SELF, to: STAR, was_running: true, media_dropped: [], snapshots_discarded: [] } },
+      }),
+    );
+    renderApp(`/containers/${J.id}`);
+    const u = user();
+    await u.click(await (await card()).findByRole("button", { name: "Move to star" }));
+    const b = within(await screen.findByRole("dialog")).getByRole("button", { name: "Move w4-j1" });
+    await waitFor(() => expect(b).toBeEnabled());
+    await u.click(b);
+    for (let i = 0; i < 40; i++) await pass(1_000);
+    const before = sent(calls, "GET", `${JP}/move`).length;
+    expect(before).toBeGreaterThan(20);
+    for (let i = 0; i < 20; i++) await pass(1_000);
+    expect(sent(calls, "GET", `${JP}/move`).length - before).toBeLessThanOrEqual(3);
+  });
+
+  it("a Skep snapshot the guest's list lacks is listed once however many disks it covers (D10)", () => {
+    expect(lostSnapshots([], [`tank/v/disk0@skep-${S2}`, `tank/v/disk1@skep-${S2}`]).map((s) => s.label)).toEqual([`tank/v/disk0@skep-${S2}`]);
   });
 });

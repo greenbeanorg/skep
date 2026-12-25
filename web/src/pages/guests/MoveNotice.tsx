@@ -47,7 +47,9 @@ function Progress({ kind, id, name, to }: { kind: GuestKind; id: string; name: s
   const { query, ran, ownerId, abortAsked, askedAbort } = useGuestMove();
   const { can } = useSession();
   const { nameOf } = useClusterNodes();
-  const [confirm, setConfirm] = useState(false);
+  // The move the open confirmation is about: never a later one.
+  const [confirm, setConfirm] = useState<string | undefined>();
+  const [refusedFor, setRefusedFor] = useState<string | undefined>();
   const reread = query?.reload;
   const change = useChange(useCallback(() => reread?.(), [reread]));
   const v = query?.data;
@@ -101,34 +103,35 @@ function Progress({ kind, id, name, to }: { kind: GuestKind; id: string; name: s
               </>
             )}
             {offered ? (
-              <Button size="sm" variant="outline" disabled={change.busy} onClick={() => setConfirm(true)}>
+              <Button size="sm" variant="outline" disabled={change.busy} onClick={() => setConfirm(moveId)}>
                 Abort the move
               </Button>
             ) : null}
           </div>
         </Notice>
       ) : null}
-      {change.error ? (
+      {change.error && refusedFor !== undefined && (moveId === undefined || moveId === refusedFor) ? (
         <div className="mb-4" data-testid="abort-error">
           <InlineError error={change.error} />
         </div>
       ) : null}
-      {confirm && on && moveId ? (
+      {moveId && confirm === moveId && on ? (
         <Dialog
           open
-          onClose={() => setConfirm(false)}
+          onClose={() => setConfirm(undefined)}
           title={`Abort the move of ${name ?? "the guest"}?`}
           description={`The guest stays on ${from} and is started again if it ran.`}
         >
           <DialogActions>
-            <Button variant="outline" onClick={() => setConfirm(false)}>
+            <Button variant="outline" onClick={() => setConfirm(undefined)}>
               Let it move
             </Button>
             <Button
               variant="destructive"
               disabled={change.busy}
               onClick={async () => {
-                setConfirm(false);
+                setConfirm(undefined);
+                setRefusedFor(moveId);
                 const r = await change.run(() => api.abortMove(kind, id, moveId));
                 if (r) {
                   askedAbort(moveId);

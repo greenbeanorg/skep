@@ -169,7 +169,7 @@ const atStep = (step: string, timeout: number) => expect(page.locator(`[data-tes
 async function arrived(name: string, route: string, from: Host, to: Host, running: boolean, label: string) {
   await expect(page.getByTestId("arrived-notice")).toContainText(`${name} is on ${nameOf(to)} now`, { timeout: 300_000 });
   await expect(page.getByTestId("move-progress")).toHaveCount(0, { timeout: 120_000 });
-  await expect(page.locator("main")).toContainText(nameOf(to));
+  await expect(page.getByTestId("guest-node")).toContainText(nameOf(to));
   await expect(page.getByText(running ? "running" : "stopped", { exact: true }).first()).toBeVisible({ timeout: 60_000 });
   await expect(card().getByTestId("move-target")).toHaveText(nameOf(from), { timeout: 30_000 });
   await said(`${label}-arrived`, card());
@@ -234,7 +234,7 @@ test("W2: the move to star: the steps, what is off, and the page follows without
   const wrote = ssh("langrishe", `mp=$(zfs get -H -o value mountpoint ${ds}) && sudo dd if=/dev/random of="$mp/f2" bs=1m count=400 status=none && date -u +%H:%M:%S`);
   note("W2: f2 written while the jail stops", wrote);
   const off: string[] = [];
-  for (const name of [/^Edit$/, /^Delete$/, /^Replicate now$/, /^Turn off$/, /^Back up now$/, /^Move to/]) {
+  for (const name of [/^Restart$/, /^Take snapshot$/, /^Replicate now$/, /^Turn off$/, /^Back up now$/, /^Move to/]) {
     const b = page.getByRole("button", { name }).first();
     await expect(b).toBeDisabled();
     off.push(await b.innerText());
@@ -340,8 +340,13 @@ test("W6: a second move while one runs: moving, in plain words; then back to lan
   // The dialog is open and ready before skepctl begins the first move.
   const { button } = await move(JAIL, "star");
   note("W6: skepctl jail move", execFileSync(SKEPCTL, ["jail", "move", JAIL, "--to", nameOf("star"), "--json", "--server", HOSTS.langrishe], { encoding: "utf8", timeout: 60_000 }));
-  if (await button.isEnabled()) {
-    await button.click({ timeout: 5_000 });
+  const clicked =
+    (await button.isEnabled()) &&
+    (await button.click({ timeout: 2_000 }).then(
+      () => true,
+      () => false, // the page saw the move between the two
+    ));
+  if (clicked) {
     await expect(card().getByTestId("move-error")).toContainText("The guest is moving already", { timeout: 30_000 });
     await said("W6-refused", card().getByTestId("move-error"));
   } else {

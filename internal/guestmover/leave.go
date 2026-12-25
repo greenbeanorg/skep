@@ -384,7 +384,9 @@ func (r *run) stop(ctx context.Context) error {
 next:
 	for _, force := range ways {
 		for !force || accepted {
-			if stopped, err := r.stopped(ctx); err != nil || stopped {
+			// An agent that does not answer the read is asked again as well.
+			stopped, err := r.stopped(ctx)
+			if _, _, passes := passing(err); stopped || (err != nil && (force || !passes)) {
 				return err
 			}
 			if force {

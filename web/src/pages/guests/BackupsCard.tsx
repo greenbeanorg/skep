@@ -88,7 +88,8 @@ export function BackupsCard({ kind, id, name }: { kind: GuestKind; id: string; n
   const [started, setStarted] = useState<BackupStarted | undefined>();
   const [keepDone, setKeepDone] = useState<BackupResult["keep"] | undefined>();
   const [unchanged, setUnchanged] = useState(false);
-  const [dialog, setDialog] = useState<"set" | "off" | undefined>();
+  // The open dialog keeps what it was opened with, also while the guest moves.
+  const [dialog, setDialog] = useState<{ mode: "set" | "off"; current: BackupJobView } | undefined>();
 
   const [active, setActive] = useState(false);
   const job = useQuery<BackupJobView>(useOwnerKey(`backup-job:${kind}:${id}`), (o) => api.backupJob(kind, id, o), {
@@ -190,22 +191,21 @@ export function BackupsCard({ kind, id, name }: { kind: GuestKind; id: string; n
               Back up now
             </Button>
             <MovingReason />
-            <Button size="sm" variant="outline" disabled={change.busy} onClick={() => setDialog("set")}>
+            <Button size="sm" variant="outline" disabled={change.busy} onClick={() => setDialog({ mode: "set", current: v })}>
               {v.job ? "Change daily backup" : "Set daily backup"}
             </Button>
             {v.job ? (
-              <Button size="sm" variant="ghost" className="text-bad" disabled={change.busy} onClick={() => setDialog("off")}>
+              <Button size="sm" variant="ghost" className="text-bad" disabled={change.busy} onClick={() => setDialog({ mode: "off", current: v })}>
                 Turn off
               </Button>
             ) : null}
           </div>
         ) : null}
       </CardContent>
-      {dialog && v ? (
+      {dialog ? (
         <BackupJobDialog
-          mode={dialog}
+          {...dialog}
           name={name}
-          current={v}
           busy={change.busy}
           onClose={() => setDialog(undefined)}
           onSubmit={async (req) => {

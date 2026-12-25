@@ -52,7 +52,7 @@ export function abortOffered(v: MoveView, ownerId: string | undefined): boolean 
 /** Why a move was aborted, by the detail the cluster records (D7). */
 export const ABORT_TEXT: Record<string, string> = {
   marking: "the guest's node did not see the move begin",
-  leave_refused: "the guest's node could not mark it as moving (another task of it ran)",
+  leave_refused: "the guest's node did not mark it as moving",
   copy_failed: "a copy to the target failed",
   stop_failed: "the guest could not be stopped",
   full_copy: "the last copy would have been a full copy",
@@ -90,9 +90,9 @@ export function lostSnapshots(own: Snapshot[], zfs: readonly string[]): LostSnap
   const seen = new Set(out.map((s) => s.key));
   for (const name of zfs) {
     const key = SKEP_SNAPSHOT.exec(name)?.[1] ?? name;
-    if (own.some((s) => s.id === key) || seen.has(name)) continue;
-    seen.add(name);
-    out.push({ key: name, label: name });
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ key, label: name });
   }
   return out;
 }

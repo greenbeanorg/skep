@@ -4612,7 +4612,10 @@ does either.
   queue, draining) counted as a stop that had failed. A VM was then forced
   off although it had never been asked to shut down, and a jail's move
   aborted. The same graceful stop is now asked again, for the step's ten
-  minutes. A force-stop follows only a graceful stop that the agent accepted.
+  minutes. That holds for an agent that is down too: the mover reads the
+  guest's state before each request, and a read without an answer is
+  repeated in the same way. A force-stop follows only a graceful stop that
+  the agent accepted.
 - **A start of a guest that was already `starting`** was refused, and the
   move ended with `start_failed` although the guest came up. The mover waits
   for it now.
@@ -4623,9 +4626,14 @@ of another cluster is left alone and named by the health check.
 
 ### 3. What the lab showed
 
-Pending: the kill loop and the moves without quorum have not run yet.
+Pending: the kill loop and the moves without quorum have not run yet. What
+sections 1 and 2 say is tested on Linux only, against models of the agent
+and the cluster.
 
 ### 4. Not built
 
 High availability and its page (9c). The API gives no time for the last
-move, so the card does not say when it was.
+move, so the card does not say when it was. An agent that restarts within
+microseconds of an abort is asked for one more graceful stop, which the
+abort then waits for: it takes longer and nothing else changes
+([backlog](../backlog.md)).
