@@ -4606,7 +4606,7 @@ does either.
 - `api/openapi.yaml` documents `moving` on a VM and a container. The agent
   has given it since amendment 9.
 
-### 2. Two faults of the mover
+### 2. Three faults of the mover
 
 - **A stop the agent did not take now** (no answer, another build, a full
   queue, draining) counted as a stop that had failed. A VM was then forced
@@ -4619,8 +4619,13 @@ does either.
 - **A start of a guest that was already `starting`** was refused, and the
   move ended with `start_failed` although the guest came up. The mover waits
   for it now.
+- **An abort was seen microseconds late** by the step that stops the guest,
+  because the step's context is ended in another goroutine. When the agent
+  restarted in that window, the guest was asked for one more graceful stop,
+  and the abort waited for it. The step now looks at the run's own context
+  after each stop request. The abort still says `operator`.
 
-Neither could leave two running copies. The model test refuses stops at
+None of them could leave two running copies. The model test refuses stops at
 random now; its conditions are unchanged. A new test shows that a leave row
 of another cluster is left alone and named by the health check.
 
@@ -4633,7 +4638,4 @@ and the cluster.
 ### 4. Not built
 
 High availability and its page (9c). The API gives no time for the last
-move, so the card does not say when it was. An agent that restarts within
-microseconds of an abort is asked for one more graceful stop, which the
-abort then waits for: it takes longer and nothing else changes
-([backlog](../backlog.md)).
+move, so the card does not say when it was ([backlog](../backlog.md)).
