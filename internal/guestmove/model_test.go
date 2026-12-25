@@ -87,6 +87,11 @@ type world struct {
 	stops      sync.WaitGroup
 	startPlan  map[string][]string
 	lateStarts int
+	// stopPlan is what the mover's next graceful stops on A come to before
+	// they are accepted (passingStops); the last one is kept when hold is
+	// set.
+	stopPlan []string
+	stopHold bool
 	// notCurrentOn makes one node's answers not current. onCheck runs in
 	// the target's last activation check.
 	notCurrentOn string
@@ -672,16 +677,8 @@ func (a modelAgent) act(ctx context.Context, kind, id, typ string, running bool)
 		how := mn.w.startFate(mn.name)
 		mn.w.note("%s %s: %s", mn.name, typ, how)
 		switch how {
-		case "unavailable":
-			return models.Task{}, unavailable
-		case "draining":
-			return models.Task{}, &models.Error{Code: models.CodeNodeDraining, Message: "draining", Details: map[string]any{"reason": "upgrade"}}
-		case "maintenance":
-			return models.Task{}, &models.Error{Code: models.CodeNodeDraining, Message: "in maintenance", Details: map[string]any{"reason": "maintenance"}}
-		case "queue_full":
-			return models.Task{}, &models.Error{Code: models.CodeQueueFull, Message: "queue full"}
-		case "shutting_down":
-			return models.Task{}, &models.Error{Code: models.CodeShuttingDown, Message: "shutting down"}
+		case "unavailable", "draining", "maintenance", "queue_full", "shutting_down":
+			return models.Task{}, refusals[how]
 		case "busy":
 			// Another task on the guest, for a moment.
 			mn.busy = a.add("other", models.TaskRunning, nil).ID
@@ -697,6 +694,12 @@ func (a modelAgent) act(ctx context.Context, kind, id, typ string, running bool)
 	}
 	if !running && (v || c) {
 		_, mover := agentproto.CallerFrom(ctx) // an operator's stop here has none
+		if mover && typ != models.TaskVMForceStop {
+			if how := mn.w.stopFate(); how != "" {
+				mn.w.note("%s %s: %s", mn.name, typ, how)
+				return models.Task{}, refusals[how]
+			}
+		}
 		return a.stopGuest(kind, id, typ, mover), nil
 	}
 	if v || c {
@@ -845,6 +848,37 @@ func (w *world) stopTime() time.Duration {
 // passingStarts are the ways a start comes to nothing that pass by
 // themselves; the last two were accepted.
 var passingStarts = []string{"unavailable", "draining", "queue_full", "shutting_down", "busy", "interrupted", "lost"}
+
+// refusals are an agent's answers to a request it does not take now.
+var refusals = map[string]error{
+	"unavailable":      unavailable,
+	"version_mismatch": &models.Error{Code: models.CodeAgentVersionMismatch, Message: "the agent is of another build"},
+	"draining":         &models.Error{Code: models.CodeNodeDraining, Message: "draining", Details: map[string]any{"reason": "upgrade"}},
+	"maintenance":      &models.Error{Code: models.CodeNodeDraining, Message: "in maintenance", Details: map[string]any{"reason": "maintenance"}},
+	"queue_full":       &models.Error{Code: models.CodeQueueFull, Message: "queue full"},
+	"shutting_down":    &models.Error{Code: models.CodeShuttingDown, Message: "shutting down"},
+}
+
+// passingStops are the refusals of a stop that pass by themselves.
+var passingStops = []string{"unavailable", "version_mismatch", "draining", "queue_full", "shutting_down"}
+
+// stopFate is what the mover's next graceful stop comes to, "" when the
+// agent accepts it.
+func (w *world) stopFate() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.stopPlan) > 0 {
+		how := w.stopPlan[0]
+		if !w.stopHold {
+			w.stopPlan = w.stopPlan[1:]
+		}
+		return how
+	}
+	if w.faults && w.rng.Float64() < 0.2 {
+		return passingStops[w.rng.Intn(len(passingStops))]
+	}
+	return ""
+}
 
 // startFate is what the next start on a node comes to, "" when it starts.
 func (w *world) startFate(node string) string {
