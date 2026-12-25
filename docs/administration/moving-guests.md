@@ -199,7 +199,8 @@ since (your own start or stop, or a start that was interrupted): then the
 guest is left as it is, and you start it.
 
 `move show` prints the last move: `completed`, or `aborted` with why:
-`operator`, `restarted` (skep-api started again), `marking` (the
+`operator`, `restarted` (skep-api started again, or had given up the
+request before the move appeared), `marking` (the
 guest's node did not see the move begin), `stalled` (ten
 minutes without progress), `leave_refused`, `copy_failed`,
 `stop_failed`, `full_copy` (the last copy would have been a full copy),
@@ -207,6 +208,15 @@ minutes without progress), `leave_refused`, `copy_failed`,
 no longer start the copy), `owner_refused`, or `failed`.
 
 ## When a move is refused
+
+A second request for a guest that moves already is refused with `moving`,
+also while the end of its last move is still being finished; `busy` means
+that the node runs another guest's move.
+
+A move asked for without quorum is answered `503 no_quorum` within about ten
+seconds: with the outcome `not_written` nothing has begun, and with `unknown`
+the move may still appear, and then aborts by itself with the guest left
+running (`move show` says `aborted`, `restarted`).
 
 Refusals come before anything changes, with `details.reason`: 409
 `move_refused`, or 409 `activation_refused` when the target could not

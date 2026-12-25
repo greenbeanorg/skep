@@ -104,7 +104,7 @@
   guest, a start owed after an abort waits for a stop that is still going on,
   and a VM's stop that the agent's restart interrupted is asked again.
 - **Amendment 11 (2026-12-25)** is **Proposed**: step 9b-1b, a planned move
-  in the web interface, two small faults of the mover, and what the kill
+  in the web interface, five small faults of the mover, and what the kill
   loop and the moves without quorum showed on the lab.
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
@@ -4606,7 +4606,7 @@ does either.
 - `api/openapi.yaml` documents `moving` on a VM and a container. The agent
   has given it since amendment 9.
 
-### 2. Three faults of the mover
+### 2. Five faults of the mover
 
 - **A stop the agent did not take now** (no answer, another build, a full
   queue, draining) counted as a stop that had failed. A VM was then forced
@@ -4624,9 +4624,26 @@ does either.
   restarted in that window, the guest was asked for one more graceful stop,
   and the abort waited for it. The step now looks at the run's own context
   after each stop request. The abort still says `operator`.
+- **A second request for the same guest was refused with the wrong reason**,
+  `busy` ("another move") instead of `moving`, while the node's own copy of
+  the cluster state did not have the move yet. The check that a node runs one
+  move at a time now looks whose move it is: the guest's own, or the end of
+  its last move that is still being finished, is `moving`; another guest's
+  is `busy`.
+- **A move asked for just after quorum was lost hung** for as long as the
+  client waited, and would have begun had quorum come back meanwhile. The
+  first entry is now repeated for at most 10 s, with pauses of at most
+  500 ms, and no longer once this node's own quorum check says no. Then the
+  answer is `503 no_quorum`. Its outcome is `not_written` only when every
+  attempt was answered with a code that proves it (`no_leader`,
+  `not_leader`, `not_committed`), else `unknown`: the entry may still apply.
+  If it does, no run here knows the move, and the mover's loop aborts it
+  (`restarted`) as it does after a restart of `skep-api`; the guest is never
+  stopped. The later entries of a move are repeated as before.
 
 None of them could leave two running copies. The model test refuses stops at
-random now; its conditions are unchanged. A new test shows that a leave row
+random now, lets a first entry go without an answer, and lets one apply after
+the mover gave up; its conditions are unchanged. A new test shows that a leave row
 of another cluster is left alone and named by the health check.
 
 ### 3. What the lab showed
