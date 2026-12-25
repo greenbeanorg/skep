@@ -13,7 +13,7 @@ Skep is an open-source, FreeBSD-native virtualization and infrastructure managem
 - **Product name:** Skep
 - **Executable prefix:** `skep-` (CLI is `skepctl`)
 - **Go module:** `github.com/greenbeanorg/skep`
-- **Current version:** 0.1.0 (Foundation)
+- **Current version:** 0.2.0 (released, a pre-release); `main` is the 0.3 development line (`0.3.0-dev`)
 
 The host OS is FreeBSD. Skep is not a Linux distribution, not a Linux compatibility layer, and not a Linux virtualization platform running inside FreeBSD.
 

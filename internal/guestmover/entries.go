@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/greenbeanorg/skep/internal/agentproto"
+	"github.com/greenbeanorg/skep/internal/auth"
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
 	"github.com/greenbeanorg/skep/internal/cluster/haapi"
 	"github.com/greenbeanorg/skep/internal/httpkit"
@@ -70,6 +71,47 @@ func (m *Mover) writeUntil(ctx context.Context, st func(string), typ, op, actor 
 			return unknown, err
 		}
 	}
+}
+
+// writeFirst writes a move's first entry, for StartFor at the most and only
+// while this node believes in quorum (amendment 11). When it gives up, said
+// is what is known: unknown unless every attempt was answered with a code
+// that means that nothing was written. A leader may still hold the entry
+// then: Follow aborts the move if it appears.
+func (m *Mover) writeFirst(ctx context.Context, op, actor string, data haapi.MovingData) (out outcome, said string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, m.o.StartFor)
+	defer cancel()
+	said, err = auth.OutcomeNotWritten, errors.New("this node has no quorum")
+	for m.quorum() {
+		if out, err = m.write(ctx, clusterstate.TypeGuestMoving, op, actor, data); out != unknown {
+			return out, "", err
+		}
+		if !nothingWritten(err) {
+			said = auth.OutcomeUnknown
+		}
+		if !m.quorum() || sleep(ctx, min(m.o.RetryEvery, startPause)) != nil {
+			break
+		}
+	}
+	return unknown, said, err
+}
+
+// nothingWritten says whether an ha-write's answer proves that no entry is
+// in any log. On the leader's own path and on the forwarded one:
+//   - no_leader: this node joins, knows no leader, or could not send to it;
+//   - not_leader: the leader's check before it builds the entry;
+//   - not_committed: only raft.ErrNotLeader, given before an entry is
+//     appended; a lost leadership is outcome_unknown.
+//
+// Not proven: unavailable, which also carries any other error of the
+// leader's write (a stalled state machine's entry is in the log), an
+// internal_error, outcome_unknown, and no answer. removed is a 409.
+func nothingWritten(err error) bool {
+	switch refusal(err) {
+	case "no_leader", "not_leader", "not_committed":
+		return true
+	}
+	return false
 }
 
 // read is every ha-read of the mover. An answer older than one the mover

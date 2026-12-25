@@ -13,8 +13,9 @@ import { expect, test, type BrowserContext, type Locator, type Page } from "@pla
 // SKEP_LAB_PASSWORD_FILE by the test itself: never printed, logged, written
 // to a file or put on a command line; no cookie or storage state is saved.
 //
-// It moves guests, makes one snapshot that a move destroys, and writes one
-// file inside the jail. Run it only when that is approved.
+// It moves guests, makes one snapshot that a move destroys, and creates one
+// empty file inside the jail, at which the jail's own stop writes new data
+// (README.md). Run it only when that is approved.
 
 const HOSTS = { smith: "10.79.20.81", langrishe: "10.79.20.82", star: "10.79.20.83" } as const;
 type Host = keyof typeof HOSTS;
@@ -141,10 +142,13 @@ async function open(name: string) {
  */
 async function record() {
   await page.evaluate(() => {
-    const w = window as unknown as { labSteps: string[]; labListed: string[] };
+    const w = window as unknown as { labSteps: string[]; labListed: string[]; labReplica: string[] };
+    w.labReplica = [];
     w.labSteps = [];
     w.labListed = [];
     window.setInterval(() => {
+      const ready = document.querySelector('[data-testid="move-replica"]')?.textContent;
+      if (ready && w.labReplica.at(-1) !== ready) w.labReplica.push(ready);
       const n = document.querySelector('[data-testid="move-progress"]');
       if (!n) return;
       const at = n.querySelector('[aria-current="step"]')?.getAttribute("data-step") ?? (n.querySelector('[data-testid="move-aborting"]') ? "aborting" : "none");
@@ -153,13 +157,13 @@ async function record() {
     }, 100);
   });
 }
-async function recorded(): Promise<{ steps: string[]; listed: string[] }> {
+async function recorded(): Promise<{ steps: string[]; listed: string[]; replica: string[] }> {
   const r = await page.evaluate(() => {
-    const w = window as unknown as { labSteps?: string[]; labListed?: string[] };
-    return { steps: w.labSteps, listed: w.labListed };
+    const w = window as unknown as { labSteps?: string[]; labListed?: string[]; labReplica?: string[] };
+    return { steps: w.labSteps, listed: w.labListed, replica: w.labReplica };
   });
   expect(r.steps, "the page was not reloaded").toBeDefined();
-  return { steps: r.steps ?? [], listed: r.listed ?? [] };
+  return { steps: r.steps ?? [], listed: r.listed ?? [], replica: r.replica ?? [] };
 }
 
 /** The page's step, waited for. */
@@ -222,6 +226,11 @@ test("W1: not replicated: the card says so and offers no move; set up from the p
 
 test("W2: the move to star: the steps, what is off, and the page follows without a reload", async () => {
   test.setTimeout(15 * 60_000);
+  // The jail's own stop writes 400 MiB to /f2 when it finds this file, so
+  // that the last copy takes some seconds. Nothing is written from outside
+  // during the move: such a write could outlast the jail's shutdown.
+  const ds = `${POOL.langrishe}/skep/jail/${(await guest(JAIL)).id}`;
+  note("W2: /stopdata made", ssh("langrishe", `mp=$(zfs get -H -o value mountpoint ${ds}) && sudo touch "$mp/stopdata" && sudo ls -l "$mp/stopdata"`));
   const g = await open(JAIL);
   await record();
   const { dialog, button } = await move(JAIL, "star");
@@ -229,10 +238,6 @@ test("W2: the move to star: the steps, what is off, and the page follows without
   await button.click();
   await expect(page.getByTestId("move-progress")).toContainText(`Moving to ${nameOf("star")}`, { timeout: 30_000 });
   await atStep("stopping", 300_000);
-  // New data while it shuts down, so that the last copy takes some seconds.
-  const ds = `${POOL.langrishe}/skep/jail/${g.id}`;
-  const wrote = ssh("langrishe", `mp=$(zfs get -H -o value mountpoint ${ds}) && sudo dd if=/dev/random of="$mp/f2" bs=1m count=400 status=none && date -u +%H:%M:%S`);
-  note("W2: f2 written while the jail stops", wrote);
   const off: string[] = [];
   for (const name of [/^Restart$/, /^Take snapshot$/, /^Replicate now$/, /^Turn off$/, /^Back up now$/, /^Move to/]) {
     const b = page.getByRole("button", { name }).first();
@@ -243,8 +248,14 @@ test("W2: the move to star: the steps, what is off, and the page follows without
   await said("W2-moving", page.getByTestId("move-progress"));
   await arrived(JAIL, g.route, "langrishe", "star", true, "W2");
   const r = await recorded();
-  note("W2 seen", `steps ${r.steps.join(", ")}; listed ${r.listed.join(", ")}; off: ${off.join(", ")}`);
+  note("W2 seen", `steps ${r.steps.join(", ")}; listed ${r.listed.join(", ")}; off: ${off.join(", ")}; replica: ${r.replica.join(" | ")}`);
   expect(r.steps).toEqual(expect.arrayContaining(["stopping", "last_copy"]));
+  // After the move the card first said that no replica is ready yet.
+  expect(r.replica.some((x) => x.startsWith("no ready replica yet"))).toBe(true);
+  const f2 = ssh("star", `mp=$(zfs get -H -o value mountpoint ${POOL.star}/skep/jail/${g.id}) && sudo ls -l "$mp/f2" "$mp/slowstop.done" && if sudo test -e "$mp/stopdata"; then echo stopdata left; fi`);
+  note("W2: on star", f2);
+  expect(f2).toContain(String(400 * 1024 * 1024));
+  expect(f2).not.toContain("stopdata left");
   expect(withNode).toEqual([]);
 });
 

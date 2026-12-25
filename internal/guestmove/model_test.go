@@ -97,10 +97,12 @@ type world struct {
 	notCurrentOn string
 	onCheck      func()
 	// after is what B's operator does the moment the move completed:
-	// "target" (replicate to the third member) or "delete"; afterDone says
-	// it was done.
-	after     string
-	afterDone bool
+	// "target" (replicate to the third member) or "delete"; afterTaken says
+	// that it has begun, so that it is done once; afterDone that it is
+	// finished, the guest gone from B's store and disk too.
+	after      string
+	afterTaken bool
+	afterDone  bool
 	// outcomeLeft: the guest was left down as F5 says.
 	outcomeLeft bool
 
@@ -116,6 +118,15 @@ type world struct {
 	// afterCancel runs right after a guest.leave.cancel, under the agents'
 	// lock, before the mover can see its answer.
 	afterCancel func(a modelAgent)
+
+	// Amendment 11, the first entry of a move. startFor is the movers' limit
+	// on it, 10 s unless set. behind makes a node's copy of the state stay at
+	// an older answer, by name. onWrite, when it returns an error, is the
+	// answer of an ha-write; noQuorum is what A's own quorum check says.
+	startFor time.Duration
+	behind   map[string]*haapi.Answer
+	onWrite  func(ctx context.Context, req haapi.WriteRequest) error
+	noQuorum bool
 }
 
 // The breaks of amendment 10 (world.breaks): the mover reads the states as
@@ -328,6 +339,13 @@ func (h modelHA) Read(ctx context.Context, after uint64, wait time.Duration) (ha
 		return haapi.Answer{}, haapi.ErrNoAnswer
 	}
 	w.mu.Lock()
+	if old := w.behind[h.mn.name]; old != nil {
+		w.mu.Unlock()
+		if wait > 0 && old.Index <= after {
+			_ = sleepCtx(ctx, min(wait, 5*time.Millisecond))
+		}
+		return *old, nil
+	}
 	if old := w.stale[h.mn.name]; old != nil {
 		delete(w.stale, h.mn.name)
 		w.mu.Unlock()
@@ -368,6 +386,14 @@ func (h modelHA) Write(ctx context.Context, req haapi.WriteRequest) (haapi.Write
 		w.fail("ha-write refused the actor %s of %s", req.Actor, req.Type)
 		return haapi.WriteResult{}, &haapi.Error{HTTPStatus: 400, Code: "invalid_request"}
 	}
+	w.mu.Lock()
+	on := w.onWrite
+	w.mu.Unlock()
+	if on != nil {
+		if err := on(ctx, req); err != nil {
+			return haapi.WriteResult{}, err
+		}
+	}
 	if w.roll(0.05) {
 		return haapi.WriteResult{}, &haapi.Error{HTTPStatus: 503, Code: "outcome_unknown", Message: "lost before"}
 	}
@@ -384,6 +410,19 @@ func (h modelHA) Write(ctx context.Context, req haapi.WriteRequest) (haapi.Write
 			h.commit(req, data, "delayed ")
 		}()
 		return haapi.WriteResult{}, &haapi.Error{HTTPStatus: 503, Code: "outcome_unknown", Message: "in flight"}
+	}
+	if strings.HasSuffix(req.OpID, ":started") && w.roll(0.05) {
+		// The first entry's write never answers; the entry may still commit,
+		// after Start has given up (amendment 11).
+		if delay, ok := w.delayed(0.5); ok {
+			go func() {
+				defer w.pending.Done()
+				time.Sleep(2 * delay)
+				h.commit(req, data, "unanswered ")
+			}()
+		}
+		<-ctx.Done()
+		return haapi.WriteResult{}, haapi.ErrNoAnswer
 	}
 	r, err := h.commit(req, data, "")
 	w.mu.Lock()
@@ -435,16 +474,17 @@ func (w *world) operatorOnB() {
 	w.mu.Lock()
 	s, _ := w.m.GuestSettings(w.guest)
 	g, ok := w.m.GuestByID(w.guest)
-	if w.after == "" || w.afterDone || !ok || s.Busy() || g.Owner != b.n.id {
+	if w.after == "" || w.afterTaken || !ok || s.Busy() || g.Owner != b.n.id {
 		w.mu.Unlock()
 		return
 	}
-	w.afterDone = true
+	w.afterTaken = true
 	if w.after == "target" {
 		if _, err := w.apply(clusterstate.TypeGuestReplication, "op-target", "user:andy", b.n.id,
 			clusterstate.GuestReplication{GuestID: w.guest, Target: thirdID, IntervalS: 900}); err != nil {
 			w.failed = cmpOr(w.failed, "B's operator could not change the target: "+err.Error())
 		}
+		w.afterDone = true
 		w.mu.Unlock()
 		return
 	}
@@ -466,6 +506,10 @@ func (w *world) operatorOnB() {
 	b.n.disk.mu.Lock()
 	delete(b.n.disk.trees, w.guest)
 	b.n.disk.mu.Unlock()
+	// Under B's lock, as everywhere: a node's lock first, then the world's.
+	w.mu.Lock()
+	w.afterDone = true
+	w.mu.Unlock()
 }
 
 // The agent as the mover uses it (guestmover.Agent): each call takes the
@@ -1079,10 +1123,26 @@ func (mn *mnode) startMover() {
 	mn.w.note("%s mover start", mn.name)
 	mn.mover = guestmover.New(guestmover.Options{HA: modelHA{mn}, Agent: modelAgent{mn}, Relay: modelRelay{mn},
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), RetryEvery: max(mn.w.retry, 3*time.Millisecond), StallAfter: cmp.Or(mn.w.stall, time.Hour),
-		PollWait: mn.w.pollWait(), Poll: time.Millisecond})
+		PollWait: mn.w.pollWait(), Poll: time.Millisecond, StartFor: mn.w.startFor, Quorum: mn.quorum})
 	ctx, cancel := context.WithCancel(context.Background())
 	mn.stop, mn.done = cancel, make(chan struct{})
 	go func(m *guestmover.Mover, done chan struct{}) { defer close(done); m.Follow(ctx) }(mn.mover, mn.done)
+}
+
+// quorum is skep-api's own quorum check on a node.
+func (mn *mnode) quorum() bool {
+	mn.w.mu.Lock()
+	defer mn.w.mu.Unlock()
+	return !mn.w.noQuorum || mn != mn.w.nodes[0]
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
 }
 
 func (mn *mnode) stopMover() {
@@ -1215,6 +1275,7 @@ func newWorld(t *testing.T, seed int64, breaks string, d dbs) *world {
 
 func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, outcome string) {
 	w := newWorld(t, seed, breaks, d)
+	w.startFor = time.Duration(10+seed%4*10) * time.Millisecond
 	defer func() { outcome = w.outcome }()
 	for _, mn := range w.nodes {
 		mn.startMover()
@@ -1297,6 +1358,9 @@ func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, ou
 	}
 	if s, _ := w.m.GuestSettings(w.guest); s.LastMove != nil {
 		w.outcome = s.LastMove.Result + "/" + s.LastMove.Detail
+		if !started {
+			w.outcome += "+appeared after Start gave up"
+		}
 	}
 	if w.afterDone {
 		w.outcome += "+" + w.after

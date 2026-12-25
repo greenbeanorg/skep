@@ -128,14 +128,25 @@ func (m *Mover) Start(ctx context.Context, kind, guestID string, req models.Move
 	r := &run{m: m, kind: kind, guestID: guestID, moveID: m.o.NewID(), from: a.NodeID, to: to, clusterID: a.ClusterID,
 		discard: req.DiscardSnapshots}
 	r.ctx, r.cancel = context.WithCancel(m.ctx)
+	// Whose move takes the slot decides the reason: this node's copy of the
+	// state can be behind the guest's own first entry (amendment 11).
+	reason, text := models.ReasonMoving, ""
 	m.mu.Lock()
-	if m.run != nil || m.settling[guestID] {
-		m.mu.Unlock()
-		r.cancel()
-		return out, models.MoveRefused(models.ReasonBusy, "this node runs a move already; one at a time", nil)
+	switch {
+	case m.run != nil && m.run.guestID == guestID:
+		text = "the guest is moving already"
+	case m.settling[guestID]:
+		text = "the end of the guest's last move is still being finished here"
+	case m.run != nil:
+		reason, text = models.ReasonBusy, "this node runs a move already; one at a time"
+	default:
+		m.run = r
 	}
-	m.run = r
 	m.mu.Unlock()
+	if text != "" {
+		r.cancel()
+		return out, models.MoveRefused(reason, text, nil)
+	}
 	release := func() {
 		m.mu.Lock()
 		if m.run == r {
@@ -174,14 +185,19 @@ func (m *Mover) Start(ctx context.Context, kind, guestID string, req models.Move
 	}
 	r.wasRunning = check.Running
 	r.set(models.MoveStepMarking, "marking the guest moving")
-	o, err := m.writeUntil(ctx, r.say, clusterstate.TypeGuestMoving, opID(r.moveID, "started"), userActor(ctx),
+	o, said, err := m.writeFirst(ctx, opID(r.moveID, "started"), userActor(ctx),
 		haapi.MovingData{GuestID: guestID, MoveID: r.moveID, Phase: clusterstate.MovePhaseStarted, To: to, WasRunning: r.wasRunning})
 	if o != applied {
 		release()
 		if o == refused {
 			return out, models.MoveRefused(cmpOr(refusal(err), models.ReasonMoving), "the cluster refused the move: "+err.Error(), nil)
 		}
-		return out, auth.NoQuorum(auth.OutcomeUnknown, "the move was not started: "+errText(err))
+		m.log.Warn("move: not started, the first entry could not be written", "guest_id", guestID, "move_id", r.moveID, "outcome", said, "error", err)
+		if said == auth.OutcomeNotWritten {
+			return out, auth.NoQuorum(said, "the cluster has no quorum: the move was not started; nothing was written")
+		}
+		return out, auth.NoQuorum(said, "the cluster did not say whether the move was written. It may still appear; it then aborts by itself, "+
+			"and the guest is left running. The guest's move status shows it (GET …/move)")
 	}
 	m.log.Info("move: started", "guest_id", guestID, "move_id", r.moveID, "to", to, "was_running", r.wasRunning)
 	sctx := m.systemCtx(actx)
@@ -400,8 +416,8 @@ next:
 				return t, err
 			})
 			accepted = accepted || taken
-			if ctx.Err() != nil {
-				return ctx.Err()
+			if ctx.Err() != nil || r.ctx.Err() != nil { // ctx ends a little after r.ctx (withCancel)
+				return context.Canceled
 			}
 			if r.kind == "vm" && !force && d.Status == models.TaskInterrupted && again < stopAgain && m.o.Now().Before(until) {
 				again++

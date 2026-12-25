@@ -103,8 +103,9 @@
   only in state `stopped`, the agent refuses the last copy of an active
   guest, a start owed after an abort waits for a stop that is still going on,
   and a VM's stop that the agent's restart interrupted is asked again.
-- **Amendment 11 (2026-12-25)** is **Proposed**: step 9b-1b, a planned move
-  in the web interface, two small faults of the mover, and what the kill
+- **Amendment 11 (2026-12-25)** is **Accepted** (Andy, 2026-12-25, by
+  sending the prompt of its merge run): step 9b-1b, a planned move in the
+  web interface, five small faults of the mover, and what the kill
   loop and the moves without quorum showed on the lab.
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
@@ -4580,10 +4581,10 @@ The model test has the condition that the move forces no VM off before a
 graceful stop had its full time (or was interrupted four times). It found
 the fault in 11 of 2,000 seeds before the fix.
 
-## Amendment 11 (2026-12-25, Proposed)
+## Amendment 11 (2026-12-25, Accepted)
 
-**Status: Proposed.** It adds the second half of step 9b-1. No decision of
-Part A, C1 to C14 or amendments 1 to 10 changes. No entry type, apply rule,
+**Status: Accepted** (Andy, 2026-12-25, by sending the prompt of its merge
+run). It adds the second half of step 9b-1. No decision of Part A, C1 to C14 or amendments 1 to 10 changes. No entry type, apply rule,
 migration, gate rule, route, message between nodes or order of an abort
 does either.
 
@@ -4606,7 +4607,7 @@ does either.
 - `api/openapi.yaml` documents `moving` on a VM and a container. The agent
   has given it since amendment 9.
 
-### 2. Two faults of the mover
+### 2. Five faults of the mover
 
 - **A stop the agent did not take now** (no answer, another build, a full
   queue, draining) counted as a stop that had failed. A VM was then forced
@@ -4619,21 +4620,68 @@ does either.
 - **A start of a guest that was already `starting`** was refused, and the
   move ended with `start_failed` although the guest came up. The mover waits
   for it now.
+- **An abort was seen microseconds late** by the step that stops the guest,
+  because the step's context is ended in another goroutine. When the agent
+  restarted in that window, the guest was asked for one more graceful stop,
+  and the abort waited for it. The step now looks at the run's own context
+  after each stop request. The abort still says `operator`.
+- **A second request for the same guest was refused with the wrong reason**,
+  `busy` ("another move") instead of `moving`, while the node's own copy of
+  the cluster state did not have the move yet. The check that a node runs one
+  move at a time now looks whose move it is: the guest's own, or the end of
+  its last move that is still being finished, is `moving`; another guest's
+  is `busy`.
+- **A move asked for just after quorum was lost hung** for as long as the
+  client waited, and would have begun had quorum come back meanwhile. The
+  first entry is now repeated for at most 10 s, with pauses of at most
+  500 ms, and no longer once this node's own quorum check says no. Then the
+  answer is `503 no_quorum`. Its outcome is `not_written` only when every
+  attempt was answered with a code that proves it (`no_leader`,
+  `not_leader`, `not_committed`), else `unknown`: the entry may still apply.
+  If it does, no run here knows the move, and the mover's loop aborts it
+  (`restarted`) as it does after a restart of `skep-api`; the guest is never
+  stopped. The later entries of a move are repeated as before.
 
-Neither could leave two running copies. The model test refuses stops at
-random now; its conditions are unchanged. A new test shows that a leave row
+None of them could leave two running copies. The model test refuses stops at
+random now, lets a first entry go without an answer, and lets one apply after
+the mover gave up; its conditions are unchanged. A new test shows that a leave row
 of another cluster is left alone and named by the health check.
 
 ### 3. What the lab showed
 
-Pending: the kill loop and the moves without quorum have not run yet. What
-sections 1 and 2 say is tested on Linux only, against models of the agent
-and the cluster.
+Build `8e39702` on smith, langrishe and star, 2026-12-25
+([results](../../tests/integration/replication/results/9b1b-8e39702-20261225.md)).
+No guest ran on two nodes, was startable on two, or lost data. The guests
+had no NIC, and the VM no operating system.
+
+- **The pages** did what section 1 says: the card, the notice, the abort, a
+  guest with a snapshot, a stopped VM, and the page following the guest.
+- **The kill loop:** `skep-api` or the agent was killed 48 times, on the old
+  or the new owner, at every step of a jail's move. Each move ended by itself
+  as designed, completed or aborted, with the jail running on one node.
+- **Without quorum:** with the old owner cut off after the jail had stopped,
+  the move waited, the jail ran nowhere, and the move completed once quorum
+  was back. With the target cut off, it aborted and the jail ran again.
+- **A jail's shutdown when the agent dies:** the first `jail -r` goes on, and
+  the new agent starts a second one beside it. The jail's shutdown scripts
+  run twice; none was cut short.
+
+That check also showed the last two faults of section 2. Both were then
+fixed and checked on build `925db66` the same evening
+([results](../../tests/integration/replication/results/9b1b-fixes-925db66-20261225.md)):
+
+- **A second request for the same guest** was refused with `moving` each time,
+  on the page in plain words and six times without it. Four of the seven
+  requests were refused by the check of the move slot, before the node's own
+  copy of the cluster state had the move.
+- **A move asked for just after quorum was lost** was answered `503 no_quorum`,
+  `not_written`, after 2.7 s, and at once when `skep-api` had noticed the
+  loss. The guest ran on, and no move began when quorum was back.
+
+Not seen on the lab: the outcome `unknown`, and an entry that applies after the
+mover gave up. Both are tested on the real state machine only.
 
 ### 4. Not built
 
 High availability and its page (9c). The API gives no time for the last
-move, so the card does not say when it was. An agent that restarts within
-microseconds of an abort is asked for one more graceful stop, which the
-abort then waits for: it takes longer and nothing else changes
-([backlog](../backlog.md)).
+move, so the card does not say when it was ([backlog](../backlog.md)).

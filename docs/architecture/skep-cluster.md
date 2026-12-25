@@ -1,35 +1,64 @@
-# skep-cluster (Milestone 8, steps 8a to 8d-1)
+# skep-cluster (Milestones 8 and 9)
 
 `skep-cluster` is the third Skep service, next to `skep-agent` and
 `skep-api`. It holds the node's cluster key, the cluster membership and
 the replicated store, and runs as its own unprivileged account. The design
-is [ADR 0013](../decisions/0013-clustering.md) with its amendments 1, 2
-and 3 (amendment 3 Accepted with the 8b-2b PR); this page describes
-what is built.
+is [ADR 0013](../decisions/0013-clustering.md) with its amendments 1 to 14,
+all Accepted; what Milestone 9 added is in
+[ADR 0014](../decisions/0014-ha-and-backup.md). This page describes what is
+built. What was checked on which host is in the
+[status page](../status.md#cluster).
 
-**Built so far:** every host is a one-node cluster (8a), and a host
-**without guests** can join another cluster (8b-1): `join-request`,
-`admit`, `admit --withdraw`, `join`, Raft over TLS 1.3 on port 8444 with
-the sender checked on every RPC, pending entries with expiry and
-withdrawal, the join's four steps and their crash points, promotion once
-caught up and applied by every member, and the applied-membership file.
-Step 8b-2a adds **removal** (`remove`, three records driven by the leader
-loop), **`leave --wipe`**, **`join --abandon`**, **`listen -none`**, the
-`state/` directory with crash-safe file steps, and health after a
-removal. Step 8b-2b adds **node key rotation** (`key rotate`, `key
-rotate --abort`), the **cannot-say byte** after the handshake, a
-**per-node connection limit**, **clock-offset health**, the **cluster
-audit** with `audit verify`, and the `key_refused` warning (see
-[Step 8b-2b](#step-8b-2b-key-rotation-cannot-say-limits-clock-audit)).
-**Step 8c-1** (replicated users) puts the users in the log: `skep-api`
-keeps a read copy of them in `api.db` and sends every user change through
-`skep-cluster` (see [Step 8c-1](#step-8c-1-users-in-the-replicated-log)).
-**Not built yet**: `skep-setup` initialising and starting `skep_cluster`,
-and admit, withdraw and remove in the public API (8c-2); joining a host
-with guests (8d); forwarding (8e). `skep-agent` does not use
-`skep-cluster`.
+**Built, Milestone 8 (steps 8a to 8g-2, in release 0.2):**
 
-**Validated on FreeBSD:** step 8a on `smith` (2026-11-24, build `67396a5`,
+- every host is a one-node cluster (8a), and a host can join another
+  cluster (8b-1), since 8d-2 with its guests: `join-request`, `admit`,
+  `admit -withdraw`, `join`, Raft over TLS 1.3 on port 8444 with the
+  sender checked on every RPC, promotion once caught up, and the
+  applied-membership file;
+- removal (`remove`), `leave --wipe`, `join --abandon` and `listen -none`
+  (8b-2a); [node key rotation, the per-node connection limit, clock health,
+  the cluster audit](#step-8b-2b-key-rotation-cannot-say-limits-clock-audit)
+  (8b-2b);
+- [the users in the replicated log](#step-8c-1-users-in-the-replicated-log)
+  (8c-1); `skep-setup` initialises, enables and starts the service, and
+  admissions and removals are in the public API (8c-2);
+- [the guest inventory](#step-8d-1-the-guest-inventory), which keeps VM and
+  jail names unique in the cluster (8d-1), and
+  [`remove --forget-guests`](#step-8d-2-a-join-with-guests-remove---forget-guests)
+  (8d-2);
+- [forwarding between the nodes' `skep-api`s](#step-8e-1-forwarding-between-nodes-adr-0013-amendment-8)
+  on port 8445 (8e-1 to 8e-2b);
+- [the backup of the cluster store](#step-8f-1-the-backup-of-the-cluster-store-adr-0013-amendment-11)
+  (8f-1) and
+  [maintenance mode](#step-8f-2-maintenance-mode-adr-0013-amendment-12) (8f-2);
+- [feature levels](#step-8g-1-feature-levels-adr-0013-amendment-13) (8g-1),
+  and [`recover` and `db restore`](#step-8g-2-recover-and-restore-adr-0013-amendment-14)
+  (8g-2).
+
+**Built, Milestone 9 so far (on `main` only, not in a release):**
+[feature level 2](#step-9a-1-feature-level-2-groundwork-adr-0014-amendment-1),
+under which the log also holds each guest's replication setting, what its
+target says of its replica, its daily backup job, and a planned move of the
+guest to its replication target
+([replication between nodes](#replication-between-nodes-adr-0014-amendment-3)).
+
+**Not built yet:** high availability (step 9c of ADR 0014): fencing, a
+guest's restart on another node after a failure, and `skep-api` doing any of
+that by itself. A guest moves only when an administrator moves it.
+
+`skep-agent` does not talk to `skep-cluster`: it opens neither its socket
+nor its store. `skep-api` does, and hands the agent what it needs (for
+example the maintenance state) in its requests.
+
+The step sections below describe each step as it was built. Where one names
+something as missing that is listed as built here, this introduction holds.
+
+**The first records on FreeBSD** (those of the later steps are in
+[tests/integration/cluster/results](../../tests/integration/cluster/results/)
+and
+[tests/integration/replication/results](../../tests/integration/replication/results/)):
+step 8a on `smith` (2026-11-24, build `67396a5`,
 [record](../../tests/integration/cluster/results/8a-67396a5-20261124-smith.md)).
 Step 8b-1 on `smith`, `langrishe` and `star` (2026-11-24, build `2de184b`,
 [record](../../tests/integration/cluster/results/8b1-2de184b-20261124.md)):
@@ -53,9 +82,9 @@ in-process only.
 | Piece | Where | Notes |
 |---|---|---|
 | Service account | `skep-cluster`, UID and GID **410** | Created by the package's pre-install script, as the `skep` account (409) is. Not the `skep` account: `skep-api` must not be able to read the node key |
-| Service | `/usr/local/sbin/skep-cluster`, rc.d `skep_cluster` | Refuses to run as root. Not enabled by the package or by `skep-setup` |
-| Configuration | `/usr/local/etc/skep/cluster.json`, `root:skep-cluster`, `0640` | Written by the root-run commands (`init`, `listen`, `join-request`); the service reads it and cannot change it |
-| Data directory | `/var/db/skep/cluster`, `skep-cluster:skep-cluster`, `0700` | `node.key` (`0600`), `node.crt`, `audit/` (`0700`, the cluster audit, segments `0600`), and `state/` (`0700`) holding `raft.db` (`0600`), `snapshots/`, `membership.json` (`0600`) and, on a removed node, `removed.json` (`0600`); while joining also `join.json` (`0600`) and `standalone.<UTC time>/` (`0700`, a renamed `state/`); while `leave --wipe` runs, `wipe.json` (`0600`); while the node rotates its key, `node.key.next` (`0600`) and `rotate.json` (`0600`). Nothing in it belongs to root |
+| Service | `/usr/local/sbin/skep-cluster`, rc.d `skep_cluster` | Refuses to run as root. The package does not enable it; `skep-setup` initialises, enables and starts it (since 8c-2) |
+| Configuration | `/usr/local/etc/skep/cluster.json`, `root:skep-cluster`, `0640` | Written by the root-run commands (`init`, `listen`, `join-request`, `leave --wipe`); the service reads it and cannot change it |
+| Data directory | `/var/db/skep/cluster`, `skep-cluster:skep-cluster`, `0700` | `node.key` (`0600`), `node.crt`, `audit/` (`0700`, the cluster audit, segments `0600`), and `state/` (`0700`) holding `raft.db` (`0600`), `snapshots/`, `membership.json` (`0600`) and, on a removed node, `removed.json` (`0600`); while joining also `join.json` (`0600`) and `standalone.<UTC time>/` (`0700`, a renamed `state/`); while `leave --wipe` runs, `wipe.json` (`0600`); while the node rotates its key, `node.key.next` (`0600`) and `rotate.json` (`0600`). [Recover and restore](#step-8g-2-recover-and-restore-adr-0013-amendment-14) add `recover.json`, `restore.json`, `state.restore/` and `replaced.<UTC time>/`. Nothing in it belongs to root |
 | Local API | Unix socket `/var/run/skep-cluster/cluster.sock` | Peer credentials checked; see the table below |
 | Node-to-node listener | TCP **8444** on the management address | Open only after `listen -address`, `join-request -address` or `init -address`. A single host opens no port |
 
@@ -699,7 +728,11 @@ three rounds in a row, warning), `key_rotation` (what a rotation waits
 for, warning), `clock` (offsets over 5 s warning, over 15 s critical),
 `joining` (this node's own join: critical when it was refused after an
 unknown outcome), `dropped` (step 8g-2: members dropped by a recover or
-restore that the leader is removing or that own guests, warning), and on a removed node only `removed` (critical). `skep-api`'s health does not include it yet.
+restore that the leader is removing or that own guests, warning), and on a
+removed node only `removed` (critical). `skep-api`'s
+own health does not repeat these checks: its check `cluster_users` says when
+this node has no quorum, `cluster_maintenance` and `node_forwarding` cover
+their parts, and the rest is read here.
 
 ## hashicorp/raft v1.8.0: facts the design relies on
 
@@ -1798,17 +1831,21 @@ root (never in a shipped build).
   `skep-cluster` on its own node, and a cut-off tail cannot be detected;
   the other members' audits are the cross-check (no external anchor in
   0.2).
-- The clock check only reports; `node_clock_skew` arrives with 8e.
+- The clock check only reports. Since 8e-1 a request is not forwarded to a
+  node whose clock is more than 15 s off (`node_clock_skew`).
 - With a member down, a join cannot finish (by design, amendment 1), and a
   removal that leaves too few answering voters is refused unless
   `-allow-unanswered`; such a removal may not finish until the member
   returns, because the configuration without the removed node needs it.
-- `admit` and `remove` are root-only on a member; through the API from 8c.
+- The commands `admit` and `remove` are root-only on a member. Since 8c-2 the
+  API admits, withdraws and removes too (`cluster:manage`), without
+  `-allow-unanswered`.
 - A clustered node's address cannot be changed; `listen` and `listen
   -none` refuse on a node that is not alone.
-- The operation IDs applied so far are kept without a bound (step 8c).
-- `skep-setup` does not know the service: after a package upgrade, restart
-  it by hand (`service skep_cluster restart`).
+- An applied operation ID is remembered for 100,000 log entries (since 8c-1):
+  a write repeated later than that would be applied again.
+- A package upgrade alone does not restart the service: `skep-setup upgrade`
+  does, after a backup of the cluster store.
 - A member that was down while a node was removed still pins it until it
   has caught up (ADR 0013 amendment 1, point 6); health names such
   members, and the operator rule is to wipe them if the removed node was

@@ -146,7 +146,8 @@ records no time for the last move, so the card does not say when it was.
   activation that keeps failing, an agent's move record that is older
   than ten minutes, and a guest that an aborted move left stopped ("the
   move of X was aborted and X did not start again: …"), until it runs, is
-  gone or is moved again.
+  gone or is moved again, and only until `skep-api` restarts: it keeps this
+  in memory and does not name the guest afterwards.
 
 ## Aborting
 
@@ -189,7 +190,8 @@ show` says why it waits:
 
 It does not wait for maintenance, nor for a start that fails. The move
 then ends `completed` with `start_failed` on the new node; on the old node
-the guest stays stopped and the health check `moves` says so.
+the guest stays stopped and the health check `moves` says so, until
+`skep-api` restarts.
 
 If `skep-api` stops between the abort and the start, it starts the guest
 when it is back, unless another task on the guest has run or was begun
@@ -197,7 +199,8 @@ since (your own start or stop, or a start that was interrupted): then the
 guest is left as it is, and you start it.
 
 `move show` prints the last move: `completed`, or `aborted` with why:
-`operator`, `restarted` (skep-api started again), `marking` (the
+`operator`, `restarted` (skep-api started again, or had given up the
+request before the move appeared), `marking` (the
 guest's node did not see the move begin), `stalled` (ten
 minutes without progress), `leave_refused`, `copy_failed`,
 `stop_failed`, `full_copy` (the last copy would have been a full copy),
@@ -205,6 +208,15 @@ minutes without progress), `leave_refused`, `copy_failed`,
 no longer start the copy), `owner_refused`, or `failed`.
 
 ## When a move is refused
+
+A second request for a guest that moves already is refused with `moving`,
+also while the end of its last move is still being finished; `busy` means
+that the node runs another guest's move.
+
+A move asked for without quorum is answered `503 no_quorum` within about ten
+seconds: with the outcome `not_written` nothing has begun, and with `unknown`
+the move may still appear, and then aborts by itself with the guest left
+running (`move show` says `aborted`, `restarted`).
 
 Refusals come before anything changes, with `details.reason`: 409
 `move_refused`, or 409 `activation_refused` when the target could not
