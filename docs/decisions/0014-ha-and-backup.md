@@ -4536,8 +4536,21 @@ request. The model test (D39) gained those states, an operator's stop at any
 moment of a move, and the condition that the guest is never active on two
 nodes, nor on the old one once the owner has changed.
 `TestMoveModelWithoutTheFix` takes the fix out again: without either half
-the model finds the fault, and each half alone keeps it away. Neither the
-fault nor the fix has been run on FreeBSD (pending FreeBSD validation).
+the model finds the fault, and each half alone keeps it away.
+
+**On FreeBSD (2026-12-25, build 2bb6841, three lab hosts).** The hosts
+themselves were read about four times a second. In no case was the guest
+active on two nodes, or on the old one once the owner had changed. A jail
+whose operator's stop outlasted the copy by 12 s was waited for, and only
+then copied a last time. A VM frozen with SIGSTOP, left `stopping` by a stop
+that had timed out, got the move's 90 s and was then forced off in 5 s. It
+was gone from the old node 1.0 s before the owner changed. A move begun while
+a stop ran aborted `leave_refused`, and the jail stayed stopped. The agent
+killed with `kill -9` during a VM's shutdown was back after about 5 s; the
+guest was asked again and shut down by itself, with no force-stop (section
+5). The faults themselves were not reproduced on a build without the fix.
+Each case ran once:
+[9b1b-active-2bb6841-20261225.md](../../tests/integration/replication/results/9b1b-active-2bb6841-20261225.md).
 
 ### 5. The agent restarts while a VM shuts down
 
