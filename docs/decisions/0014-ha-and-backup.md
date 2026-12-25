@@ -4631,9 +4631,35 @@ of another cluster is left alone and named by the health check.
 
 ### 3. What the lab showed
 
-Pending: the kill loop and the moves without quorum have not run yet. What
-sections 1 and 2 say is tested on Linux only, against models of the agent
-and the cluster.
+Build `8e39702` on smith, langrishe and star, 2026-12-25
+([results](../../tests/integration/replication/results/9b1b-8e39702-20261225.md)).
+No guest ran on two nodes, was startable on two, or lost data. The guests
+had no NIC, and the VM no operating system.
+
+- **The pages** did what section 1 says: the card, the notice, the abort, a
+  guest with a snapshot, a stopped VM, and the page following the guest.
+- **The kill loop:** `skep-api` or the agent was killed 48 times, on the old
+  or the new owner, at every step of a jail's move. Each move ended by itself
+  as designed, completed or aborted, with the jail running on one node.
+- **Without quorum:** with the old owner cut off after the jail had stopped,
+  the move waited, the jail ran nowhere, and the move completed once quorum
+  was back. With the target cut off, it aborted and the jail ran again.
+- **A jail's shutdown when the agent dies:** the first `jail -r` goes on, and
+  the new agent starts a second one beside it. The jail's shutdown scripts
+  run twice; none was cut short.
+
+Two faults of the product, neither fixed in this step:
+
+- **A second request for the same guest can be refused with the wrong
+  reason:** `busy` ("another move") instead of `moving`, for the moment in
+  which the node's own copy of the cluster state does not have the move yet.
+- **A move asked for just after quorum is lost is not refused at once.**
+  `skep-api` notices the loss a little later than the cluster page shows it.
+  Until then the request passes the check and waits, for as long as the client
+  does, instead of answering `503 no_quorum`.
+
+Not seen on the lab: the refusal `moving` in words on the page, and the
+refusal `no_quorum` of a move once `skep-api` has noticed.
 
 ### 4. Not built
 
