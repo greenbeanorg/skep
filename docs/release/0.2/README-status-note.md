@@ -1,6 +1,6 @@
 # README status note for 0.2
 
-*This note is at the top of README.md. Change the two together. Links are
+*This note is under "Status and security" in README.md. Change the two together. Links are
 relative to the repository root, as README.md needs.*
 
 ---
