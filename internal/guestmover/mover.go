@@ -87,6 +87,9 @@ type Options struct {
 	// StallAfter how long a step may wait without progress (D26: 10 min);
 	// PollWait is ha-read's long-poll wait. Tests set them shorter.
 	RetryEvery, StallAfter, PollWait time.Duration
+	// StartFor is how long Start repeats a move's first entry (amendment
+	// 11: 10 s). Tests set it shorter.
+	StartFor time.Duration
 	// Poll is how often a task or the state is read again while waiting;
 	// 250 ms when zero.
 	Poll time.Duration
@@ -103,6 +106,10 @@ const (
 	// PollWait is skep-cluster's longest ha-read wait: a longer one is
 	// refused (400), so every long-poll read would fail.
 	PollWait = haapi.MaxWait
+	// StartFor is how long Start repeats a move's first entry, with pauses
+	// of startPause at the most (amendment 11), as usercopy.RepeatFor.
+	StartFor   = 10 * time.Second
+	startPause = 500 * time.Millisecond
 )
 
 // Mover is the planned moves of one skep-api.
@@ -158,6 +165,9 @@ func New(o Options) *Mover {
 	}
 	if o.PollWait <= 0 || o.PollWait > haapi.MaxWait {
 		o.PollWait = PollWait
+	}
+	if o.StartFor <= 0 {
+		o.StartFor = StartFor
 	}
 	if o.Poll <= 0 {
 		o.Poll = 250 * time.Millisecond
