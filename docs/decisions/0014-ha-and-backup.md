@@ -103,6 +103,9 @@
   only in state `stopped`, the agent refuses the last copy of an active
   guest, a start owed after an abort waits for a stop that is still going on,
   and a VM's stop that the agent's restart interrupted is asked again.
+- **Amendment 11 (2026-12-25)** is **Proposed**: step 9b-1b, a planned move
+  in the web interface, two small faults of the mover, and what the kill
+  loop and the moves without quorum showed on the lab.
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
   (code, documents, library; cited "probe facts X.n"),
@@ -4378,7 +4381,8 @@ read), `internal/backup/setaside.go` (the move's busy refusal),
 ### 7. Not built
 
 The web pages, the time-bounded kill loop, and the no-quorum refusal on
-the lab (9b-1b); HA (9c); the backlog rows of D37.
+the lab (9b-1b); HA (9c); the backlog rows of D37. Step 9b-1b is in
+amendment 11.
 
 ### 8. Faults the model test found, and their fixes
 
@@ -4575,3 +4579,61 @@ ran. The fault is older than this amendment.
 The model test has the condition that the move forces no VM off before a
 graceful stop had its full time (or was interrupted four times). It found
 the fault in 11 of 2,000 seeds before the fix.
+
+## Amendment 11 (2026-12-25, Proposed)
+
+**Status: Proposed.** It adds the second half of step 9b-1. No decision of
+Part A, C1 to C14 or amendments 1 to 10 changes. No entry type, apply rule,
+migration, gate rule, route, message between nodes or order of an abort
+does either.
+
+### 1. What this step builds
+
+- **The Move card** on a guest's page: the replication target, whether its
+  replica is ready, how the last move ended, and the move itself
+  (`ha:manage`). A guest with snapshots of its own is moved only once its
+  name is typed: `discard_snapshots` is never sent otherwise.
+- **The notice** at the top of the page while a guest moves: the steps, the
+  present one with its message and how long it has lasted, and the abort
+  while the owner has not changed.
+- **The page follows the guest** to its new node without a reload, and sends
+  nothing more to the old one. While the new owner activates the guest and
+  refuses to read it, the page keeps its last data, for 60 s at most.
+- **After a move** the page does not call the guest protected until the old
+  node has reported its replica ready.
+- What the agent refuses while a guest moves is disabled, with the reason.
+  Stop and Force stop stay.
+- `api/openapi.yaml` documents `moving` on a VM and a container. The agent
+  has given it since amendment 9.
+
+### 2. Two faults of the mover
+
+- **A stop the agent did not take now** (no answer, another build, a full
+  queue, draining) counted as a stop that had failed. A VM was then forced
+  off although it had never been asked to shut down, and a jail's move
+  aborted. The same graceful stop is now asked again, for the step's ten
+  minutes. That holds for an agent that is down too: the mover reads the
+  guest's state before each request, and a read without an answer is
+  repeated in the same way. A force-stop follows only a graceful stop that
+  the agent accepted.
+- **A start of a guest that was already `starting`** was refused, and the
+  move ended with `start_failed` although the guest came up. The mover waits
+  for it now.
+
+Neither could leave two running copies. The model test refuses stops at
+random now; its conditions are unchanged. A new test shows that a leave row
+of another cluster is left alone and named by the health check.
+
+### 3. What the lab showed
+
+Pending: the kill loop and the moves without quorum have not run yet. What
+sections 1 and 2 say is tested on Linux only, against models of the agent
+and the cluster.
+
+### 4. Not built
+
+High availability and its page (9c). The API gives no time for the last
+move, so the card does not say when it was. An agent that restarts within
+microseconds of an abort is asked for one more graceful stop, which the
+abort then waits for: it takes longer and nothing else changes
+([backlog](../backlog.md)).

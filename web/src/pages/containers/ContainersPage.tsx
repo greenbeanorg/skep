@@ -95,6 +95,7 @@ export function ContainersPage() {
                     <TableCell className="space-x-1.5">
                       <ContainerStateBadge state={c.state} />
                       {!c.provisioned ? <Badge tone="info">provisioning</Badge> : null}
+                      {c.moving ? <Badge tone="info">moving</Badge> : null}
                       {c.cloned_from_snapshot_id ? <Badge tone="neutral">clone</Badge> : null}
                     </TableCell>
                     <TableCell className="text-xs">

@@ -64,7 +64,9 @@ export function FilesSection({
   const { can } = useSession();
   const [restoring, setRestoring] = useState<{ file: BackupFile; mode: "new" | "over" } | undefined>();
   const [started, setStarted] = useState<{ r: RestoreStarted; done?: TaskDetail } | undefined>();
-  const change = useChange(reload);
+  // After a refusal every list is read again: the guest may have another
+  // owner by now (amendment 11, D15).
+  const change = useChange(onChanged);
   const below = useBelowLevel2();
   const mayRestore = (f: BackupFile) =>
     !below &&

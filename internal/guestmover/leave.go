@@ -3,6 +3,7 @@ package guestmover
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -367,7 +368,10 @@ const stopAgain = 3
 // counts (amendment 10). A stop already under way is waited for; then the
 // guest is stopped, and a VM that does not stop is forced off. A VM's
 // shutdown outlives the agent: a stop that the agent's restart interrupted
-// is asked again with its full time, not followed by the force-stop.
+// is asked again with its full time, not followed by the force-stop. A
+// graceful stop the agent does not take now is asked again until the step's
+// time is over; the force-stop follows only one that it accepted (amendment
+// 11).
 func (r *run) stop(ctx context.Context) error {
 	m := r.m
 	until := m.o.Now().Add(m.o.StallAfter)
@@ -376,17 +380,26 @@ func (r *run) stop(ctx context.Context) error {
 		ways = append(ways, true)
 	}
 	var last error
-	again := 0
+	again, accepted := 0, false
+next:
 	for _, force := range ways {
-		for {
-			if stopped, err := r.stopped(ctx); err != nil || stopped {
+		for !force || accepted {
+			// An agent that does not answer the read is asked again as well.
+			stopped, err := r.stopped(ctx)
+			if _, _, passes := passing(err); stopped || (err != nil && (force || !passes)) {
 				return err
 			}
 			if force {
 				r.say("the guest did not shut down in time; forcing it off")
 			}
 			var d models.TaskDetail
-			d, last = r.taskDetail(ctx, func(c context.Context) (models.Task, error) { return m.o.Agent.Stop(c, r.kind, r.guestID, force) })
+			taken := false
+			d, last = r.taskDetail(ctx, func(c context.Context) (models.Task, error) {
+				t, err := m.o.Agent.Stop(c, r.kind, r.guestID, force)
+				taken = err == nil
+				return t, err
+			})
+			accepted = accepted || taken
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -395,11 +408,17 @@ func (r *run) stop(ctx context.Context) error {
 				r.say("the agent restarted while the guest was shutting down; asking the guest again")
 				continue
 			}
-			_, busy, _ := passing(last)
-			if busy == "" {
-				break
+			why, busy, passes := passing(last)
+			switch {
+			case busy != "":
+				r.say("waiting for the guest's task to end")
+			case taken || force || !passes || (accepted && m.o.Now().After(until)):
+				continue next
+			case m.o.Now().After(until):
+				return fmt.Errorf("%w: %s", errStalled, why)
+			default:
+				r.say("waiting to stop the guest: " + why)
 			}
-			r.say("waiting for the guest's task to end")
 			if err := m.pause(ctx, busy, until); err != nil {
 				return err
 			}

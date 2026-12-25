@@ -10,7 +10,7 @@ import { REFUSAL_CODES, REFUSAL_REASONS, REFUSAL_TEXT, describeRefusal } from ".
 // unknown one falls back to the server's words; the gate's resource_busy
 // is said in words.
 describe("refusals in plain words", () => {
-  it("every reason of R7's list has a text, for each of the four codes", () => {
+  it("every listed reason has a text, for each code", () => {
     const missing: string[] = [];
     for (const code of REFUSAL_CODES) {
       for (const reason of REFUSAL_REASONS[code]) {
@@ -20,7 +20,14 @@ describe("refusals in plain words", () => {
     }
     expect(missing).toEqual([]);
     const counted = REFUSAL_CODES.map((c) => `${c}: ${REFUSAL_REASONS[c].length}`);
-    expect(counted).toEqual(["replication_refused: 23", "backup_refused: 11", "restore_refused: 20", "set_aside_refused: 4"]);
+    expect(counted).toEqual([
+      "replication_refused: 24",
+      "backup_refused: 11",
+      "restore_refused: 20",
+      "set_aside_refused: 4",
+      "move_refused: 28",
+      "activation_refused: 12",
+    ]);
   });
 
   it("each reason's text is the title and the server's words follow; nothing changed is said for restores and discards", () => {
@@ -56,6 +63,27 @@ describe("refusals in plain words", () => {
     );
     expect(describeError(e).title).toBe("The guest is busy with another task");
     expect(describeError(e).text).toContain("Nothing was changed");
+  });
+
+  it("a guest that moves or is being activated is not called busy with a task", () => {
+    const moving = new ApiError(
+      409,
+      "resource_busy",
+      "the container g is moving (leaving); it cannot be started, changed, backed up, snapshotted or deleted until the move has ended",
+      { details: { reason: "moving", move_id: "m", state: "leaving" } },
+    );
+    expect(describeError(moving).title).toBe("The guest is moving");
+    const activating = new ApiError(409, "resource_busy", "the guest is being activated on this node after a move; try again shortly", {
+      details: { reason: "activating", guest_id: "g" },
+    });
+    expect(describeError(activating).title).toBe("The guest is being activated on its new node");
+  });
+
+  it("a restore over a guest that moved away names its owner", () => {
+    const e = new ApiError(409, "restore_refused", "this node does not own the guest; ask with --node star", {
+      details: { reason: "not_owner", owner_name: "star" },
+    });
+    expect(describeError(e).text).toBe("The guest is on star now. Nothing was changed.");
   });
 
   it("other errors are not taken for refusals", () => {

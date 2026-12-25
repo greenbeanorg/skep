@@ -109,6 +109,13 @@ export type ClusterMaintenance = Schemas["ClusterMaintenance"];
 export type ReplicationView = Schemas["ReplicationView"];
 export type ReplicationSetRequest = Schemas["ReplicationSetRequest"];
 export type ReplicationSetResult = Schemas["ReplicationSetResult"];
+// A planned move (ADR 0014 amendments 9 and 11).
+export type MoveView = Schemas["MoveView"];
+export type MoveStep = NonNullable<MoveView["step"]>;
+export type MoveRequest = Schemas["MoveRequest"];
+export type MoveStarted = Schemas["MoveStarted"];
+export type MoveAbortStarted = Schemas["MoveAbortStarted"];
+export type LastMove = Schemas["LastMove"];
 export type NodeReplicaList = Schemas["NodeReplicaList"];
 export type NodeReplica = NodeReplicaList["items"][number];
 export type BackupStarted = Schemas["BackupStarted"];
