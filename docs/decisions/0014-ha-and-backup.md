@@ -4538,3 +4538,25 @@ nodes, nor on the old one once the owner has changed.
 `TestMoveModelWithoutTheFix` takes the fix out again: without either half
 the model finds the fault, and each half alone keeps it away. Neither the
 fault nor the fix has been run on FreeBSD (pending FreeBSD validation).
+
+### 5. The agent restarts while a VM shuts down
+
+A VM's shutdown outlives the agent, but the stop task that waits for it
+does not: it ends `interrupted`. The mover took that for a stop that had
+failed and forced the VM off at once, although the guest had had only part
+of its time. Its disk was then copied as after a power cut. No second copy
+ran. The fault is older than this amendment.
+
+- **The same graceful stop is submitted again, with its full time,** when
+  the guest is not stopped yet. It makes no difference whether the agent
+  died or was restarted in order.
+- This happens at most three times in one move, and not once the step's ten
+  minutes are over. After that the VM is forced off as before.
+- Every other failed stop goes on as before, and so does a jail's: the agent
+  finishes an interrupted jail stop before it answers.
+- The guest gets one power-button request in all: a VM's runner does not
+  pass on a second one. The new stop gives the shutdown time.
+
+The model test has the condition that the move forces no VM off before a
+graceful stop had its full time (or was interrupted four times). It found
+the fault in 11 of 2,000 seeds before the fix.

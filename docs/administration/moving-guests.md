@@ -60,7 +60,7 @@ The steps, as `move show` prints them:
 |---|---|---|
 | `marking` | old | The cluster records the move; the agent refuses every other task on the guest. |
 | `copying` | old | A copy while the guest runs. |
-| `stopping` | old | The guest stops; a stop begun during the move is waited for. A VM is force-stopped if it does not stop in time. The move goes on only once the guest's state is `stopped`. |
+| `stopping` | old | The guest stops; a stop begun during the move is waited for. A VM is force-stopped if it does not stop in time; if the agent restarts while the VM shuts down, the VM is given its full time again. The move goes on only once the guest's state is `stopped`. |
 | `last_copy` | old | The last copy, an increment. |
 | `confirming` | old | The target checks again that it can start the copy. |
 | `changing_owner` | old | One cluster entry makes the target the owner. From here, the move cannot be aborted. |
