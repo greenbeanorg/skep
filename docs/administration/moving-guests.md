@@ -146,7 +146,8 @@ records no time for the last move, so the card does not say when it was.
   activation that keeps failing, an agent's move record that is older
   than ten minutes, and a guest that an aborted move left stopped ("the
   move of X was aborted and X did not start again: …"), until it runs, is
-  gone or is moved again.
+  gone or is moved again, and only until `skep-api` restarts: it keeps this
+  in memory and does not name the guest afterwards.
 
 ## Aborting
 
@@ -189,7 +190,8 @@ show` says why it waits:
 
 It does not wait for maintenance, nor for a start that fails. The move
 then ends `completed` with `start_failed` on the new node; on the old node
-the guest stays stopped and the health check `moves` says so.
+the guest stays stopped and the health check `moves` says so, until
+`skep-api` restarts.
 
 If `skep-api` stops between the abort and the start, it starts the guest
 when it is back, unless another task on the guest has run or was begun
