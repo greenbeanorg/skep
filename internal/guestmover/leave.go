@@ -400,8 +400,8 @@ next:
 				return t, err
 			})
 			accepted = accepted || taken
-			if ctx.Err() != nil {
-				return ctx.Err()
+			if ctx.Err() != nil || r.ctx.Err() != nil { // ctx ends a little after r.ctx (withCancel)
+				return context.Canceled
 			}
 			if r.kind == "vm" && !force && d.Status == models.TaskInterrupted && again < stopAgain && m.o.Now().Before(until) {
 				again++
