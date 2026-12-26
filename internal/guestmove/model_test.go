@@ -87,18 +87,56 @@ type world struct {
 	stops      sync.WaitGroup
 	startPlan  map[string][]string
 	lateStarts int
+	// stopPlan is what the mover's next graceful stops on A come to before
+	// they are accepted (passingStops); the last one is kept when hold is
+	// set.
+	stopPlan []string
+	stopHold bool
 	// notCurrentOn makes one node's answers not current. onCheck runs in
 	// the target's last activation check.
 	notCurrentOn string
 	onCheck      func()
 	// after is what B's operator does the moment the move completed:
-	// "target" (replicate to the third member) or "delete"; afterDone says
-	// it was done.
-	after     string
-	afterDone bool
+	// "target" (replicate to the third member) or "delete"; afterTaken says
+	// that it has begun, so that it is done once; afterDone that it is
+	// finished, the guest gone from B's store and disk too.
+	after      string
+	afterTaken bool
+	afterDone  bool
 	// outcomeLeft: the guest was left down as F5 says.
 	outcomeLeft bool
+
+	// Amendment 10. deaf is a VM on A that ignores ACPI: only a force-stop
+	// ends it. slow is a VM on A that was stopping before the move and
+	// powers off some time after its leave row is written. stopLimit is how
+	// long a VM's stop task waits for the guest before it fails
+	// (stop_timeout) and the shutdown goes on. onCopy runs before each copy
+	// of the move.
+	deaf, slow bool
+	stopLimit  time.Duration
+	onCopy     func(last bool)
+	// afterCancel runs right after a guest.leave.cancel, under the agents'
+	// lock, before the mover can see its answer.
+	afterCancel func(a modelAgent)
+
+	// Amendment 11, the first entry of a move. startFor is the movers' limit
+	// on it, 10 s unless set. behind makes a node's copy of the state stay at
+	// an older answer, by name. onWrite, when it returns an error, is the
+	// answer of an ha-write; noQuorum is what A's own quorum check says.
+	startFor time.Duration
+	behind   map[string]*haapi.Answer
+	onWrite  func(ctx context.Context, req haapi.WriteRequest) error
+	noQuorum bool
 }
+
+// The breaks of amendment 10 (world.breaks): the mover reads the states as
+// it did before it (whatever is not running is stopped), the agent does not
+// check the last copy, or both.
+const (
+	breakMover = "mover"
+	breakAgent = "agent"
+	breakBoth  = "mover and agent"
+)
 
 // thirdID is the cluster's third member: it runs nothing here.
 const thirdID = "0c0c0c0c-0000-4000-8000-0000000000cc"
@@ -125,6 +163,14 @@ type mnode struct {
 	// on the guest's own resource, or "" (one resource has at most one).
 	order []string
 	busy  string
+	// life counts the guest's runs here: a shutdown begun in one run does
+	// not end the next.
+	life int
+	// askedIn is the run that was asked to shut down: a VM's runner passes
+	// one request to the guest, and a second one changes nothing.
+	askedIn int
+	// moverStops are the mover's own graceful stops of a VM, by task.
+	moverStops []string
 	// leftBy is the newest task on the guest when skep-api stopped, if it
 	// is an interrupted start or another's: a guest with a later task than
 	// the cancel is left alone (F5).
@@ -293,6 +339,13 @@ func (h modelHA) Read(ctx context.Context, after uint64, wait time.Duration) (ha
 		return haapi.Answer{}, haapi.ErrNoAnswer
 	}
 	w.mu.Lock()
+	if old := w.behind[h.mn.name]; old != nil {
+		w.mu.Unlock()
+		if wait > 0 && old.Index <= after {
+			_ = sleepCtx(ctx, min(wait, 5*time.Millisecond))
+		}
+		return *old, nil
+	}
 	if old := w.stale[h.mn.name]; old != nil {
 		delete(w.stale, h.mn.name)
 		w.mu.Unlock()
@@ -333,6 +386,14 @@ func (h modelHA) Write(ctx context.Context, req haapi.WriteRequest) (haapi.Write
 		w.fail("ha-write refused the actor %s of %s", req.Actor, req.Type)
 		return haapi.WriteResult{}, &haapi.Error{HTTPStatus: 400, Code: "invalid_request"}
 	}
+	w.mu.Lock()
+	on := w.onWrite
+	w.mu.Unlock()
+	if on != nil {
+		if err := on(ctx, req); err != nil {
+			return haapi.WriteResult{}, err
+		}
+	}
 	if w.roll(0.05) {
 		return haapi.WriteResult{}, &haapi.Error{HTTPStatus: 503, Code: "outcome_unknown", Message: "lost before"}
 	}
@@ -349,6 +410,19 @@ func (h modelHA) Write(ctx context.Context, req haapi.WriteRequest) (haapi.Write
 			h.commit(req, data, "delayed ")
 		}()
 		return haapi.WriteResult{}, &haapi.Error{HTTPStatus: 503, Code: "outcome_unknown", Message: "in flight"}
+	}
+	if strings.HasSuffix(req.OpID, ":started") && w.roll(0.05) {
+		// The first entry's write never answers; the entry may still commit,
+		// after Start has given up (amendment 11).
+		if delay, ok := w.delayed(0.5); ok {
+			go func() {
+				defer w.pending.Done()
+				time.Sleep(2 * delay)
+				h.commit(req, data, "unanswered ")
+			}()
+		}
+		<-ctx.Done()
+		return haapi.WriteResult{}, haapi.ErrNoAnswer
 	}
 	r, err := h.commit(req, data, "")
 	w.mu.Lock()
@@ -400,16 +474,17 @@ func (w *world) operatorOnB() {
 	w.mu.Lock()
 	s, _ := w.m.GuestSettings(w.guest)
 	g, ok := w.m.GuestByID(w.guest)
-	if w.after == "" || w.afterDone || !ok || s.Busy() || g.Owner != b.n.id {
+	if w.after == "" || w.afterTaken || !ok || s.Busy() || g.Owner != b.n.id {
 		w.mu.Unlock()
 		return
 	}
-	w.afterDone = true
+	w.afterTaken = true
 	if w.after == "target" {
 		if _, err := w.apply(clusterstate.TypeGuestReplication, "op-target", "user:andy", b.n.id,
 			clusterstate.GuestReplication{GuestID: w.guest, Target: thirdID, IntervalS: 900}); err != nil {
 			w.failed = cmpOr(w.failed, "B's operator could not change the target: "+err.Error())
 		}
+		w.afterDone = true
 		w.mu.Unlock()
 		return
 	}
@@ -425,11 +500,16 @@ func (w *world) operatorOnB() {
 		_ = tx.Commit()
 	}
 	b.n.guests.mu.Lock()
-	b.n.guests.running[w.guest] = false
+	b.n.guests.running[w.guest], b.n.guests.state[w.guest] = false, ""
 	b.n.guests.mu.Unlock()
+	b.life++
 	b.n.disk.mu.Lock()
 	delete(b.n.disk.trees, w.guest)
 	b.n.disk.mu.Unlock()
+	// Under B's lock, as everywhere: a node's lock first, then the world's.
+	w.mu.Lock()
+	w.afterDone = true
+	w.mu.Unlock()
 }
 
 // The agent as the mover uses it (guestmover.Agent): each call takes the
@@ -548,6 +628,9 @@ func (a modelAgent) SubmitMove(ctx context.Context, typ string, req models.Guest
 		mn.restartAgent()
 	}
 	done := a.finish(typ, err, res)
+	if hook := mn.w.afterCancel; hook != nil && typ == models.TaskGuestLeaveCancel {
+		hook(a)
+	}
 	if mn.w.roll(0.05) {
 		return models.Task{}, unavailable // done, its answer lost
 	}
@@ -575,48 +658,74 @@ func (a modelAgent) Task(_ context.Context, id string) (models.TaskDetail, error
 	return models.TaskDetail{}, models.ErrNotFound
 }
 
-func (a modelAgent) Guest(_ context.Context, kind, id string) (bool, bool, error) {
+func (a modelAgent) Guest(_ context.Context, _, id string) (bool, string, error) {
 	if a.mn.w.roll(0.05) {
-		return false, false, unavailable
+		return false, "", unavailable
+	}
+	if err := a.mn.silent(); err != nil {
+		return false, "", err
 	}
 	g := a.mn.n.guests
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	_, v := g.vms[id]
 	_, c := g.cts[id]
-	return v || c, g.running[id], nil
+	if !v && !c {
+		return false, "", nil
+	}
+	state := g.observed(id)
+	if b := a.mn.w.breaks; (b == breakMover || b == breakBoth) && state != models.VMRunning {
+		state = models.VMStopped
+	}
+	return true, state, nil
+}
+
+// look is the host's truth for the tests: whether the node has the guest,
+// and whether it is active.
+func (a modelAgent) look(id string) (exists, active bool) {
+	g := a.mn.n.guests
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	_, v := g.vms[id]
+	_, c := g.cts[id]
+	return v || c, g.running[id]
 }
 
 func (a modelAgent) action(ctx context.Context, kind, id, typ string, running bool) (models.Task, error) {
+	a.mn.lock.Lock()
+	defer a.mn.lock.Unlock()
+	return a.act(ctx, kind, id, typ, running)
+}
+
+// act is action for a caller that holds the agents' lock.
+func (a modelAgent) act(ctx context.Context, kind, id, typ string, running bool) (models.Task, error) {
 	mn := a.mn
-	mn.lock.Lock()
-	defer mn.lock.Unlock()
+	g := mn.n.guests
+	g.mu.Lock()
+	_, v := g.vms[id]
+	_, c := g.cts[id]
+	active := g.running[id]
+	g.mu.Unlock()
+	if (v || c) && active == running {
+		// The agent's own check of an action, from the host, comes before
+		// the submit, which asks the gate and finds a task under way.
+		code := map[string]string{"vmtrue": models.CodeVMNotStopped, "vmfalse": models.CodeVMNotRunning,
+			"containertrue": models.CodeContainerNotStopped, "containerfalse": models.CodeContainerNotRunning}[kind+strconv.FormatBool(running)]
+		return models.Task{}, &models.Error{Code: code, Message: "the guest's state does not allow it"}
+	}
 	if err := mn.n.svc.Gate(ctx, tasks.Request{Type: typ, ResourceType: kind, ResourceID: id, Payload: []byte(`{}`)}); err != nil {
 		return models.Task{}, err
 	}
 	if err := mn.taken(); err != nil {
 		return models.Task{}, err
 	}
-	g := mn.n.guests
-	g.mu.Lock()
-	_, v := g.vms[id]
-	_, c := g.cts[id]
-	g.mu.Unlock()
 	lost := false
 	if running && (v || c) {
 		how := mn.w.startFate(mn.name)
 		mn.w.note("%s %s: %s", mn.name, typ, how)
 		switch how {
-		case "unavailable":
-			return models.Task{}, unavailable
-		case "draining":
-			return models.Task{}, &models.Error{Code: models.CodeNodeDraining, Message: "draining", Details: map[string]any{"reason": "upgrade"}}
-		case "maintenance":
-			return models.Task{}, &models.Error{Code: models.CodeNodeDraining, Message: "in maintenance", Details: map[string]any{"reason": "maintenance"}}
-		case "queue_full":
-			return models.Task{}, &models.Error{Code: models.CodeQueueFull, Message: "queue full"}
-		case "shutting_down":
-			return models.Task{}, &models.Error{Code: models.CodeShuttingDown, Message: "shutting down"}
+		case "unavailable", "draining", "maintenance", "queue_full", "shutting_down":
+			return models.Task{}, refusals[how]
 		case "busy":
 			// Another task on the guest, for a moment.
 			mn.busy = a.add("other", models.TaskRunning, nil).ID
@@ -630,21 +739,20 @@ func (a modelAgent) action(ctx context.Context, kind, id, typ string, running bo
 			lost = true
 		}
 	}
-	set := func() {
-		if v || c {
-			g.mu.Lock()
-			g.running[id] = running
-			g.mu.Unlock()
+	if !running && (v || c) {
+		_, mover := agentproto.CallerFrom(ctx) // an operator's stop here has none
+		if mover && typ != models.TaskVMForceStop {
+			if how := mn.w.stopFate(); how != "" {
+				mn.w.note("%s %s: %s", mn.name, typ, how)
+				return models.Task{}, refusals[how]
+			}
 		}
+		return a.stopGuest(kind, id, typ, mover), nil
 	}
-	if takes := mn.w.stopTime(); !running && (v || c) && takes > 0 {
-		mn.w.note("%s %s, slow", mn.name, typ)
-		d := a.add(typ, models.TaskRunning, nil)
-		mn.busy = d.ID
-		mn.w.endLater(mn, d.ID, takes, set)
-		return d.Task, nil
+	if v || c {
+		mn.life++
+		g.set(id, true, "", models.VMRunning)
 	}
-	set()
 	mn.w.note("%s %s", mn.name, typ)
 	mn.w.check(typ)
 	if !v && !c {
@@ -655,6 +763,102 @@ func (a modelAgent) action(ctx context.Context, kind, id, typ string, running bo
 		return models.Task{}, unavailable
 	}
 	return done, nil
+}
+
+// stopGuest is a stop task as the agent runs it. A jail's ends with the jail
+// removed. A VM's asks the guest: the shutdown is the guest's and goes on
+// when the task gives up (stop_timeout) or the agent dies; the VM stays in
+// state stopping until it is over. The caller holds the agents' lock.
+func (a modelAgent) stopGuest(kind, id, typ string, mover bool) models.Task {
+	mn := a.mn
+	w, g := mn.w, mn.n.guests
+	vm := kind == hostops.OwnerVM
+	takes := w.stopTime()
+	deaf := vm && mn == w.nodes[0] && w.deaf
+	if typ == models.TaskVMForceStop && mover {
+		w.checkForce(mn)
+	}
+	if typ == models.TaskVMForceStop || (takes == 0 && !deaf) {
+		mn.life++
+		g.set(id, false, "", models.VMStopped)
+		w.note("%s %s", mn.name, typ)
+		w.check(typ)
+		return a.finish(typ, nil, nil)
+	}
+	w.note("%s %s, slow", mn.name, typ)
+	g.set(id, true, models.VMStopping, models.VMStopped)
+	d := a.add(typ, models.TaskRunning, nil)
+	mn.busy = d.ID
+	if vm && mover {
+		mn.moverStops = append(mn.moverStops, d.ID)
+	}
+	if !vm {
+		w.endLater(mn, d.ID, takes, func() { mn.life++; g.set(id, false, "", "") })
+		return d.Task
+	}
+	if !deaf && mn.askedIn != mn.life+1 {
+		mn.askedIn = mn.life + 1
+		mn.powerOffLater(id, takes)
+	}
+	w.stops.Add(1)
+	go func() {
+		defer w.stops.Done()
+		time.Sleep(cmp.Or(w.stopLimit, 3*time.Millisecond))
+		mn.lock.Lock()
+		defer mn.lock.Unlock()
+		if t := mn.tasks[d.ID]; t.Status == models.TaskRunning {
+			t.Status, t.Error = models.TaskFailed, &models.TaskError{Code: models.CodeStopTimeout, Message: "the guest did not shut down"}
+			mn.tasks[d.ID], mn.busy = t, ""
+			w.note("%s %s timed out", mn.name, typ)
+		}
+	}()
+	return d.Task
+}
+
+// checkForce is the condition of amendment 10's section 5: the move forces a
+// VM off only after a graceful stop had its full time, or after the agent's
+// restarts interrupted the first request and the three after it. A scenario
+// that shortens the step's ten minutes is not judged. The caller holds the
+// agents' lock.
+func (w *world) checkForce(mn *mnode) {
+	interrupted := 0
+	for _, id := range mn.moverStops {
+		t := mn.tasks[id]
+		if t.Status == models.TaskFailed && t.Error.Code == models.CodeStopTimeout {
+			return
+		}
+		if t.Status == models.TaskInterrupted {
+			interrupted++
+		}
+	}
+	if interrupted < 4 && w.stall == 0 {
+		w.fail("%s: the move forced the VM off before a graceful stop had its full time (%d asked, %d interrupted)", mn.name, len(mn.moverStops), interrupted)
+	}
+}
+
+// powerOffLater is the guest's own shutdown: it ends the run it was asked
+// in, whatever became of the task that asked, and with it the stop task that
+// waits for it then.
+func (mn *mnode) powerOffLater(id string, takes time.Duration) {
+	life := mn.life
+	mn.w.stops.Add(1)
+	go func() {
+		defer mn.w.stops.Done()
+		time.Sleep(takes)
+		mn.lock.Lock()
+		defer mn.lock.Unlock()
+		if mn.life != life {
+			return
+		}
+		mn.life++
+		mn.n.guests.set(id, false, "", "")
+		mn.w.note("%s the guest powered off", mn.name)
+		if t, ok := mn.tasks[mn.busy]; ok && t.Type == models.TaskVMStop && t.Status == models.TaskRunning {
+			t.Status = models.TaskSucceeded
+			mn.tasks[mn.busy], mn.busy = t, ""
+		}
+		mn.w.check("power-off")
+	}()
 }
 
 // endLater ends a running task after d, with what it does; not one an
@@ -691,6 +895,59 @@ func (w *world) stopTime() time.Duration {
 // passingStarts are the ways a start comes to nothing that pass by
 // themselves; the last two were accepted.
 var passingStarts = []string{"unavailable", "draining", "queue_full", "shutting_down", "busy", "interrupted", "lost"}
+
+// refusals are an agent's answers to a request it does not take now.
+var refusals = map[string]error{
+	"unavailable":      unavailable,
+	"version_mismatch": &models.Error{Code: models.CodeAgentVersionMismatch, Message: "the agent is of another build"},
+	"draining":         &models.Error{Code: models.CodeNodeDraining, Message: "draining", Details: map[string]any{"reason": "upgrade"}},
+	"maintenance":      &models.Error{Code: models.CodeNodeDraining, Message: "in maintenance", Details: map[string]any{"reason": "maintenance"}},
+	"queue_full":       &models.Error{Code: models.CodeQueueFull, Message: "queue full"},
+	"shutting_down":    &models.Error{Code: models.CodeShuttingDown, Message: "shutting down"},
+}
+
+// passingStops are the refusals of a stop that pass by themselves.
+var passingStops = []string{"unavailable", "version_mismatch", "draining", "queue_full", "shutting_down"}
+
+// stopFate is what the mover's next graceful stop comes to, "" when the
+// agent accepts it.
+func (w *world) stopFate() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.stopPlan) > 0 {
+		how := w.stopPlan[0]
+		if !w.stopHold {
+			w.stopPlan = w.stopPlan[1:]
+		}
+		return how
+	}
+	if w.faults && w.rng.Float64() < 0.2 {
+		return passingStops[w.rng.Intn(len(passingStops))]
+	}
+	return ""
+}
+
+// silent is the error of a read on A while the next stop would find no agent,
+// or one of another build: such an agent answers nothing at all. The plan is
+// a scenario's, for the time after the copy.
+func (mn *mnode) silent() error {
+	mn.lock.Lock()
+	copied := len(mn.order) > 0 && mn.tasks[mn.order[len(mn.order)-1]].Type == models.TaskGuestReplicate
+	mn.lock.Unlock()
+	mn.w.mu.Lock()
+	defer mn.w.mu.Unlock()
+	if !copied || mn != mn.w.nodes[0] || len(mn.w.stopPlan) == 0 {
+		return nil
+	}
+	how := mn.w.stopPlan[0]
+	if how != "unavailable" && how != "version_mismatch" {
+		return nil
+	}
+	if !mn.w.stopHold {
+		mn.w.stopPlan = mn.w.stopPlan[1:]
+	}
+	return refusals[how]
+}
 
 // startFate is what the next start on a node comes to, "" when it starts.
 func (w *world) startFate(node string) string {
@@ -750,9 +1007,12 @@ func (a modelAgent) NextMode(_ context.Context, _, id string, base *models.Repli
 
 type modelRelay struct{ mn *mnode }
 
-func (r modelRelay) RunMove(ctx context.Context, kind, id, moveID string) (models.Task, error) {
+func (r modelRelay) RunMove(ctx context.Context, kind, id, moveID string, last bool) (models.Task, error) {
 	src, dst := r.mn, r.mn.peer
-	src.w.note("%s copy %s", src.name, moveID)
+	src.w.note("%s copy %s, last %v", src.name, moveID, last)
+	if hook := src.w.onCopy; hook != nil {
+		hook(last)
+	}
 	if src.w.roll(0.05) {
 		return models.Task{}, models.ReplicationRefused(models.ReasonTargetUnusable, "lost", nil)
 	}
@@ -761,6 +1021,15 @@ func (r modelRelay) RunMove(ctx context.Context, kind, id, moveID string) (model
 	payload, _ := json.Marshal(map[string]string{"move_id": moveID})
 	if err := src.n.svc.Gate(ctx, tasks.Request{Type: models.TaskGuestReplicate, ResourceType: "replication", ResourceID: id, Payload: payload}); err != nil {
 		return models.Task{}, err
+	}
+	if b := src.w.breaks; last && b != breakAgent && b != breakBoth {
+		if err := src.n.svc.CheckStopped(ctx, kind, id); err != nil {
+			return modelAgent{src}.finish(models.TaskGuestReplicate, err, nil), nil
+		}
+	}
+	// Without both halves of the fix the end must show it, not this.
+	if _, active := (modelAgent{src}).look(id); last && active && src.w.breaks != breakBoth {
+		src.w.fail("%s made the last copy of an active guest", src.name)
 	}
 	rec, ok, _ := dst.n.recs.Replica(ctx, id)
 	src.n.disk.mu.Lock()
@@ -832,13 +1101,15 @@ func (r modelRelay) Peers(string, string) (bool, error) { return false, nil }
 func (mn *mnode) restartAgent() {
 	mn.w.note("%s agent restart", mn.name)
 	if t, ok := mn.tasks[mn.busy]; ok {
-		// Its running task is interrupted; a stop may have done its work.
+		// Its running task is interrupted. A jail's stop is finished before
+		// the agent serves its socket (completeStop); a VM's shutdown goes
+		// on by itself.
 		t.Status = models.TaskInterrupted
+		t.Error = &models.TaskError{Code: tasks.CodeAgentRestart, Message: "the agent restarted before this task finished; it was not resumed"}
 		mn.tasks[mn.busy], mn.busy = t, ""
-		if mn.w.roll(0.5) && strings.HasSuffix(t.Type, "stop") {
-			mn.n.guests.mu.Lock()
-			mn.n.guests.running[mn.w.guest] = false
-			mn.n.guests.mu.Unlock()
+		if t.Type == models.TaskContainerStop {
+			mn.life++
+			mn.n.guests.set(mn.w.guest, false, "", "")
 		}
 	}
 	mn.n.restart()
@@ -852,10 +1123,26 @@ func (mn *mnode) startMover() {
 	mn.w.note("%s mover start", mn.name)
 	mn.mover = guestmover.New(guestmover.Options{HA: modelHA{mn}, Agent: modelAgent{mn}, Relay: modelRelay{mn},
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), RetryEvery: max(mn.w.retry, 3*time.Millisecond), StallAfter: cmp.Or(mn.w.stall, time.Hour),
-		PollWait: mn.w.pollWait(), Poll: time.Millisecond})
+		PollWait: mn.w.pollWait(), Poll: time.Millisecond, StartFor: mn.w.startFor, Quorum: mn.quorum})
 	ctx, cancel := context.WithCancel(context.Background())
 	mn.stop, mn.done = cancel, make(chan struct{})
 	go func(m *guestmover.Mover, done chan struct{}) { defer close(done); m.Follow(ctx) }(mn.mover, mn.done)
+}
+
+// quorum is skep-api's own quorum check on a node.
+func (mn *mnode) quorum() bool {
+	mn.w.mu.Lock()
+	defer mn.w.mu.Unlock()
+	return !mn.w.noQuorum || mn != mn.w.nodes[0]
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
 }
 
 func (mn *mnode) stopMover() {
@@ -880,7 +1167,9 @@ func (mn *mnode) newest() (models.Task, bool) {
 }
 
 // check is the invariants after every change (D39): at most one agent
-// would start the guest, and no dataset was destroyed.
+// would start the guest, it is never active on two nodes, nor on the old
+// one once the owner has changed (amendment 10), and no dataset was
+// destroyed.
 func (w *world) check(after string) {
 	ctx := context.Background()
 	startable, running := 0, 0
@@ -889,7 +1178,7 @@ func (w *world) check(after string) {
 		g.mu.Lock()
 		_, v := g.vms[w.guest]
 		_, c := g.cts[w.guest]
-		r := g.running[w.guest] && (v || c)
+		r := g.running[w.guest]
 		g.mu.Unlock()
 		row, hasRow, err := mn.n.moves.Get(ctx, w.guest)
 		if err != nil {
@@ -910,6 +1199,12 @@ func (w *world) check(after string) {
 		if destroyed > 0 {
 			w.fail("after %s: %s destroyed a dataset", after, mn.name)
 		}
+	}
+	w.mu.Lock()
+	g, _ := w.m.GuestByID(w.guest)
+	w.mu.Unlock()
+	if _, active := (modelAgent{w.nodes[0]}).look(w.guest); active && g.Owner == w.nodes[1].n.id {
+		w.fail("after %s: the guest is active on its old owner", after)
 	}
 	if startable > 1 || running > 1 {
 		w.fail("after %s: %d agents would start the guest, %d run it", after, startable, running)
@@ -943,6 +1238,23 @@ func newWorld(t *testing.T, seed int64, breaks string, d dbs) *world {
 		a.addVM([]byte("vars"))
 		b.replicaOf(a, hostops.OwnerVM, vmID, baseOf([]string{"", "disk0"}, "skep-repl-5", "5"))
 		a.guests.running[vmID] = seed%8 == 0
+		if seed%8 == 0 {
+			// How A's agent shows the running VM when the move begins: as it
+			// is; stopping, after a stop that timed out, for good or with the
+			// power-off still to come; starting; unknown.
+			switch seed / 8 % 5 {
+			case 1:
+				a.guests.set(vmID, true, models.VMStopping, models.VMStopped)
+				w.deaf = true
+			case 2:
+				a.guests.set(vmID, true, models.VMStopping, models.VMStopped)
+				w.slow = true
+			case 3:
+				a.guests.set(vmID, true, models.VMStarting, models.VMRunning)
+			case 4:
+				a.guests.set(vmID, true, models.VMUnknown, models.VMRunning)
+			}
+		}
 	} else {
 		w.kind, w.guest = hostops.OwnerContainer, jailID
 		a.addJail()
@@ -963,6 +1275,7 @@ func newWorld(t *testing.T, seed int64, breaks string, d dbs) *world {
 
 func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, outcome string) {
 	w := newWorld(t, seed, breaks, d)
+	w.startFor = time.Duration(10+seed%4*10) * time.Millisecond
 	defer func() { outcome = w.outcome }()
 	for _, mn := range w.nodes {
 		mn.startMover()
@@ -976,6 +1289,7 @@ func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, ou
 	steps := 5 + w.intn(40)
 	for i := 0; i < steps; i++ {
 		time.Sleep(time.Millisecond)
+		w.powerOffSlow()
 		switch w.intn(12) {
 		case 0:
 			mn := w.nodes[w.intn(2)]
@@ -992,6 +1306,10 @@ func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, ou
 			}
 		case 3:
 			w.removeWhileBusy()
+		case 4:
+			w.operatorStops()
+		case 5:
+			w.runnerDies()
 		}
 	}
 	w.mu.Lock()
@@ -1000,6 +1318,9 @@ func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, ou
 	w.pending.Wait()
 	// No fault: everything settles.
 	deadline := time.Now().Add(10 * time.Second)
+	if breaks == breakMover || breaks == breakBoth {
+		deadline = time.Now().Add(time.Second) // such a mover leaves guests down
+	}
 	for {
 		if f := w.failure(); f != "" {
 			break
@@ -1037,6 +1358,9 @@ func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, ou
 	}
 	if s, _ := w.m.GuestSettings(w.guest); s.LastMove != nil {
 		w.outcome = s.LastMove.Result + "/" + s.LastMove.Detail
+		if !started {
+			w.outcome += "+appeared after Start gave up"
+		}
 	}
 	if w.afterDone {
 		w.outcome += "+" + w.after
@@ -1045,6 +1369,47 @@ func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, ou
 		w.outcome += "+left down"
 	}
 	return w.failure(), ""
+}
+
+// powerOffSlow begins the power-off of a VM that was stopping before the
+// move, once its leave row says that it ran.
+func (w *world) powerOffSlow() {
+	a := w.nodes[0]
+	a.lock.Lock()
+	defer a.lock.Unlock()
+	if _, has, _ := a.n.moves.Get(context.Background(), w.guest); w.slow && has {
+		w.slow = false
+		a.powerOffLater(w.guest, time.Duration(w.intn(6000))*time.Microsecond)
+	}
+}
+
+// operatorStops is an operator's stop on the old node while the guest
+// leaves, which the gate accepts. One asked after the cancel would leave
+// the guest down, as the operator then wants: the row is read and the stop
+// submitted in one step.
+func (w *world) operatorStops() {
+	ctx, a := context.Background(), w.nodes[0]
+	a.lock.Lock()
+	defer a.lock.Unlock()
+	if _, has, _ := a.n.moves.Get(ctx, w.guest); has {
+		w.note("an operator's stop")
+		_, _ = modelAgent{a}.act(ctx, w.kind, w.guest, w.kind+".stop", false)
+	}
+}
+
+// runnerDies leaves a leaving VM's instance alive without its runner: the
+// agent shows it failed, and only a force-stop ends it.
+func (w *world) runnerDies() {
+	a := w.nodes[0]
+	a.lock.Lock()
+	defer a.lock.Unlock()
+	_, has, _ := a.n.moves.Get(context.Background(), w.guest)
+	if _, active := (modelAgent{a}).look(w.guest); has && active && w.kind == hostops.OwnerVM && a.busy == "" {
+		a.life++
+		w.deaf = true
+		a.n.guests.set(w.guest, true, models.VMFailed, "")
+		w.note("a the VM's runner died")
+	}
 }
 
 // removeWhileBusy is an operator's delete racing the move: guest.remove
@@ -1144,8 +1509,14 @@ func (w *world) runsAgain(wasRunning bool) bool {
 		return true
 	}
 	for _, mn := range w.nodes {
-		if exists, running, err := (modelAgent{mn}).Guest(context.Background(), w.kind, w.guest); err == nil && exists {
+		if exists, running := (modelAgent{mn}).look(w.guest); exists {
 			mn.lock.Lock()
+			g := mn.n.guests
+			g.mu.Lock()
+			if g.observed(w.guest) == models.VMStopping && !w.deaf && !w.slow {
+				running = false // it is about to be down
+			}
+			g.mu.Unlock()
 			t, _ := mn.newest()
 			left := mn.leftBy != "" && mn.leftBy == t.ID && mn == w.nodes[0]
 			if left && !running {
@@ -1170,7 +1541,7 @@ func (w *world) describe() string {
 		mn.n.disk.mu.Lock()
 		tree := fmt.Sprintf("%+v", mn.n.disk.trees[w.guest])
 		mn.n.disk.mu.Unlock()
-		exists, running, _ := modelAgent{mn}.Guest(context.Background(), w.kind, w.guest)
+		exists, running := modelAgent{mn}.look(w.guest)
 		out += fmt.Sprintf(" %s=%s guest %v running %v row %v %s, record %v %s base %+v, tree %s, health %q;", mn.name, mn.n.id, exists, running,
 			has, row.State, hasRec, rec.State, rec.Base, tree, mn.mover.Health(context.Background()))
 	}
@@ -1185,7 +1556,7 @@ func (w *world) end(started, wasRunning bool) {
 	s, _ := w.m.GuestSettings(w.guest)
 	if w.after == "delete" && w.afterDone {
 		for _, mn := range w.nodes {
-			if exists, _, _ := (modelAgent{mn}).Guest(ctx, w.kind, w.guest); exists {
+			if exists, _ := (modelAgent{mn}).look(w.guest); exists {
 				w.fail("%s holds the deleted guest", mn.name)
 			}
 		}
@@ -1200,7 +1571,7 @@ func (w *world) end(started, wasRunning bool) {
 	}
 	var holder *mnode
 	for _, mn := range w.nodes {
-		exists, _, _ := modelAgent{mn}.Guest(ctx, w.kind, w.guest)
+		exists, _ := modelAgent{mn}.look(w.guest)
 		if exists {
 			if holder != nil {
 				w.fail("both nodes hold the guest")
@@ -1241,7 +1612,7 @@ func (w *world) end(started, wasRunning bool) {
 	if !started && holder != w.nodes[0] {
 		w.fail("a move that was refused moved the guest")
 	}
-	if _, running, _ := (modelAgent{holder}).Guest(ctx, w.kind, w.guest); running && !wasRunning {
+	if _, running := (modelAgent{holder}).look(w.guest); running && !wasRunning {
 		w.fail("a guest that did not run was started")
 	} else if !w.runsAgain(wasRunning) {
 		w.fail("the guest ran before and does not run after")
@@ -1264,9 +1635,9 @@ func TestMoveModel(t *testing.T) {
 	runModel(t, first, seeds, "")
 }
 
-func runModel(t *testing.T, first int64, seeds int, breaks string) []int64 {
+func runModel(t *testing.T, first int64, seeds int, breaks string) map[int64]string {
 	var mu sync.Mutex
-	var failed []int64
+	failed := map[int64]string{}
 	outcomes := map[string]int{}
 	workers := 8
 	next := make(chan int64)
@@ -1283,7 +1654,7 @@ func runModel(t *testing.T, first int64, seeds int, breaks string) []int64 {
 				mu.Unlock()
 				if f != "" {
 					mu.Lock()
-					failed = append(failed, seed)
+					failed[seed] = f
 					mu.Unlock()
 					if breaks == "" {
 						t.Errorf("seed %d: %s", seed, f)
@@ -1368,10 +1739,10 @@ func (w *world) onA(t *testing.T, detail string) {
 	// settled is true once the leave row is cancelled; the mover starts
 	// the guest right after that, so its start is waited for here.
 	deadline := time.Now().Add(5 * time.Second)
-	exists, running, _ := modelAgent{a}.Guest(ctx, w.kind, w.guest)
+	exists, running := modelAgent{a}.look(w.guest)
 	for (!exists || !running) && time.Now().Before(deadline) {
 		time.Sleep(2 * time.Millisecond)
-		exists, running, _ = modelAgent{a}.Guest(ctx, w.kind, w.guest)
+		exists, running = modelAgent{a}.look(w.guest)
 	}
 	w.mu.Lock()
 	g, _ := w.m.GuestByID(w.guest)
@@ -1493,7 +1864,7 @@ func TestMoveUnknownAndRestart(t *testing.T) {
 		if g.Owner != w.nodes[1].n.id {
 			t.Fatal("the guest did not move")
 		}
-		if _, running, _ := (modelAgent{w.nodes[1]}).Guest(ctx, w.kind, w.guest); !running {
+		if _, running := (modelAgent{w.nodes[1]}).look(w.guest); !running {
 			t.Fatal("the guest does not run on B")
 		}
 	})
@@ -1539,7 +1910,7 @@ func TestMoveUnknownAndRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The last copy: the row has a base, so a converter would act.
-		if tk, err := (modelRelay{a}).RunMove(ctx, w.kind, w.guest, "c0000000-0000-4000-8000-0000000000c1"); err != nil || a.tasks[tk.ID].Status != models.TaskSucceeded {
+		if tk, err := (modelRelay{a}).RunMove(ctx, w.kind, w.guest, "c0000000-0000-4000-8000-0000000000c1", true); err != nil || a.tasks[tk.ID].Status != models.TaskSucceeded {
 			t.Fatalf("copy: %v %+v", err, a.tasks[tk.ID])
 		}
 		if rows, _ := a.n.svc.Rows(ctx); len(rows) != 1 || rows[0].Base == "" {

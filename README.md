@@ -1,5 +1,18 @@
 # Skep
 
+Skep is an open-source platform for managing bhyve virtual machines, jails
+and ZFS storage on hosts running the FreeBSD® operating system, through a web
+interface, a REST API and the `skepctl` command line. It is for FreeBSD
+administrators who want to try one tool for all three on hosts they can
+afford to rebuild. Today it creates and runs VMs and jails, takes snapshots
+and clones, filters guest network ports, and joins hosts into a cluster.
+
+**Status:** 0.2.0, a pre-release, not for production. On FreeBSD it has run
+only on lab virtual machines nested under KVM, never on bare metal. Its root
+agent has had no external security review.
+
+## Status and security
+
 > **Status: 0.2.0, a pre-release. Not for production.**
 >
 > **0.2 is a cluster preview validated only nested under KVM; it has not
@@ -13,7 +26,7 @@
 > restore) is managed with `skep-cluster` on the hosts, `skepctl cluster`
 > and the API; the web interface shows the node you log in to (the 0.3
 > development line adds a cluster page with maintenance mode, and a node
-selector that shows any member's pages through forwarding). It has
+> selector that shows any member's pages through forwarding). It has
 > been run on lab virtual machines only (Intel VT-x, nested under KVM);
 > bare metal and AMD hosts are not validated yet
 > ([bare-metal runbook](tests/integration/bare-metal/README.md)). There is
@@ -35,44 +48,43 @@ selector that shows any member's pages through forwarding). It has
 > Release notes: [docs/release/0.2/release-notes.md](docs/release/0.2/release-notes.md).
 > Known issues: [docs/release/0.2/known-issues.md](docs/release/0.2/known-issues.md).
 
-Skep is an open-source virtualization and infrastructure management platform
-built on the FreeBSD® operating system. It manages virtual machines (bhyve,
-with QEMU as an optional secondary engine), jails, OpenZFS storage, and
-networking on single hosts and, later, multi-node clusters, through a REST
-API, a web UI, and a CLI.
+## How Skep is built
+
+Skep is built with Claude Code. Claude writes most of the code, tests and
+documentation, and its commits carry a `Co-Authored-By` line. I decide what
+gets built, answer the design questions recorded in the
+[decision records](docs/decisions), approve merges, and provide the lab it is
+tested on. [CLAUDE.md](CLAUDE.md) holds the rules it works under.
+
+Treat it as AI-written code that has had no external review. The status note
+above says what has been tested and where.
 
 ## What works today
 
-| Area | State |
-|---|---|
-| `skep-agent` | Runs as root with no network listener; discovers the host, runs tasks, and serves the internal API on a Unix socket to `skep-api` only |
-| `skep-api` | Runs unprivileged, serves the public API on loopback over TLS 1.3, and reaches the host only through the agent socket |
-| TLS | Self-signed certificate generated at first start and renewed with the same key, or an operator-supplied certificate reloaded on change and on `SIGHUP`; no plaintext listener |
-| Host discovery | Read-only: CPU, memory, OS, bhyve, QEMU, ZFS (FreeBSD native, Linux dev mode). Run on lab VMs only; QEMU detection, core counts with SMT, and a degraded pool are not validated ([validation status](docs/architecture/overview.md#freebsd-validation-status)) |
-| Node API | `GET /api/v1/health`, `/system`, `/nodes/{id}/hardware`, `/tasks`, `/tasks/{id}`; `POST /tasks/{id}/cancel`. The VM, storage, and container endpoints are in the rows below ([OpenAPI](api/openapi.yaml)) |
-| Task engine | Persistent tasks with states, events, idempotency keys, cancellation, and an audit trail; nothing is resumed after a restart |
-| `skep-cluster` (Milestone 8, steps 8a to 8g-2; 0.2) | A third, unprivileged service with its own account (UID/GID 410): the node key (ECDSA P-256, trusted by its pin), a Raft store, a Unix socket for root and `skep-api` with a per-operation caller check, and, on a host with a listen address, Raft over TLS 1.3 on port 8444 with the sender's pinned key checked on every RPC. **Preview:** a host without VMs and jails can join another host's cluster (`join-request`, `admit`, `join`); removal, `leave --wipe` and key rotation since 8b-2; since 8c-1 the users are the cluster's (`skep-api` keeps a copy and writes through it; `skep-api admin import-users` for an upgraded 0.1 host), since 8d-1 a replicated guest inventory keeps VM and jail names unique in the cluster, and a node without quorum serves only reads, logins, power actions and task cancellation; since 8e-2a any node's API does everything on one VM or jail (since 8e-2b a VM's serial console too) on the node that owns it, and asks or creates on another node with `?node=`, forwarded between the nodes' `skep-api`s on port 8445 with mutual TLS and a signed envelope; since 8f-2 an administrator puts a node into maintenance, and its agent refuses new work except stops; since 8g-1 feature levels, and since 8g-2 `skep-cluster recover` and `db restore` ([what is built](docs/architecture/skep-cluster.md), [joining](docs/administration/cluster.md), [ADR 0013](docs/decisions/0013-clustering.md)) |
-| FreeBSD services | rc.d scripts for the three processes, supervised, started at boot (`skep-setup apply -start` initialises, enables and starts `skep_cluster`; `skep-setup upgrade` restarts it) |
-| Database | SQLite with versioned migrations and a stable node ID; separate databases for the agent and the API |
-| Users | Accounts with Argon2id password hashes and three built-in roles; the first administrator is created with a local command (`skep-api admin create`), never with default credentials |
-| Sessions | Login with a cookie session (browsers) or a bearer session (scripts), never both; idle and absolute timeouts; logout; login rate limits that never lock an account; every endpoint except the health status and the login needs a session |
-| Permissions | One role per user; every endpoint requires a permission and is denied by default; `admin`, `operator`, and `viewer` are built in; every denial is audited |
-| User management | `GET/POST /users`, `GET/PUT/DELETE /users/{id}`, `GET /roles`, `GET /audit`; the last administrator cannot be removed |
-| Retention | Finished tasks are deleted after 90 days; both audit logs are sealed monthly into hash-chained archive segments, and an entry leaves the live table only when it is in one (never by default for the agent's log, after 90 days for the access log); `audit verify` and `audit export` on the host |
-| `skepctl` | Command-line client on the public API: bearer-session login with the token in a `0600` file, the server's public key pinned on first use and never skipped, logout, read-only `system`, `hardware`, `tasks`, and `audit` commands, `vm` (Milestone 6), and `vm snapshot` and `vm clone` (phase 7a) |
-| Web interface | Served by `skep-api` on the same address as the API, embedded in the binary; cookie-session login; in a cluster (0.3 development line), a node selector for any member's dashboard, VMs, containers, storage and tasks, the cluster page, and every member on the Nodes page; a guest's replication and daily backup job, its backups, restore, set-aside copies and replicas (Backups and replicas); dashboard, node, tasks (with cancel), virtual machines (with the serial console and snapshots), containers (jails: create, edit, power, snapshots, clones, usage), storage, users, roles, access audit log, settings, own account; the other sections are placeholders that name their milestone |
-| Virtual machines (Milestone 6) | bhyve UEFI guests with zvol or directory-pool disks, bridged NICs, and install media: create, update while stopped, delete, start, stop, force-stop, restart, all as tasks; a per-VM runner that survives the agent; the serial console in the browser; `skepctl vm`. Host confinement in `agent.json`. **Verified on FreeBSD 15.1 in a lab VM nested under KVM** (`hearst`): every check of ADR 0009 decision 11 passed on 2026-11-14 on build 44a8784, including a FreeBSD install through the browser console and the installed guest booting to its login prompt (guest network isolation after a fix to the lab firewall) ([results](tests/integration/vm/results/step6-checks.txt), [tests/integration/vm](tests/integration/vm/README.md), [guide](docs/administration/virtual-machines.md)). Decision 11 has not been rerun since. Later builds started VMs at the bhyve level only, with no console, guest boot or login inspected: on `hearst` f73f4fd ([2026-11-22](tests/integration/jails/results/m7c-validation.md)), dd7a8b6 ([2026-11-22](tests/integration/jails/results/validation-2026-11-22.md)) and ce1d910 (2026-11-23, recorded in the [backlog](docs/backlog.md), no results file); on `smith` and `langrishe` (ZFS root), VMs with empty disks in the installer's smoke test ([2026-11-22](tests/integration/setup/results/lab-vm-validation-20261122.md)) and the zvol device-node repair ([2026-11-22 and 23](tests/integration/setup/results/zvol-device-node-20261122.md), [c9ecac9](tests/integration/setup/results/task-error-details-20261123.md)). On the 0.1 build (the installed package from c8ce17b), on `smith` (UFS root, nested under KVM) on 2026-11-24: a VM with one zvol disk and no NIC created, started, stopped, force-stopped and deleted, and booted from the FreeBSD 15.1 bootonly ISO to the installer's first prompt on the serial console ([results](tests/integration/vm/results/smoke-0.1-c8ce17b-20261124-smith.md)); a guest install, an installed guest's boot and guest networking were not checked on that build. `virtio-blk` and `virtio-net` are the validated devices; `nvme` and `ahci-hd` disks beyond a boot, the `e1000` NIC, real disks, and bare metal are not validated ([known issues](docs/release/0.2/known-issues.md)) |
-| Storage (Milestone 7, phase 7a) | Snapshots of VMs (also while running, crash-consistent), rollback, linked clones, disks added, grown, and removed after creation, directory pools for hosts without ZFS, the dataset inventory, current resource use (`GET /metrics`) with the `storage_capacity` and `storage_locked` health checks; the Storage section and a VM's snapshots in the web interface; `skepctl vm snapshot` and `vm clone`. **Verified on FreeBSD 15.1 in a lab VM nested under KVM** (`hearst`, UFS root, a file-backed test pool): every 7a check of ADR 0010 decision 16 (see [tests/integration/storage](tests/integration/storage/README.md) and the [guide](docs/administration/storage.md)) |
-| Jail templates (Milestone 7, phase 7b) | `GET/POST /storage/templates`, `GET/DELETE /storage/templates/{id}`, `GET /storage/template-sources` (admin-only builds): a FreeBSD userland built from the host's pkgbase repositories with package scripts and triggers off, the scripts' known commands run in a throwaway no-network build jail, every script and trigger checked against a compiled allowlist, and the host's `/etc`, `/var/db/pkg`, and `/usr/share/certs` checked unchanged; or from an operator-placed `base.txz`. **Ran on FreeBSD 15.1 in lab VMs nested under KVM**: the pkgbase builder on `hearst` (UFS root), through its test binary and through the deployed agent, and on `langrishe` (ZFS root) through the installed agent; the `dist` source on `smith` (UFS root) ([record](tests/integration/setup/results/lab-vm-validation-20261122.md), [guide](docs/administration/jail-templates.md)) |
-| Jails (Milestone 7, phase 7b) | `GET/POST /containers`, `GET/PUT/DELETE /containers/{id}`, `POST /containers/{id}/actions`, `GET /containers/{id}/console-log`, `/containers/{id}/snapshots`, `/containers/{id}/clone`: jails on ZFS clones of a template, run by jail(8) from a generated `jail.conf` with a fixed baseline (VNET, securelevel 2, every `allow.*` off but `suser` and `reserved_ports`), checked against the kernel after every start; `/dev` checked against an allow-list before any process runs; root's SSH key and sshd written before the first start through `O_RESOLVE_BENEATH` opens, never after. **Networking (step 8):** epairs on allow-listed bridges, named `skep0`, `skep1`, ... inside every jail, DHCP (devfs ruleset 6001) or static IPv4 with a gateway and nameservers; a start is refused when a running jail on the bridge holds the same static address. **Limits, snapshots, clones (step 9):** RCTL limits (memory soft, CPU approximate, processes, descriptor-table slots, locked memory for `mlock`) and a ZFS `refquota`; jail usage in `GET /metrics`; snapshots, rollback, linked clones (static NICs need new addressing; a started jail with a static address cannot be cloned). **Verified on FreeBSD 15.1 in lab VMs nested under KVM** (`hearst` for steps 7 to 9, see [tests/integration/jails](tests/integration/jails/README.md) and the [guide](docs/administration/jails.md)); since then, also nested under KVM: two jails starting at once with the same static address (`hearst`, [2026-11-22](tests/integration/jails/results/validation-2026-11-22.md)) and a host without RACCT (`langrishe`, ZFS root, [2026-11-24](tests/integration/jails/results/racct-off-guest-20261124-langrishe.md)). Still unvalidated live: a start refused for an RCTL limit without RACCT (unit-tested only), the refusal to clone a started static-address jail (ADR 0010 amendment ab; unit-tested, and the backlog notes a live check on `langrishe` at e05b380 that no results file records), and leftover devfs removal by the start and delete paths (the start-up sweep's removal was validated). Spoofing protection is the anti-spoofing row below. The web interface's Containers section was validated against a real agent on `hearst` on 2026-11-21 ([web interface](docs/administration/web-ui.md)); no `skepctl container` yet |
-| Guest-port anti-spoofing (Milestone 7c) | Every jail epair and VM tap gets a netgraph `ng_bpf` filter before it joins its bridge: recorded MAC always, configured IPv4 and ARP sender on static jail NICs, no rogue DHCP server or IPv6 router advertisements, default deny for everything else; checked and repaired every 10 s, a port that cannot be kept filtered is detached; health checks `port_filters` and `bridge_vlan_unfiltered`. Needs `sysrc kld_list+="if_epair netgraph ng_socket ng_ether ng_bpf"` ([ADR 0011](docs/decisions/0011-guest-port-anti-spoofing.md), [guide](docs/administration/guest-port-filtering.md)). **Verified on FreeBSD 15.1 in a lab VM nested under KVM** (`hearst`, Decision 12 items 1–9, see `tests/integration/jails/results/m7c-validation.md`; item 10, a reboot with `kld_list`, on 2026-11-22: `tests/integration/jails/results/validation-2026-11-22.md`). IPv4 and ARP addresses are pinned only on static-IPv4 jail NICs, and a physical uplink is not validated ([known issues](docs/release/0.2/known-issues.md)) |
-| Installer (Milestone 10) | A FreeBSD package (`make stage`, then `pkg create` on a FreeBSD host) whose scripts create the `skep` account with UID/GID 409 and warn on removal while guests run (pkg deletes anyway; `skep-setup remove` is the guard that refuses), and `skep-setup check`, `plan`, `apply`, `rollback`, `upgrade`, `remove`, with backups and a journal ([ADR 0012](docs/decisions/0012-installer.md), [guide](docs/installation/skep-setup.md)); `skep-agent db backup`, `skep-api db backup`; `503 agent_version_mismatch` when the agent and the API are different builds. **Ran on FreeBSD 15.1 in two lab VMs nested under KVM** (`smith`, UFS root, and `langrishe`, ZFS root): package build and install, `check`, `plan`, `apply` with a reboot, a second `apply` that changes nothing, `upgrade`, `remove`, `rollback`, and a fresh `apply` rolled back byte for byte ([record](tests/integration/setup/results/lab-vm-validation-20261122.md)); `check` and `plan` also read-only on `hearst`. An install on hardware is not validated, and `skep-setup apply` loads no modules until the next boot ([known issues](docs/release/0.2/known-issues.md)) |
-| Not yet | `skepctl container`, template management in the web interface, admitting or removing cluster members in the web interface, the daily backup hour and the backup directory in the web interface, network management, graphical consoles, metric history, fencing, high availability, live migration, guest backup in a release (the 0.3 development line has replication, backups and restore through the API, `skepctl` and the web interface, and a planned move of a replicated guest to its replication target through the API and `skepctl`: [guide](docs/administration/moving-guests.md)) |
+Everything below was checked only on FreeBSD 15.1 lab virtual machines nested
+under KVM, and not every check was repeated on the latest build. Each area
+links to the detail: what was tested, on which build, and what was not.
+`main` means the 0.3 development line, not yet released.
+
+| Area | What works | In |
+|---|---|---|
+| [Virtual machines](docs/status.md#virtual-machines) | Create, start, stop and delete bhyve UEFI guests; serial console in the browser. Last full guest install check: 2026-11-14 | 0.2.0 |
+| [Jails](docs/status.md#jails) | Create from a template and run, with DHCP or static IPv4, resource limits and disk quotas | 0.2.0 |
+| [Jail templates](docs/status.md#jail-templates) | Build from FreeBSD's pkgbase packages or a `base.txz` | 0.2.0 |
+| [Storage](docs/status.md#storage) | Snapshots, rollback, linked clones and disk changes on ZFS; directory pools for VMs on hosts without ZFS | 0.2.0 |
+| [Guest-port filtering](docs/status.md#guest-port-anti-spoofing) | MAC filtering on every guest port; IPv4 pinned only on jails with a static address | 0.2.0 |
+| [Cluster](docs/status.md#cluster) | Join and remove hosts, shared users and guest inventory, request forwarding, maintenance mode, recovery | 0.2.0 |
+| [Access control](docs/status.md#permissions) | Password login, three built-in roles, an audit log of access and operations | 0.2.0 |
+| [Tasks](docs/status.md#task-engine) | Host changes run as recorded tasks with events and cancellation; none resumes after a restart | 0.2.0 |
+| [Web interface](docs/status.md#web-interface) | VMs, jails, storage, tasks, users and audit log; the cluster page and node selector are on `main` | 0.2.0 |
+| [Installer](docs/status.md#installer) | A FreeBSD package you build, and `skep-setup` to configure, upgrade, roll back and remove | 0.2.0 |
+| [Replication, backups, moves](docs/status.md#replication-backups-and-planned-moves) | Scheduled replication, backup and restore, and a planned move that stops the guest briefly | `main` |
+| [Not yet](docs/status.md#not-yet) | Fencing, high availability, live migration, shared storage, network management, graphical consoles | |
 
 ## Platforms
 
-- **Host:** FreeBSD 15.x, amd64 (0.2 has run only nested under KVM, see the
-  status note at the top). The qualification target is
+- **Host:** FreeBSD 15.x, amd64 (0.2 has run only nested under KVM, see
+  [Status and security](#status-and-security)). The qualification target is
   FreeBSD 15.1-RELEASE.
 - **Development and CI:** Linux. A Linux build is a development build only.
   It runs the agent with Linux discovery so you can work on the API, but it
@@ -201,6 +213,14 @@ as passed, so such a pull request is not blocked. Any other change, an
 unknown base, or a failure of that decision runs everything. A newer push
 to a pull request cancels the run it replaces; runs on `main` are never
 cancelled. `workflow_dispatch` starts a full run by hand.
+
+One CI job makes the package on FreeBSD 15.1 in a throwaway virtual
+machine, runs the tests that exist only on FreeBSD, installs the package,
+starts the three services on a single host and removes it again
+(`scripts/ci-freebsd-smoke.sh`). It starts no VM and no jail, and tests no
+cluster of several nodes, no upgrade and no bhyve: those are validated on
+the lab hosts. The run keeps the unsigned test package for 7 days; it is
+not a release ([packaging](docs/installation/packaging.md)).
 
 The unit tests replay fixtures captured from a real FreeBSD 15.1 host, so the
 FreeBSD discovery logic is tested on Linux. That tests the parsing and
@@ -463,6 +483,7 @@ docs/                  architecture, security, and decision records
 
 ## Documentation
 
+- [What works today, in detail](docs/status.md)
 - [Architecture overview](docs/architecture/overview.md)
   (design note, not decided: [role management](docs/architecture/role-management-design.md))
 - [Security overview](docs/security/overview.md)

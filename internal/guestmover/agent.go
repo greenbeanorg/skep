@@ -11,20 +11,21 @@ import (
 // ClientAgent is Agent over this node's agent client.
 type ClientAgent struct{ *agentclient.Client }
 
-// Guest implements Agent.
-func (c ClientAgent) Guest(ctx context.Context, kind, id string) (bool, bool, error) {
+// Guest implements Agent. A VM's state is the one the agent last observed
+// (every few seconds), a jail's is looked up as it answers.
+func (c ClientAgent) Guest(ctx context.Context, kind, id string) (bool, string, error) {
 	if kind == "vm" {
 		v, err := c.VM(ctx, id)
 		if errors.Is(err, models.ErrNotFound) {
-			return false, false, nil
+			return false, "", nil
 		}
-		return err == nil, v.Observed.State == models.VMRunning, err
+		return err == nil, v.Observed.State, err
 	}
 	ct, err := c.Container(ctx, id)
 	if errors.Is(err, models.ErrNotFound) {
-		return false, false, nil
+		return false, "", nil
 	}
-	return err == nil, ct.State == models.ContainerRunning, err
+	return err == nil, ct.State, err
 }
 
 // Start implements Agent.

@@ -94,6 +94,7 @@ export function VMsPage() {
                     <TableCell className="space-x-1.5">
                       <VMStateBadge state={vm.observed.state} />
                       {!vm.provisioned ? <Badge tone="info">provisioning</Badge> : null}
+                      {vm.moving ? <Badge tone="info">moving</Badge> : null}
                       {vm.drift ? (
                         <Badge tone="warn" title={`Should be ${vm.desired_state}`}>
                           drift

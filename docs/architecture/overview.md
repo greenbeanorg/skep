@@ -1,24 +1,29 @@
 # Architecture overview
 
-This document describes Skep as of 0.1.0, Milestone 5. It covers what exists
-now. Planned subsystems are listed in `CLAUDE.md` and are not described here
-until they are built.
+This document describes Skep on `main`, the 0.3 development line. It covers
+what exists now; the latest release is 0.2.0, and what comes from
+[ADR 0014](../decisions/0014-ha-and-backup.md) (replication, backups, planned
+moves) is on `main` only. Planned subsystems are listed in `CLAUDE.md` and
+are not described here until they are built. What works and where it was
+checked is in [What works today, in detail](../status.md).
 
 ## Shape of the system
 
-Two binaries run on a host ([ADR 0004](../decisions/0004-privilege-boundary.md),
+Three services run on a host. Two of them carry every request
+([ADR 0004](../decisions/0004-privilege-boundary.md),
 [ADR 0006](../decisions/0006-api-split-authentication-tls.md)).
 `skep-api` is the only network listener and runs unprivileged. `skep-agent`
 runs as root, discovers the host, keeps the node's state in SQLite, runs
 tasks, and listens on a Unix socket only.
 
-A third binary, `skep-cluster` ([ADR 0013](../decisions/0013-clustering.md)),
+The third, `skep-cluster` ([ADR 0013](../decisions/0013-clustering.md)),
 holds the node's cluster key and the Raft store as its own unprivileged
-account. Since Milestone 8, step 8a it exists and runs, and since step
-8b-1 a host can join another's cluster (with its guests since step 8d-2).
-`skep-api` uses it since step 8c-1 (the users) and 8d-1 (the guest
-inventory); the agent's service does not use it. It is described in
-[skep-cluster](skep-cluster.md) and left out of the picture below.
+account. Every host is a cluster, of one node until another joins.
+`skep-api` reads and writes the users, the members and the guest inventory
+through it; the agent's service does not use it. A request about a guest or
+a node elsewhere in the cluster is forwarded from one `skep-api` to the
+other, on port 8445. It is described in [skep-cluster](skep-cluster.md) and
+left out of the picture below, which shows a request on one node.
 
 ```
             HTTPS (TLS 1.3; session cookie or bearer token)
@@ -169,13 +174,14 @@ implements.
 - Every task carries a mandatory actor and writes a `requested` and a
   `finished` entry to the agent's audit log.
 
-The only task type so far is `discovery.refresh`, which the agent submits
-as `system` once at start. It runs discovery and stores the result in the
-local node's `observed_*` columns. Over the API tasks can be read and
-cancelled (`POST /tasks/{id}/cancel`, permission `task:cancel`); the agent
-records the authenticated user as the actor of the cancellation.
-Submission over the socket arrives with the first operation that needs
-it.
+The task types cover VMs, jails, snapshots, templates, and on `main`
+replication, backups and moves. Each is submitted through its own operation
+of the internal API, never as "a task of type X". The agent submits some
+itself, as `system`: `discovery.refresh` once at start, which stores what
+discovery found in the local node's `observed_*` columns, and the daily
+`maintenance.retention`. Over the API tasks can be read and cancelled
+(`POST /tasks/{id}/cancel`, permission `task:cancel`); the agent records the
+authenticated user as the actor of the cancellation.
 
 ### The internal API's operations (step 8d-1)
 
@@ -328,7 +334,7 @@ There are two databases, each owned by one process and closed to the other
 | Database | Owner | Migrations | Holds |
 |---|---|---|---|
 | `<data_dir>/agent/agent.db` | `skep-agent` | `migrations/sqlite/agent` | Node identity, VMs, disks, networks, containers, storage, interfaces, tasks, task events, operation audit |
-| `<data_dir>/api/api.db` | `skep-api` | `migrations/sqlite/api` | Users, roles, sessions, access audit |
+| `<data_dir>/api/api.db` | `skep-api` | `migrations/sqlite/api` | Roles, sessions, access audit, and a copy of the cluster's users |
 
 `internal/database` opens and migrates both and holds the agent's stores.
 The stores of `api.db` are in `internal/apidb`, which only `skep-api`
@@ -383,10 +389,7 @@ is not critical: health becomes `degraded`, not `unavailable`, and the
 health endpoint still answers `200` (only a failed critical check, the
 agent or its database unreachable, answers `503`).
 
-So far the agent writes `schema_migrations`, the local row in `nodes`,
-`tasks`, `task_events`, and `audit_log`. The other tables define the schema
-that later milestones build on. Expect
-the schema to gain migrations as those subsystems are designed in detail.
+Expect the schema to gain migrations as further subsystems are built.
 
 ## Configuration and logging
 
@@ -541,9 +544,8 @@ skep-agent
 Milestone 9 ([ADR 0014](../decisions/0014-ha-and-backup.md) B7, amendment
 2). A guest's datasets are copied to another node as a **replica**: a
 copy that is never mounted, never started and never shown as a guest. The
-two agents do the work; what joins their streams (in this build, a lab
-driver; later `skep-api` over the node-to-node channel) only copies
-messages.
+two agents do the work; what joins their streams (`skep-api`, over the
+node-to-node channel) only copies messages.
 
 ```
 owner's skep-agent                               target's skep-agent
@@ -704,10 +706,15 @@ Unless a row names another host, that is `hearst` (UFS root, a file-backed
 test pool; 15.1-RELEASE-p6, later p7). `smith` (UFS root)
 and `langrishe` (ZFS root) are lab VMs of the same kind. Nothing has been
 validated on bare metal or on an AMD host
-([known issues](../release/0.1/known-issues.md)). Everything else is
+([known issues](../release/0.2/known-issues.md)). Everything else is
 **pending FreeBSD validation**, even though it cross-compiles and passes
 unit tests on Linux. A row records the build and date of its run; a later
 build is not revalidated unless the row says so.
+
+The table does not cover the cluster, replication, backups or moves: their
+lab results are in [the 0.2 release
+notes](../release/0.2/release-notes.md#how-it-was-validated) and
+[What works today, in detail](../status.md#replication-backups-and-planned-moves).
 
 The first validation run, on 2026-11-11, used two host states: first with
 vmm not loaded and no pools; then with vmm loaded and the file-backed pool
@@ -778,8 +785,11 @@ vmm not loaded and no pools; then with vmm loaded and the file-backed pool
   (10 s). See [Guest-port anti-spoofing](../administration/guest-port-filtering.md#known-limitations).
 - Permissions are global: there is no per-resource scoping and no custom
   roles yet.
-- Sessions and users are per node.
-- The local node is the only node.
+- Sessions are per node: logging in on one node does not log in on another.
+  The users are the cluster's.
+- No fencing and no high availability: a guest whose node is lost is not
+  started elsewhere.
+- Lists are one node's; they are not merged across the cluster.
 - The node inventory (hardware discovery) is refreshed only at start, not
   periodically.
 - **The agent checks its own files; `skep-api` does not.** As root on

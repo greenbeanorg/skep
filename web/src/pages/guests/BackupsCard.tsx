@@ -17,7 +17,7 @@ import {
   type GuestKind,
   type Task,
 } from "@/api/types";
-import { NodeLink, useQueryAt } from "@/app/node";
+import { NodeLink, useQueryAt, useTaskNode } from "@/app/node";
 import { useNodeScope } from "@/app/nodescope";
 import { useSession } from "@/app/session";
 import { InlineError } from "@/components/errors";
@@ -42,6 +42,7 @@ import {
   useChange,
   utcAndLocal,
 } from "./common";
+import { MOVING_TEXT, MovingReason, useAfterMove, useGuestMove, useOwnerKey } from "./move";
 import { Unreadable } from "./ReplicationCard";
 
 export const DEFAULT_KEEP = 7;
@@ -81,17 +82,20 @@ export function filesOf(list: BackupList | undefined, guestId: string) {
 export function BackupsCard({ kind, id, name }: { kind: GuestKind; id: string; name: string }) {
   const { can } = useSession();
   const below = useBelowLevel2();
+  const { moving } = useGuestMove();
   const [task, setTask] = useState<Task | undefined>();
   const [taskEnded, setTaskEnded] = useState(false);
   const [started, setStarted] = useState<BackupStarted | undefined>();
   const [keepDone, setKeepDone] = useState<BackupResult["keep"] | undefined>();
   const [unchanged, setUnchanged] = useState(false);
-  const [dialog, setDialog] = useState<"set" | "off" | undefined>();
+  // The open dialog keeps what it was opened with, also while the guest moves.
+  const [dialog, setDialog] = useState<{ mode: "set" | "off"; current: BackupJobView } | undefined>();
 
   const [active, setActive] = useState(false);
-  const job = useQuery<BackupJobView>(`backup-job:${kind}:${id}`, (o) => api.backupJob(kind, id, o), {
+  const job = useQuery<BackupJobView>(useOwnerKey(`backup-job:${kind}:${id}`), (o) => api.backupJob(kind, id, o), {
     refreshMs: active ? CARD_ACTIVE_MS : CARD_REFRESH_MS,
   });
+  useAfterMove(job.refresh);
   const running = dailyRunning(job.data) || (task !== undefined && !taskEnded);
   useEffect(() => setActive(running), [running]);
 
@@ -113,17 +117,19 @@ export function BackupsCard({ kind, id, name }: { kind: GuestKind; id: string; n
   }, [job, files, wantFiles]);
   const change = useChange(job.reload);
 
+  // The task stays on the node that ran it, wherever the guest is now.
+  const taskNode = useTaskNode(task).node;
   const onTaskDone = useCallback(() => {
     setTaskEnded(true);
     reloadAll();
     if (task) {
       // What keep N removed, from the task's result (D11).
       api
-        .task(task.id, { node: ownerNode })
+        .task(task.id, { node: taskNode })
         .then((t) => setKeepDone((t.result as BackupResult | undefined)?.keep))
         .catch(() => undefined);
     }
-  }, [reloadAll, task, ownerNode]);
+  }, [reloadAll, task, taskNode]);
 
   const v = job.data;
   const manage = can(PERMISSIONS.backupManage) && !below;
@@ -165,10 +171,11 @@ export function BackupsCard({ kind, id, name }: { kind: GuestKind; id: string; n
         {change.error ? <InlineError error={change.error} /> : null}
 
         {manage && v ? (
-          <div className="flex flex-wrap gap-2" data-testid="backup-actions">
+          <div className="flex flex-wrap items-center gap-2" data-testid="backup-actions">
             <Button
               size="sm"
-              disabled={change.busy || (task !== undefined && !taskEnded)}
+              disabled={change.busy || moving || (task !== undefined && !taskEnded)}
+              title={moving ? MOVING_TEXT : undefined}
               onClick={async () => {
                 setUnchanged(false);
                 setKeepDone(undefined);
@@ -183,22 +190,22 @@ export function BackupsCard({ kind, id, name }: { kind: GuestKind; id: string; n
             >
               Back up now
             </Button>
-            <Button size="sm" variant="outline" disabled={change.busy} onClick={() => setDialog("set")}>
+            <MovingReason />
+            <Button size="sm" variant="outline" disabled={change.busy} onClick={() => setDialog({ mode: "set", current: v })}>
               {v.job ? "Change daily backup" : "Set daily backup"}
             </Button>
             {v.job ? (
-              <Button size="sm" variant="ghost" className="text-bad" disabled={change.busy} onClick={() => setDialog("off")}>
+              <Button size="sm" variant="ghost" className="text-bad" disabled={change.busy} onClick={() => setDialog({ mode: "off", current: v })}>
                 Turn off
               </Button>
             ) : null}
           </div>
         ) : null}
       </CardContent>
-      {dialog && v ? (
+      {dialog ? (
         <BackupJobDialog
-          mode={dialog}
+          {...dialog}
           name={name}
-          current={v}
           busy={change.busy}
           onClose={() => setDialog(undefined)}
           onSubmit={async (req) => {

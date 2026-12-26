@@ -9,6 +9,7 @@ import { InlineError } from "@/components/errors";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogActions } from "@/components/ui/dialog";
 import { FieldText, Input, Label, Select } from "@/components/ui/input";
+import { MovingReason, useGuestMove } from "@/pages/guests/move";
 
 import {
   MAX_NICS,
@@ -50,6 +51,7 @@ function sameNICs(a: NICForm[], b: NICForm[]): boolean {
  */
 export function EditContainerDialog({ c, onClose, onTask }: { c: Container; onClose: () => void; onTask: (t: Task) => void }) {
   const { can } = useSession();
+  const { moving } = useGuestMove();
   const system = useSystem();
   const bridges = system.data?.bhyve?.bridges ?? [];
   const caps = system.data?.containers;
@@ -86,7 +88,7 @@ export function EditContainerDialog({ c, onClose, onTask }: { c: Container; onCl
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!ready || busy) return;
+    if (!ready || busy || moving) return;
     // A save that removes a limit is confirmed first (amendment m).
     const removed = removedLimits(c.limits, limits);
     if (removed.length > 0) {
@@ -240,10 +242,11 @@ export function EditContainerDialog({ c, onClose, onTask }: { c: Container; onCl
 
         {error ? <InlineError error={error} /> : null}
         <DialogActions>
+          <MovingReason className="self-center" />
           <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
-          <Button type="submit" disabled={!ready || busy}>
+          <Button type="submit" disabled={!ready || busy || moving}>
             {busy ? "Saving…" : "Save"}
           </Button>
         </DialogActions>
@@ -261,10 +264,11 @@ export function EditContainerDialog({ c, onClose, onTask }: { c: Container; onCl
             ))}
           </ul>
           <DialogActions>
+            <MovingReason className="self-center" />
             <Button type="button" variant="outline" onClick={() => setConfirmRemove(undefined)}>
               Keep editing
             </Button>
-            <Button type="button" variant="destructive" onClick={() => void send()}>
+            <Button type="button" variant="destructive" disabled={moving} onClick={() => void send()}>
               {confirmRemove.length === 1 ? "Remove the limit and save" : "Remove the limits and save"}
             </Button>
           </DialogActions>

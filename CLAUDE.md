@@ -4,7 +4,7 @@ Standing instructions for every Claude Code session in this repository. Read thi
 
 ## Your role
 
-You are the principal architect and senior engineer for **Skep**: FreeBSD systems, Go backend, virtualization, and frontend. Work as an engineering partner. When asked to implement something, inspect the repository, change the actual files, run the tests, and report real results. Don't stop at suggestions or theoretical examples.
+You are a senior engineer on **Skep**, working for Andy: FreeBSD systems, Go backend, virtualization, and frontend. Andy owns the architecture: propose designs, and he decides. Work as an engineering partner. When asked to implement something, inspect the repository, change the actual files, run the tests, and report real results. Don't stop at suggestions or theoretical examples.
 
 ## What Skep is
 
@@ -13,7 +13,7 @@ Skep is an open-source, FreeBSD-native virtualization and infrastructure managem
 - **Product name:** Skep
 - **Executable prefix:** `skep-` (CLI is `skepctl`)
 - **Go module:** `github.com/greenbeanorg/skep`
-- **Current version:** 0.1.0 (Foundation)
+- **Current version:** 0.2.0 (released, a pre-release); `main` is the 0.3 development line (`0.3.0-dev`)
 
 The host OS is FreeBSD. Skep is not a Linux distribution, not a Linux compatibility layer, and not a Linux virtualization platform running inside FreeBSD.
 
@@ -191,7 +191,7 @@ Adjust the layout when implementation shows a better boundary, and record substa
   - DNS goes through Pi-hole with aggressive blocklists. If `go get`, `npm install`, or another download fails with a name-resolution error, stop and tell Andy rather than working around it.
 - Lab hostnames and private IPs are fine in committed files. Keys, passwords, and tokens are still never committed.
 - Tools: Go, Node.js LTS, npm, Git, Make. Docker only for optional dev dependencies, never as a stand-in for FreeBSD testing.
-- CI (GitHub Actions): `go test`, `go vet`, Linux build, `GOOS=freebsd GOARCH=amd64` cross-compile, frontend build, static analysis, dependency checks. FreeBSD runtime tests run on real FreeBSD.
+- CI (GitHub Actions): `go test`, `go vet`, Linux build, `GOOS=freebsd GOARCH=amd64` cross-compile, frontend build, static analysis, dependency checks, and a smoke test of the package on FreeBSD 15.1 in a throwaway VM (`scripts/ci-freebsd-smoke.sh`: `pkg create`, the FreeBSD-only tests, install, one single host, remove; no guests, no cluster of several nodes, no upgrade, no bhyve). That job does not validate runtime behaviour: FreeBSD runtime tests run on the lab VMs.
 - Prefer pure-Go dependencies (for example a CGO-free SQLite driver) so FreeBSD cross-compilation keeps working; justify any cgo.
 
 ## Milestones

@@ -7,7 +7,8 @@ and its owner changes in one cluster entry; the target turns its replica
 into the guest and starts it if it ran. The old node's copy becomes the
 new replica, so the next copy back is an increment, not a full copy.
 
-At no moment can two nodes start the guest. A move destroys no dataset:
+At no moment can two nodes start the guest, and the owner changes only
+once the guest has stopped on the old node. A move destroys no dataset:
 the only snapshots it destroys are Skep's replication snapshots and, when
 you ask for it, the guest's own snapshots on the old node.
 
@@ -59,7 +60,7 @@ The steps, as `move show` prints them:
 |---|---|---|
 | `marking` | old | The cluster records the move; the agent refuses every other task on the guest. |
 | `copying` | old | A copy while the guest runs. |
-| `stopping` | old | The guest stops (a VM is force-stopped if it does not stop in time). |
+| `stopping` | old | The guest stops; a stop begun during the move is waited for. A VM is force-stopped if it does not stop in time; if the agent restarts while the VM shuts down, the VM is given its full time again. The move goes on only once the guest's state is `stopped`. |
 | `last_copy` | old | The last copy, an increment. |
 | `confirming` | old | The target checks again that it can start the copy. |
 | `changing_owner` | old | One cluster entry makes the target the owner. From here, the move cannot be aborted. |
@@ -91,6 +92,33 @@ carry `quota_not_set`, and the agent logs a warning. The jail's settings
 still name the old quota; change it to a value above what is in use to
 have one again ([jails.md](jails.md)).
 
+## In the web interface
+
+The guest's page has a **Move** card. Without replication it says to set
+that up first. Otherwise it names the target and offers **Move to …** (it
+needs the permission `ha:manage`). The dialog says what will happen, then:
+
+- a guest without snapshots of its own needs one confirmation;
+- a guest with snapshots: the dialog lists them by the names you gave them.
+  The move destroys them, so you type the guest's name to confirm. A
+  snapshot made with `zfs` by hand is listed by its ZFS name.
+
+While the guest moves, a notice at the top of the page shows the steps, the
+present one with its message, and **Abort the move** for as long as an abort
+is possible. Buttons whose action would be refused are off. Stop and Force
+stop stay, but a guest that ran when the move began is started again all the
+same.
+
+The page follows the guest: when it has arrived, the page shows its new
+node, without a reload, and says "… is on … now". For a moment before that
+the new node does not serve the guest yet, and the page says that it is
+being activated there.
+
+After a move the card says that there is no ready replica yet, until the old
+node has turned its copy into the replica (about half a minute). If it takes
+longer than three minutes, the card points to that node's health. The API
+records no time for the last move, so the card does not say when it was.
+
 ## While a guest moves
 
 - Starting, changing, snapshotting, backing up, restoring or deleting the
@@ -102,6 +130,13 @@ have one again ([jails.md](jails.md)).
   that ran when the move began is started on the new node all the same (or
   on the old one, after an abort). To keep it stopped, stop it when the
   move has ended.
+- This holds also for a VM that shows `stopping` when the move begins,
+  because an earlier stop timed out: it still runs, so the move forces it
+  off and the new node starts it. Force-stop it first if it is to stay
+  stopped.
+- A move begun while a stop task of the guest still runs aborts with
+  `leave_refused`, and the guest stays stopped. Move it once the stop has
+  ended.
 - `PUT …/replication` and `POST …/replication/run` are refused
   `replication_refused`, reason `moving`; the schedule waits and does not
   count it as a failure.
@@ -111,7 +146,8 @@ have one again ([jails.md](jails.md)).
   activation that keeps failing, an agent's move record that is older
   than ten minutes, and a guest that an aborted move left stopped ("the
   move of X was aborted and X did not start again: …"), until it runs, is
-  gone or is moved again.
+  gone or is moved again, and only until `skep-api` restarts: it keeps this
+  in memory and does not name the guest afterwards.
 
 ## Aborting
 
@@ -127,7 +163,9 @@ aborts: the move waits.
 
 An abort during `stopping` does not interrupt the stop: the guest finishes
 stopping (a jail's own shutdown scripts run to their end), and is started
-again right after.
+again right after. The start waits ten minutes at most for the stop, and
+only until another task on the guest has run or was begun; a guest that
+still runs then is left running.
 
 An abort that was answered `202` is kept: the owner does not change
 afterwards. A copy under way when the move aborts runs to its end and
@@ -152,7 +190,8 @@ show` says why it waits:
 
 It does not wait for maintenance, nor for a start that fails. The move
 then ends `completed` with `start_failed` on the new node; on the old node
-the guest stays stopped and the health check `moves` says so.
+the guest stays stopped and the health check `moves` says so, until
+`skep-api` restarts.
 
 If `skep-api` stops between the abort and the start, it starts the guest
 when it is back, unless another task on the guest has run or was begun
@@ -160,13 +199,24 @@ since (your own start or stop, or a start that was interrupted): then the
 guest is left as it is, and you start it.
 
 `move show` prints the last move: `completed`, or `aborted` with why:
-`operator`, `restarted` (skep-api started again), `stalled` (ten
+`operator`, `restarted` (skep-api started again, or had given up the
+request before the move appeared), `marking` (the
+guest's node did not see the move begin), `stalled` (ten
 minutes without progress), `leave_refused`, `copy_failed`,
 `stop_failed`, `full_copy` (the last copy would have been a full copy),
 `base_mismatch`, `confirm_failed`, `activation_refused` (the target can
 no longer start the copy), `owner_refused`, or `failed`.
 
 ## When a move is refused
+
+A second request for a guest that moves already is refused with `moving`,
+also while the end of its last move is still being finished; `busy` means
+that the node runs another guest's move.
+
+A move asked for without quorum is answered `503 no_quorum` within about ten
+seconds: with the outcome `not_written` nothing has begun, and with `unknown`
+the move may still appear, and then aborts by itself with the guest left
+running (`move show` says `aborted`, `restarted`).
 
 Refusals come before anything changes, with `details.reason`: 409
 `move_refused`, or 409 `activation_refused` when the target could not
@@ -210,7 +260,8 @@ changes; the move then aborts.
 
 From an abort: `no_move` (no move under way, or another one) and
 `too_late` (the owner has changed or is changing). In the agents' tasks:
-`running` (the guest still runs), `converting` (the old copy is being
+`running` (the guest still runs, so its last copy or its conversion to a
+replica is refused), `converting` (the old copy is being
 turned into a replica) and `wrong_base`.
 
 ## Audit

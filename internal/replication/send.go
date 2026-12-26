@@ -134,6 +134,17 @@ func (s *Service) runReplicate(ctx context.Context, task tasks.Task, report task
 		return nil, failure(err)
 	}
 	repl := s.opts.Ops.Repl
+	// A move's last copy is of a stopped guest, whatever skep-api believes:
+	// what the guest wrote after it would be lost (amendment 10). A guest
+	// with a move row is not started, so it stays stopped.
+	if p.LastCopy {
+		if s.opts.Moves == nil {
+			return nil, failure(models.MoveRefused(models.ReasonRunning, "this agent cannot say that the guest is stopped", nil))
+		}
+		if err := s.opts.Moves.CheckStopped(ctx, p.Kind, p.GuestID); err != nil {
+			return nil, failure(err)
+		}
+	}
 
 	from, n, mode := plan(tree, p.GuestID, p.Base)
 	report.Progress("taking the replication snapshot", map[string]any{"snapshot": hostops.ReplicationPrefix + strconv.FormatInt(n, 10), "mode": mode})

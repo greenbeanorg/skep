@@ -171,13 +171,10 @@ func TestLeaveChecks(t *testing.T) {
 	wantRefusal(t, err, models.CodeMoveRefused, models.ReasonReplicaPool)
 	a.svc.o.Pool = pool
 	// Quarantined.
-	c := a.guests.cts[jailID]
-	c.State = models.ContainerFailed
-	a.guests.cts[jailID] = c
+	a.guests.set(jailID, true, models.ContainerFailed, "")
 	_, err = a.svc.CheckLeave(ctx, req(hostops.OwnerContainer, jailID))
 	wantRefusal(t, err, models.CodeMoveRefused, models.ReasonQuarantined)
-	c.State = models.ContainerRunning
-	a.guests.cts[jailID] = c
+	a.guests.set(jailID, true, "", "")
 	// Leave: the row, nothing on disk.
 	before := *a.disk.trees[jailID]
 	res, err := a.svc.runLeave(ctx, task(req(hostops.OwnerContainer, jailID)), nil)

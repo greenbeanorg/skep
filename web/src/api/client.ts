@@ -59,6 +59,10 @@ import type {
   BackupList,
   BackupStarted,
   GuestKind,
+  MoveAbortStarted,
+  MoveRequest,
+  MoveStarted,
+  MoveView,
   NodeReplicaList,
   ReplicationSetRequest,
   ReplicationSetResult,
@@ -490,6 +494,14 @@ export const api = {
     request<BackupJobView>(`${guestPath(kind, id)}/backup-job`, readOnly(o)),
   setBackupJob: (kind: GuestKind, id: string, req: BackupJobSetRequest) =>
     request<BackupJobView>(`${guestPath(kind, id)}/backup-job`, { method: "PUT", body: req }),
+
+  // A planned move, on the guest's routes: skep-api serves them on the
+  // guest's owner, and none takes a node (ADR 0014 amendment 11, D5).
+  move: (kind: GuestKind, id: string, o: ReadOptions = {}) => request<MoveView>(`${guestPath(kind, id)}/move`, readOnly(o)),
+  startMove: (kind: GuestKind, id: string, req: MoveRequest) =>
+    request<MoveStarted>(`${guestPath(kind, id)}/move`, { method: "POST", body: req }),
+  abortMove: (kind: GuestKind, id: string, moveId: string) =>
+    request<MoveAbortStarted>(`${guestPath(kind, id)}/move/abort`, { method: "POST", body: { move_id: moveId } }),
 
   // What a node holds (D5): its backup files, the replicas it keeps and its
   // set-aside copies, read and changed on that node (the node parameter).
