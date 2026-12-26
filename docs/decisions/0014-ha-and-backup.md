@@ -4797,7 +4797,7 @@ after a move was aborted, the guest stays down until quorum is back.
 A leaving or converting row must be of the answer's cluster. Without such an
 answer a task asks every second for at most 10 s and then fails with
 `cluster_state_unknown` (503); the mover asks again after 5 s, and its step
-says "waiting for the cluster's state". A confirmed answer that says
+says "waiting for the cluster's state" (**not yet so: section 7**). A confirmed answer that says
 otherwise is a refusal, and nothing is changed: `activation_refused` with
 reason `not_pending`, `move_refused` with `move_open` or `still_owner`. The
 start sweep asks once, for 3 s at most, before the socket is served; a row
@@ -4826,7 +4826,7 @@ lease until a new one, whose index covers what was committed before.
 `skep-api` that had taken an old state for an aborted move asked for the same
 refused cancel for ever, and never for the conversion that was due. When the
 agent answers `move_open` or `still_owner`, the mover now leaves the row to
-its next look at the agent's rows. The order of an abort is as it was: the
+its next look at the agent's rows (**not yet so: section 7**). The order of an abort is as it was: the
 entry, the state seen, the cancel, the start. For this, and for D12's
 refusals to be readable, the API now shows the detail `reason` of a failed
 task with the codes `move_refused`, `activation_refused` and
@@ -4904,7 +4904,42 @@ every connection before a byte is sent, and refuses a lease above 35 s.
   before it proposes `guest.ha`, since the apply rule cannot see them.
 - **C8** is stale line numbers; the names hold.
 
-### 7. Not built
+### 7. What the lab showed
+
+The build `0.3.0-dev+578f266` ran on the three lab nodes on 2026-12-26
+(`tests/integration/cluster/results/9c1a-578f266-20261226.md`).
+
+- **The lease.** In ten minutes at rest every node held one throughout, with
+  never less than 29.6 s left. With the leader stopped (three times) or cut
+  off, the others never fell below 23.9 s; K5 allows 15 s. A node that was
+  cut off lost its lease 31.4 s after the cut, and a cut-off leader granted
+  nothing more, to itself neither; its last lease ended 28.3 s after the new
+  leader's first grant was asked for. **Both cut-off nodes went on saying
+  `current`** in every reading after that, and `confirmed` in none.
+- **The hole is closed.** An activation that no move had ordered was refused,
+  and so was a cancel in the middle of a move. With `skep_cluster` stopped,
+  the activation gave up after 10 s. Nothing had changed after any of them.
+- **When the new owner's `skep_cluster` is away** (three tries), the guest
+  was down on both nodes until the service was started, and then ran on the
+  new owner 8.3 to 10.9 s later by itself. The mover waited there: its own
+  `skep-api` had no current state, so the agent was never asked.
+- **After a restart of `skep_cluster`, the agent can show more time than it**
+  for up to a second: the new process answers `starting`, and the agent still
+  counts a lease that the process before it was granted. Seen in 3 readings.
+  That lease was rightly granted and ends when it would have.
+- **A fault, open: the codes do not reach the mover.** The three tasks fail
+  with an error of a type that the task engine does not pass on
+  (`models.Error`; it knows `tasks.Failure`), so the API and the mover see
+  `task_failed`, "see the agent log", without code or reason. This is older
+  than this step for `move_refused` and `activation_refused`. The refusals
+  themselves hold. But the mover asks again only after 30 s instead of 5 s
+  and never says that it waits for the cluster's state, and **its change of
+  judgement in section 4 never happens**: after an abort judged from an old
+  state it can ask for the same refused cancel for ever, and the guest stays
+  down. The model did not see it because it hands the codes over without the
+  engine (`docs/backlog.md`).
+
+### 8. Not built
 
 HA for a guest, `guest.ha` and its lists in the grant, the start rule, the
 hard stops, the clock-jump rule, the watchdog, `ha_lease` in health, the
