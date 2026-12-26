@@ -289,6 +289,12 @@ agent reads it; the API can never change it):
   holds the built-in defaults only. A build before the daily backup job
   refuses to start with it in the file: remove it before going back to
   such a build.
+- `cluster_socket`: the absolute path of `skep-cluster`'s local socket, only
+  for a host where that socket was moved. Unset, the usual case, means
+  `/var/run/skep-cluster/cluster.sock`. The agent asks there for the node's
+  lease and the cluster's state of a moving guest. It is not in the sample
+  file. An earlier build of the agent refuses to start with it in the file:
+  remove it before going back to such a build.
 - Every other key has a default; the full list with defaults is
   `packaging/etc/agent.json.sample`.
 

@@ -1499,6 +1499,40 @@ will do by itself; a new user of the three names is refused as `system` is
 (the agent's audit and the access log are read by `actor_name`); an existing
 one keeps working.
 
+## The lease (ADR 0014 amendment 12)
+
+Every member of a cluster at feature level 2 holds a lease of 35 s, renewed
+every 5 s. It says: the leader that granted it had a majority behind it
+after this node asked. Nothing starts or stops a guest because of it yet.
+
+- **Granting.** The leader answers `lease-renew` after a round of
+  `lease-confirm`: new requests to the other voters of the latest Raft
+  configuration, each answered with that voter's term and whether it knows
+  the sender as the leader. A majority must name the leader's own term.
+  Rounds are at least 250 ms apart and answer every request received before
+  they began; they end as soon as a majority has answered. The Raft library's
+  `VerifyLeader` is not used: it counts answers to requests sent earlier.
+- **Holding.** A node counts the 35 s from before it sent its request, on the
+  monotonic clock, in memory. After a restart it has none until the first
+  grant, usually within a second or two of a leader being known.
+- **`lease`** on the local socket, for root: whether it is held, the time
+  left, and otherwise the reason: `starting`, `level` (below feature level
+  2), `joining`, `removed`, `no_leader`, `no_majority`, `refused`.
+  `skep-cluster status` prints it ("Lease: held, 31 s left").
+- **`confirmed` in `ha-read`.** `current` says that the node has applied what
+  it knows to be committed; a node that is cut off, or that has just started
+  again, can say it for an old state. `confirmed` needs a lease besides, and
+  a state at least as new as the commit index the leader put into the grant.
+  The root agent acts on a confirmed answer only.
+- **The agent** (`internal/cluster/rootapi`, `internal/ha`) asks for the
+  lease every second and keeps a deadline, which `GET /internal/v1/ha` on
+  its own socket shows. It checks by the kernel's credentials that the
+  socket's server is the account `skep-cluster`. It links nothing of Raft.
+- **While builds are mixed,** a node of an earlier build refuses both peer
+  operations and logs a refusal about once a second for each upgraded node.
+  Upgraded nodes hold no lease until the leader and a majority of the voters
+  run the new build.
+
 ## Replication between nodes (ADR 0014 amendment 3)
 
 `skep-cluster` holds each guest's replication setting and what its target
@@ -1506,7 +1540,8 @@ said of its replica (`guest.replication`, `guest.replica_ready`, feature
 level 2); `skep-api` reads and writes them through two socket operations,
 and moves the stream itself (`internal/replrelay`).
 
-- **`ha-read`** (`GET /cluster/v1/ha`, API account): the cluster ID, this
+- **`ha-read`** (`GET /cluster/v1/ha`, the API account and, since
+  amendment 12, root): the cluster ID, this
   node's ID, the feature level, an index and `current` (the rule of
   `peers-read`: the state machine's own answer and `up_to_date`). Only
   while current, the guests this node owns or is the replication target

@@ -107,6 +107,12 @@
   sending the prompt of its merge run): step 9b-1b, a planned move in the
   web interface, five small faults of the mover, and what the kill
   loop and the moves without quorum showed on the lab.
+- **Amendment 12 (2026-12-26)** is **Proposed**: step 9c-1 is split; step
+  9c-1a, the lease between the nodes, the agent's deadline, which nothing
+  acts on yet, and the agent's own look at the cluster's state before it
+  activates, gives back or converts a moving guest; Andy's four decisions
+  of 2026-12-26; and what the lab measured, which corrects B4, B5 and C13.
+  The passages it changes are marked "Amended (amendment 12)".
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
   (code, documents, library; cited "probe facts X.n"),
@@ -1016,6 +1022,10 @@ the old copy at M10 (`discard_snapshots: true`); the text says so.
 
 ### B1. The lease's direction: the agent asks (refines A17; answered, C14)
 
+**Amended (amendment 12):** built in step 9c-1a, without the guest lists
+and `paused` in the answer, which come with 9c-1b. The agent also reads
+`ha-read`.
+
 **Nobody tells the agent anything.** The agent asks its own node's
 `skep-cluster` how long the node's lease is still good, and acts on its
 own clock.
@@ -1068,6 +1078,10 @@ own clock.
   running. B15.
 
 ### B2. Who may grant, and what a new leader assumes (corrected)
+
+**Amended (amendment 12):** built in step 9c-1a as steps 1 to 5 say, without
+the guest list. A round ends as soon as a majority has answered; the grant
+carries the leader's commit index.
 
 **What the brief proposed:** only a leader that has confirmed quorum
 after receiving a request grants; grants live in the leader's memory, not
@@ -1198,6 +1212,10 @@ every node's lease ends at most L after its last grant; every HA guest
 stops within L of the loss of quorum.
 
 ### B4. What the agent does
+
+**Amended (amendment 12, section 5):** `jail -R` is not a direct kill, a
+forced VM stop has no bound of 5 s, and the clock-jump rule does not see a
+paused host. Nothing of B4 but the deadline is built.
 
 - **It knows which of its guests are under HA from its own database:** a
   column `ha` (proposed) on `virtual_machines` and `containers`, with the
@@ -1357,6 +1375,9 @@ stops within L of the loss of quorum.
   documented).
 
 ### B5. The watchdog (A10)
+
+**Amended (amendment 12, section 5):** the known limit "about 6 s" for a
+host frozen and thawed is wrong.
 
 - **Through `watchdog(4)`, `/dev/fido`** (lab facts W: present on all
   three lab hosts). The ioctl, the timeout's form, which drivers attach on
@@ -4349,7 +4370,7 @@ Beyond amendments 5 to 7:
   pending activation; nothing in the agent prevents it. Closing it needs
   the agent to read the cluster state itself (a root-only read on
   `skep-cluster`'s socket, as B1 plans for the lease). **Andy accepted
-  this until step 9c-1** (2026-12-24, by sending the prompt of the step's
+  this until step 9c-1** (**closed by amendment 12**) (2026-12-24, by sending the prompt of the step's
   merge run): 9c-1 gives the agent that read, and `guest.activate` and
   `guest.leave.cancel` must use it **before 0.3 is released**
   (`docs/backlog.md`). The build run's report said that the agent checks
@@ -4685,3 +4706,195 @@ mover gave up. Both are tested on the real state machine only.
 
 High availability and its page (9c). The API gives no time for the last
 move, so the card does not say when it was ([backlog](../backlog.md)).
+
+## Amendment 12 (2026-12-26, Proposed)
+
+Step 9c-1a: every member holds a lease that only a leader with a proven
+majority can grant; the root agent asks its own node's `skep-cluster` for it
+every second and keeps a deadline that is shown and that **nothing acts on
+yet**; and the agent sees for itself, in the cluster's state, that it may
+activate a replica, give a leaving guest back, or turn a guest into a
+replica. The facts it rests on:
+[9c1-facts-20261224.md](0014-evidence/9c1-facts-20261224.md) (F1 to F6, C1
+to C8) and [9c1a-facts-20261226.md](0014-evidence/9c1a-facts-20261226.md).
+
+### 1. Andy's decisions of 2026-12-26
+
+- **A1. The paused host.** The corrected numbers (section 5) are accepted
+  and documented plainly. HA on a host that is itself a VM is
+  **unsupported outside a lab**. The HA page and `skepctl` will say so when
+  they come; it is not `degraded` health. This changes his answer C13 of
+  2026-12-07.
+- **A2. Step 9c-1 is split** into 9c-1a, this one, and 9c-1b: `guest.ha`,
+  the start rule, the hard stops, the clock-jump rule, `ha_lease` in health
+  and the upgrade's refusal.
+- **A3. At a fence, jails are killed at once**, as VMs are (9c-1b).
+- **A4. While the agent gets no answer from `skep-cluster`** (stopped, older,
+  no current state), the activation, the cancel of a leave and the sweep's
+  finishing do nothing and are tried again: a guest in the middle of a move
+  stays down longer rather than starting on a guess.
+
+### 2. The lease between the nodes
+
+The package `internal/cluster/lease` holds the logic; `skep-cluster`
+connects it. B3's R (5 s), L (35 s), C (a renewal at most 3 s, one
+confirmation 2 s) and Q (1 s) are built, without a setting. S, W, M and the
+fence times are not.
+
+- **`lease-renew`** has an empty body; the node is the calling key's. The
+  leader reads its clock first, refuses at once what it cannot grant (it
+  does not lead or has not passed its barrier, its state machine is stopped,
+  the caller is no `member`, the cluster is below level 2), and else queues
+  the request for the next round. **`lease-confirm`** is answered from
+  memory, also by a node whose state machine is stopped.
+- **A round** asks the other voters of the latest configuration with new
+  requests. It ends when a majority has said "term T, and you lead", the
+  leader counting itself if it is a voter, or when that cannot be reached
+  any more: a dead voter costs a healthy cluster no time. The leader then
+  looks again whether it leads in T. An answer with a higher term ends the
+  round without a grant. Requests received during a round wait for the next.
+- **The holder** counts from its own clock before it sent, asks again 5 s
+  after the start of the last granted renewal, 1 s after a failure, and at
+  once when it learns of another leader. The lease is in memory only.
+- **No wall-clock time** is in a message or a comparison: the clock is a type
+  of its own, made from the monotonic reading.
+- **A grant carries no guest list and no pause.** They come with 9c-1b,
+  whose build every node then gets together.
+- **During an upgrade** an older leader answers `lease-renew` as an operation
+  it does not know, and older voters confirm nothing: no lease, reason
+  `refused` or `no_majority`, until enough nodes run this build. The older
+  node logs a refused operation about once a second for each upgraded one.
+
+### 3. Why `current` is not enough, and what `confirmed` says
+
+`ha-read`'s `current` says that the node has applied what it knows to be
+committed. That can be little: a node that is cut off says it for as long as
+it is cut off, and a node that has just started again can say it for a state
+older than one it has already shown, because a new leader may know a lower
+commit index than another node did (facts, section 1). For the cancel of a
+leave the state before a move looks like the state after an abort.
+
+**`confirmed`** is true when the node holds a lease now, its library's
+commit and applied indexes are at or above the commit index in that lease,
+and the state read after that is `current`. A confirmed state holds at least
+everything that was committed when the round that granted the lease began.
+"When the grant was written" cannot be proved: a newer leader can be elected
+in between. `current` keeps its meaning, and `skep-api` goes on using it.
+
+So **an answer in A4's sense is a confirmed one**. When quorum is lost right
+after a move was aborted, the guest stays down until quorum is back.
+
+`ha-read` is open to root now, and the new operation `lease` to root alone.
+
+### 4. What the agent looks at
+
+| What | Goes on only when a confirmed answer shows |
+|---|---|
+| `guest.activate`, before its row is written and again before a row it finds is finished; the sweep's `activating` row | this node owns the guest, and the activation of this move is pending (in the task, at this base) |
+| `guest.leave.cancel`, when there is a leaving row | this node owns the guest, no activation is pending, and the row's move is not under way |
+| `guest.to_replica`, before the row becomes `converting` and before a `converting` row is finished; the sweep's `converting` row | another node owns the guest, or it is not in the answer |
+
+A leaving or converting row must be of the answer's cluster. Without such an
+answer a task asks every second for at most 10 s and then fails with
+`cluster_state_unknown` (503); the mover asks again after 5 s, and its step
+says "waiting for the cluster's state". A confirmed answer that says
+otherwise is a refusal, and nothing is changed: `activation_refused` with
+reason `not_pending`, `move_refused` with `move_open` or `still_owner`. The
+start sweep asks once, for 3 s at most, before the socket is served; a row
+that only waits is looked at again every 5 s.
+
+**Why a state that is confirmed but up to 35 s old is enough.** In one
+process the state never goes back, and a process that starts again has no
+lease until a new one, whose index covers what was committed before.
+
+- *The activation:* only `guest.activated`, written by this node after the
+  task succeeded, ends a pending activation. An older state can miss one,
+  and refuses then; it cannot show one that is over, because the guest can
+  come back here only through a conversion, before which this agent saw a
+  state without it.
+- *The cancel:* the leaving row was written after `started` was committed,
+  so a confirmed state holds `started`. If it shows the move over, `ended`
+  is in it, and the state machine refuses every later owner entry of that
+  move.
+- *The conversion:* a guest that has left this node comes back only by an
+  owner entry that needs a ready replica here, so after the conversion.
+- *A recover that loses entries* can still mislead all three: a state that
+  has lost the owner entry shows the old node as the owner while the new one
+  has activated. That belongs to 9c-4 (B13), with `stand-down`.
+
+**The mover's one change of judgement.** The model of a move found that a
+`skep-api` that had taken an old state for an aborted move asked for the same
+refused cancel for ever, and never for the conversion that was due. When the
+agent answers `move_open` or `still_owner`, the mover now leaves the row to
+its next look at the agent's rows. The order of an abort is as it was: the
+entry, the state seen, the cancel, the start.
+
+**What a compromised `skep-api` can still do.** It can no longer make its
+node's replica startable beside a running guest, nor give a guest back in
+the middle of its move: amendment 9, section 5's gap is closed. But the
+state machine asks for no proof that the old owner's agent holds the guest
+as leaving. **The owner's compromised `skep-api` can write `started` and
+`guest.owner` without asking its agent for the leave; the target then
+rightly activates its replica, and the guest stays startable, and running,
+on its old node.** The look on the target cannot see that. Closing it needs
+the old agent to stop a guest that a confirmed state gives to another node;
+B4 has that rule for HA guests only (`docs/backlog.md`).
+
+**What a compromised `skep-cluster` can do to the agent now:** B1's accepted
+risk, with `ha-read` beside the lease. It can say that an activation is
+pending, a move over or another node the owner, and with the help of its
+node's `skep-api` get the agent to act on it; or say nothing, and moves
+wait. It cannot make the agent do anything alone, except finish an
+`activating` or `converting` row that is already there. The agent believes
+only a socket whose server has the `skep-cluster` account's UID, checked on
+every connection before a byte is sent, and refuses a lease above 35 s.
+
+### 5. B4 and B5, corrected by the lab
+
+- **The paused host (F5).** All clocks of a paused VM stand still alike, so
+  neither the deadline nor the clock-jump rule sees the pause. "Both copies
+  run for up to about 6 s" is wrong. The case needs a pause longer than about
+  52 s (B3: the fence time is 52 to 60 s after the loss), or a node that is
+  cut off and besides paused for longer than its slack, 15 s if only the
+  watchdog ends its guests and 25 s otherwise. After the thaw the old copies
+  run on **until the node hears from the cluster**: with the same leader at
+  most 9 s (R + C + Q); with another one up to 10.24 s of Raft's back-off,
+  then a renewal and the agent's question, about 14 s; then the hard stop.
+  If it hears nothing, they run until its lease ends by its own clock: **up
+  to 35 s, or 45 s if only the watchdog ends it.** No disk is shared, so
+  nothing is corrupted: what the old copy still writes stays in the copy
+  that is set aside. Two guests with one MAC and IP address answer
+  meanwhile. Only hosts that are VMs themselves, or that suspend, are
+  affected. A leader or a voter that is paused does no harm.
+- **`jail -R` (F2)** sends SIGTERM and waits up to 10 s. A stubborn jail
+  would end about 0.02 s after the deadline, and only about 2 s before the
+  watchdog's earliest reset (12 s after the hard stop begins). K2 holds by
+  far. For 9c-1b: the system call `jail_remove(2)`, to be measured.
+- **A forced VM stop (F3, C1)** took 5.02 s at the most, but the code gives
+  no bound: its 5 s begin when `bhyvectl` has returned. For 9c-1b: the timer
+  starts with the request, and the agent's own kill at 6 s checks first what
+  command the PID has.
+- **bhyve outlives its runner (F4).** The fence goes by what exists on the
+  host, never by the recorded state.
+- **F1** confirms B1's peer check, and **F6** B3's clock rates by far.
+
+### 6. C2 to C8 of the facts file
+
+- **C2, C7:** an agent check can not be critical today; `ha_lease` needs that
+  change (9c-1b). L2 is answered (F5).
+- **C3. Proposal, to be decided in 9c-1b:** the index of the owner entry is
+  kept beside the guest's HA setting.
+- **C4:** a lease's index is the library's commit index, never `ha-read`'s,
+  which counts settings changes.
+- **C5. Proposal, to be decided in 9c-1b:** a guest's own reboot is no start
+  and needs no lease; the hard stop must then end the runner too.
+- **C6. Proposal, to be decided in 9c-1b:** the leader counts the voters
+  before it proposes `guest.ha`, since the apply rule cannot see them.
+- **C8** is stale line numbers; the names hold.
+
+### 7. Not built
+
+HA for a guest, `guest.ha` and its lists in the grant, the start rule, the
+hard stops, the clock-jump rule, the watchdog, `ha_lease` in health, the
+upgrade's refusal, `stand-down`, and failover. No entry type, apply rule,
+feature level, snapshot format, migration or public route changed.

@@ -243,7 +243,7 @@ func (m *Mover) arrive(ctx context.Context, guestID, kind string) {
 }
 
 func (m *Mover) arriveSteps(ctx context.Context, guestID, kind string, set func(string, string)) {
-	startFailed := false
+	startFailed, waiting := false, false
 	for ctx.Err() == nil {
 		a, ok := m.current(ctx)
 		g, found := a.Find(guestID)
@@ -256,7 +256,9 @@ func (m *Mover) arriveSteps(ctx context.Context, guestID, kind string, set func(
 		case !found || g.Owner != a.NodeID:
 			return
 		case g.Activation != nil:
-			set(models.MoveStepActivating, "activating the guest's copy here")
+			if !waiting { // otherwise the step goes on saying for what
+				set(models.MoveStepActivating, "activating the guest's copy here")
+			}
 			req := models.GuestMoveRequest{Kind: kind, GuestID: guestID, MoveID: g.Activation.MoveID, ClusterID: a.ClusterID, Base: g.Activation.Base}
 			t, err := m.o.Agent.SubmitMove(ctx, models.TaskGuestActivate, req)
 			if err == nil {
@@ -266,7 +268,7 @@ func (m *Mover) arriveSteps(ctx context.Context, guestID, kind string, set func(
 				if ctx.Err() != nil {
 					return
 				}
-				if clusterUnknown(err) {
+				if waiting = clusterUnknown(err); waiting {
 					m.setProblem(guestID, "the activation of a moved guest is "+waitingForCluster)
 					set(models.MoveStepActivating, waitingForCluster)
 					if m.pause(ctx, "", time.Time{}) != nil {
