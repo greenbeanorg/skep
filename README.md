@@ -214,6 +214,14 @@ unknown base, or a failure of that decision runs everything. A newer push
 to a pull request cancels the run it replaces; runs on `main` are never
 cancelled. `workflow_dispatch` starts a full run by hand.
 
+One CI job makes the package on FreeBSD 15.1 in a throwaway virtual
+machine, runs the tests that exist only on FreeBSD, installs the package,
+starts the three services on a single host and removes it again
+(`scripts/ci-freebsd-smoke.sh`). It starts no VM and no jail, and tests no
+cluster of several nodes, no upgrade and no bhyve: those are validated on
+the lab hosts. The run keeps the unsigned test package for 7 days; it is
+not a release ([packaging](docs/installation/packaging.md)).
+
 The unit tests replay fixtures captured from a real FreeBSD 15.1 host, so the
 FreeBSD discovery logic is tested on Linux. That tests the parsing and
 decision logic. It does not prove runtime behaviour on FreeBSD; see below.

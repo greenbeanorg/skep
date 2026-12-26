@@ -23,6 +23,18 @@ reworded warning ran on langrishe on 2026-11-22
 ([record](../../tests/integration/setup/results/lab-vm-recheck-20261122.md),
 L2). All of these are lab VMs nested under KVM, not bare metal.
 
+**The package is also built in CI.** The job "Package and smoke test on
+FreeBSD" (`.github/workflows/ci.yml`) stages it, then runs
+[`scripts/ci-freebsd-smoke.sh`](../../scripts/ci-freebsd-smoke.sh) in a
+throwaway FreeBSD 15.1 virtual machine: section 3's `pkg create`, the
+tests that exist only on FreeBSD, the install, `skep-setup check`, `plan`,
+`apply` (twice) and `remove` on a single host, and `pkg delete`. When every
+step passes, the run keeps the file for 7 days as
+`skep-freebsd-unsigned-<commit>`. That file is **unsigned**, a test build
+of one commit and not a release: do not install it on a host you keep.
+The job starts no VM and no jail, has one node, and tests no upgrade and
+no bhyve, so it does not replace the lab check of section 4.
+
 **Dependency on the firmware.** The package depends on `edk2-bhyve`, the
 bhyve UEFI firmware the agent opens to start a VM. How pkg resolves it for
 a local package file (pkg 2.9.2 on langrishe, 2026-11-23, with the
