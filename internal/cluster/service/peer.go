@@ -64,7 +64,12 @@ type forwardWithdraw struct {
 // HandlePeer implements raftnet.PeerHandler. The transport has checked
 // that the caller's key may call op.
 func (s *Service) HandlePeer(ctx context.Context, op string, from raftnet.Peer, body json.RawMessage) (any, error) {
+	received := s.leaseClock() // lease-renew's receipt, before anything else
 	switch op {
+	case raftnet.OpLeaseRenew:
+		return s.handleLeaseRenew(ctx, received, from, body)
+	case raftnet.OpLeaseConfirm:
+		return s.handleLeaseConfirm(from, body)
 	case raftnet.OpStatus:
 		applied, stalled := s.machine.AppliedIndex()
 		return StatusAnswer{NodeID: s.cfg.NodeID, AppliedIndex: applied, Stalled: stalled}, nil

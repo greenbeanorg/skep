@@ -68,6 +68,10 @@ func (s *Service) runCancel(ctx context.Context, t tasks.Task, _ tasks.Reporter)
 		return nil, models.MoveRefused(models.ReasonConverting, "the move's row is "+row.State+"; it can no longer be cancelled here",
 			map[string]any{"state": row.State})
 	}
+	// The agent's own look: the move must be over (amendment 12, D11).
+	if err := s.look(ctx, row.ClusterID, mayCancel(row.GuestID, row.MoveID)); err != nil {
+		return nil, err
+	}
 	// Read before the row goes: a cancel that fails here is asked again.
 	running, err := s.o.Running(ctx, row.Kind, row.GuestID)
 	if err != nil {
@@ -137,6 +141,13 @@ func (s *Service) runToReplica(ctx context.Context, t tasks.Task, _ tasks.Report
 		return nil, models.MoveRefused(models.ReasonNoMove, "this node holds no move row of the guest", nil)
 	case row.MoveID != req.MoveID:
 		return nil, models.MoveBusy(row.Kind, row.GuestID, row.State, row.MoveID)
+	}
+	// The agent's own look: another node must own the guest (amendment 12,
+	// D11); also before a converting row is finished, as the sweep does.
+	if row.State == models.MoveLeaving || row.State == models.MoveConverting {
+		if err := s.look(ctx, row.ClusterID, mayConvert(row.GuestID)); err != nil {
+			return nil, err
+		}
 	}
 	if row.State == models.MoveLeaving {
 		if err := s.prepareConversion(ctx, req, row); err != nil {

@@ -176,6 +176,28 @@ activates and starts the guest, and tries again every 30 seconds until it
 can. If the guest does not start there, the move still completes, with
 detail `start_failed`; start it with `skepctl vm|jail start`.
 
+### When a node does not know the cluster's state
+
+The agents look at the cluster themselves before a copy becomes the guest,
+before an aborted move gives a guest back, and before the old copy becomes
+the replica. For that the node's `skep_cluster` must run and must have heard
+lately from a leader that a majority follows (`skep-cluster status`, the
+line `Lease`). Until then nothing is done on a guess: the move's step says
+"waiting for the cluster's state", the guest may be **down on both nodes**
+meanwhile, and the move goes on by itself, usually within some seconds, once
+the node knows again. This is so
+
+- while `skep_cluster` is stopped on the new node before it has activated the
+  guest, or on the old node after an abort;
+- while there is no quorum, also right after a move was aborted;
+- while the cluster's nodes run different builds in an upgrade.
+
+**Do not start an upgrade while a guest moves**, and do not stop
+`skep_cluster` then. Do not remove a node from the cluster, or wipe it, while
+the health check `moves` names a guest on it: if a step was cut short there,
+the node can never finish it afterwards, and the guest's datasets stay
+half-way until someone moves them by hand.
+
 ### What a start waits for
 
 The start that ends a move, on the new node or after an abort on the old
@@ -262,7 +284,11 @@ From an abort: `no_move` (no move under way, or another one) and
 `too_late` (the owner has changed or is changing). In the agents' tasks:
 `running` (the guest still runs, so its last copy or its conversion to a
 replica is refused), `converting` (the old copy is being
-turned into a replica) and `wrong_base`.
+turned into a replica) and `wrong_base`; and, from the agent's own look at
+the cluster's state, `move_open` (the move is still under way), `still_owner`
+(this node still owns the guest), `not_pending` (`activation_refused`: no
+activation of this move is pending on the node), and the code
+`cluster_state_unknown` (503), which is asked again by itself.
 
 ## Audit
 

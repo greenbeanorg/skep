@@ -53,6 +53,13 @@ func (s *Service) runActivate(ctx context.Context, t tasks.Task, _ tasks.Reporte
 		if done, err := s.activated(ctx, req); err != nil || done != nil {
 			return done, err
 		}
+	}
+	// The agent's own look, before the row is written and again before a
+	// row that is there is finished (amendment 12, D11).
+	if err := s.look(ctx, "", mayActivate(req.GuestID, req.MoveID, req.Base)); err != nil {
+		return nil, err
+	}
+	if !ok {
 		if err := s.prepareActivation(ctx, req); err != nil {
 			return nil, err
 		}

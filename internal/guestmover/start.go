@@ -34,6 +34,8 @@ func passing(err error) (why, taskID string, ok bool) {
 	}
 	switch me.Code {
 	case models.CodeAgentUnavailable, models.CodeAgentVersionMismatch, models.CodeQueueFull, models.CodeShuttingDown:
+	case models.CodeClusterStateUnknown:
+		return waitingForCluster, "", true
 	case models.CodeNodeDraining:
 		if me.Details["reason"] == models.ReasonMaintenance {
 			return "", "", false
@@ -44,6 +46,17 @@ func passing(err error) (why, taskID string, ok bool) {
 		return "", "", false
 	}
 	return me.Message, taskID, true
+}
+
+// waitingForCluster is a step's message while the agent does not know the
+// cluster's state (amendment 12).
+const waitingForCluster = "waiting for the cluster's state"
+
+// clusterUnknown says that the agent refused a task only because it could
+// not read a confirmed state of the cluster.
+func clusterUnknown(err error) bool {
+	var me *models.Error
+	return errors.As(err, &me) && me.Code == models.CodeClusterStateUnknown
 }
 
 // errStopping is a start asked while the guest still stops, errStarting one

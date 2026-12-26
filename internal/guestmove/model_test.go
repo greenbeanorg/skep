@@ -127,6 +127,10 @@ type world struct {
 	behind   map[string]*haapi.Answer
 	onWrite  func(ctx context.Context, req haapi.WriteRequest) error
 	noQuorum bool
+
+	// served: the agents' tasks run in the real engine, outside the agents'
+	// lock (engine_test.go), so check cannot read both agents whole.
+	served bool
 }
 
 // The breaks of amendment 10 (world.breaks): the mover reads the states as
@@ -136,6 +140,9 @@ const (
 	breakMover = "mover"
 	breakAgent = "agent"
 	breakBoth  = "mover and agent"
+	// breakLook is an agent that does not look at the cluster's state: it
+	// believes skep-api, as before amendment 12.
+	breakLook = "no look"
 )
 
 // thirdID is the cluster's third member: it runs nothing here.
@@ -178,8 +185,22 @@ type mnode struct {
 
 	// last is the answer this node read last (under w.mu).
 	last haapi.Answer
+	// cluster is this node's skep-cluster as its agent sees it (under w.mu,
+	// amendment 12); lookFault holds a scenario's fault there, asked is the
+	// request of the task that looks now.
+	cluster   modelCl
+	lookFault clFault
+	asked     *models.GuestMoveRequest
+	askedTyp  string
+	// judged: the mover has read the agent's rows since it started, and with
+	// them has made up its mind which starts it owes (w.mu). An old state
+	// before that leaves a guest down: found by this model, not a part of
+	// step 9c-1a, in docs/backlog.md.
+	judged bool
 
 	mover *guestmover.Mover
+	// agent is what the mover asks when set, not the model's (engine_test.go).
+	agent guestmover.Agent
 	stop  context.CancelFunc
 	done  chan struct{}
 }
@@ -255,6 +276,9 @@ func (w *world) apply(typ, op, actor, origin string, data any) (clusterstate.Res
 	w.idx++
 	r := w.m.Apply(w.idx, b)
 	if r.Err == nil && !r.Duplicate {
+		for _, mn := range w.nodes {
+			mn.cluster.history = append(mn.cluster.history, clState{w.idx, modelHA{mn}.answer()})
+		}
 		close(w.changed)
 		w.changed = make(chan struct{})
 	}
@@ -351,11 +375,21 @@ func (h modelHA) Read(ctx context.Context, after uint64, wait time.Duration) (ha
 		w.mu.Unlock()
 		return *old, nil
 	}
+	h.mn.clusterFault()
 	a := h.answer()
 	ch := w.changed
 	if w.faults && h.mn.last.Index > 0 && w.rng.Float64() < 0.1 {
 		// This node's copy of the state is behind, and current.
 		a = h.mn.last
+	}
+	if h.mn.cluster.fault == clRestarted && (h.mn.judged || w.breaks == breakLook) && w.rng.Float64() < 0.5 {
+		// skep-cluster has just started: its state is an old one, and says
+		// current (R3 of step 9c-1a).
+		a = h.mn.cluster.old().answer
+	} else if n := len(h.mn.cluster.history); n > 0 && a.Index == h.mn.cluster.history[n-1].answer.Index {
+		// One process answers skep-api and the agent: its state never goes
+		// back while it runs.
+		h.mn.cluster.applied = h.mn.cluster.history[n-1].index
 	}
 	h.mn.last = a
 	w.mu.Unlock()
@@ -575,12 +609,8 @@ func (a modelAgent) finish(typ string, err error, res any) models.Task {
 	d := a.add(typ, models.TaskSucceeded, res)
 	id := d.ID
 	if err != nil {
-		d.Status = models.TaskFailed
-		d.Error = &models.TaskError{Code: "error", Message: err.Error()}
-		var me *models.Error
-		if errors.As(err, &me) {
-			d.Error.Code, d.Error.Details = me.Code, me.Details
-		}
+		// What the agent's task API shows, by the engine's own rule.
+		d.Status, d.Error = models.TaskFailed, tasks.FailureOf(err).Public()
 	}
 	mn.tasks[id] = d
 	return d.Task
@@ -615,7 +645,9 @@ func (a modelAgent) SubmitMove(ctx context.Context, typ string, req models.Guest
 	}
 	// A task is the agent's: it does not end when the asking skep-api
 	// stops.
+	mn.asked, mn.askedTyp = &req, typ
 	res, err := run(context.Background(), tasks.Task{Type: typ, Payload: payload}, nil)
+	mn.asked = nil
 	mn.w.note("%s task %s base=%s: %v", mn.name, typ, req.Base, err)
 	mn.n.disk.mu.Lock()
 	mn.n.disk.crash = ""
@@ -646,6 +678,9 @@ func (a modelAgent) CheckMove(ctx context.Context, req models.GuestMoveRequest) 
 func (a modelAgent) MoveRows(ctx context.Context) ([]models.GuestMoveRow, error) {
 	a.mn.lock.Lock()
 	defer a.mn.lock.Unlock()
+	a.mn.w.mu.Lock()
+	a.mn.judged = true
+	a.mn.w.mu.Unlock()
 	return a.mn.n.svc.Rows(ctx)
 }
 
@@ -1121,11 +1156,18 @@ func (mn *mnode) restartAgent() {
 
 func (mn *mnode) startMover() {
 	mn.w.note("%s mover start", mn.name)
-	mn.mover = guestmover.New(guestmover.Options{HA: modelHA{mn}, Agent: modelAgent{mn}, Relay: modelRelay{mn},
+	agent := guestmover.Agent(modelAgent{mn})
+	if mn.agent != nil {
+		agent = mn.agent
+	}
+	mn.mover = guestmover.New(guestmover.Options{HA: modelHA{mn}, Agent: agent, Relay: modelRelay{mn},
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), RetryEvery: max(mn.w.retry, 3*time.Millisecond), StallAfter: cmp.Or(mn.w.stall, time.Hour),
 		PollWait: mn.w.pollWait(), Poll: time.Millisecond, StartFor: mn.w.startFor, Quorum: mn.quorum})
 	ctx, cancel := context.WithCancel(context.Background())
 	mn.stop, mn.done = cancel, make(chan struct{})
+	mn.w.mu.Lock()
+	mn.judged = false
+	mn.w.mu.Unlock()
 	go func(m *guestmover.Mover, done chan struct{}) { defer close(done); m.Follow(ctx) }(mn.mover, mn.done)
 }
 
@@ -1156,10 +1198,15 @@ func (mn *mnode) stopMover() {
 	}
 }
 
-// newest is the newest task on the guest's own resource.
+// newest is the newest task on the guest's own resource, as the mover
+// counts them (owed).
 func (mn *mnode) newest() (models.Task, bool) {
 	for i := len(mn.order) - 1; i >= 0; i-- {
 		if t := mn.tasks[mn.order[i]]; t.ResourceType == mn.w.kind {
+			res, known := t.Result.(result)
+			if t.Type == models.TaskGuestLeaveCancel && (t.Status == models.TaskFailed || (t.Status == models.TaskSucceeded && known && !res.Changed)) {
+				continue // it failed or found no row; the mover passes over it, too
+			}
 			return t.Task, true
 		}
 	}
@@ -1171,6 +1218,9 @@ func (mn *mnode) newest() (models.Task, bool) {
 // one once the owner has changed (amendment 10), and no dataset was
 // destroyed.
 func (w *world) check(after string) {
+	if w.served {
+		return
+	}
 	ctx := context.Background()
 	startable, running := 0, 0
 	for _, mn := range w.nodes {
@@ -1233,6 +1283,11 @@ func newWorld(t *testing.T, seed int64, breaks string, d dbs) *world {
 	w.nodes = [2]*mnode{{w: w, n: a, name: "a", lock: agents, tasks: map[string]models.TaskDetail{}},
 		{w: w, n: b, name: "b", lock: agents, tasks: map[string]models.TaskDetail{}}}
 	w.nodes[0].peer, w.nodes[1].peer = w.nodes[1], w.nodes[0]
+	for _, mn := range w.nodes {
+		mn.n.quick, mn.n.look = true, mn.look
+		mn.cluster.rng = w.rng
+		mn.n.restart()
+	}
 	if seed%4 == 0 {
 		w.kind, w.guest = hostops.OwnerVM, vmID
 		a.addVM([]byte("vars"))

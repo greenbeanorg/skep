@@ -67,6 +67,7 @@ func (fakeBackend) Features(context.Context) (memberapi.FeaturesAnswer, error) {
 func (fakeBackend) HARead(_ context.Context, after uint64, _ time.Duration) (haapi.Answer, error) {
 	return haapi.Answer{ClusterID: "c", Index: after + 1}, nil
 }
+func (fakeBackend) Lease(context.Context) haapi.Lease { return haapi.Lease{Held: true} }
 func (fakeBackend) HAWrite(_ context.Context, req haapi.WriteRequest) (haapi.WriteResult, error) {
 	return haapi.WriteResult{Index: 7, Outcome: req.Actor}, nil
 }
@@ -211,8 +212,9 @@ func TestOperationTable(t *testing.T) {
 		"maintenance":        {false, true}, // step 8f-2, D7: no root override
 		"feature-level":      {true, true},  // step 8g-1, D15
 		"features":           {true, true},
-		"ha-read":            {false, true}, // step 9a-2b, D1
+		"ha-read":            {true, true},  // step 9a-2b, D1; root since amendment 12 (D8)
 		"ha-write":           {false, true}, // step 9a-2b, D2
+		"lease":              {true, false}, // amendment 12, D7
 	}
 	writes := map[string]bool{"admit": true, "admit-withdraw": true, "remove": true, "key-rotate": true, "key-abort": true, "users-write": true, "guests-write": true, "api-key": true, "maintenance": true,
 		"feature-level": true, "ha-write": true}

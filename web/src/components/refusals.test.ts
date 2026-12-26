@@ -25,8 +25,8 @@ describe("refusals in plain words", () => {
       "backup_refused: 11",
       "restore_refused: 20",
       "set_aside_refused: 4",
-      "move_refused: 28",
-      "activation_refused: 12",
+      "move_refused: 30",
+      "activation_refused: 13",
     ]);
   });
 

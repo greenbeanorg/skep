@@ -701,9 +701,10 @@ func (e *Engine) outcome(task Task, result any, runErr error, timedOut, cancelRe
 	case timedOut:
 		tr.To, tr.ErrorCode, tr.ErrorMessage = models.TaskFailed, CodeTimeout, "the task exceeded its time limit"
 	default:
-		// The cause may contain internal detail; it goes to the log only.
+		// The whole error may contain internal detail; it goes to the log only.
 		e.log.Error("task failed", "task_id", task.ID, "type", task.Type, "error", runErr)
-		tr.To, tr.ErrorCode, tr.ErrorMessage = models.TaskFailed, CodeFailed, "the task failed; see the agent log"
+		f := FailureOf(runErr)
+		tr.To, tr.ErrorCode, tr.ErrorMessage, tr.AuditDetails = models.TaskFailed, f.Code, f.Message, f.Details
 	}
 	return tr
 }

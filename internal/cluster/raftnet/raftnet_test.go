@@ -412,7 +412,8 @@ func TestOperationTable(t *testing.T) {
 		// Step 9a-1, D5: open to the keys the join call is open to.
 		OpJoinLevels: {true, true, false, false},
 		// Step 9a-2b, D2: a member passes its write to the leader.
-		OpHAWrite: {false, false, true, false},
+		OpHAWrite:    {false, false, true, false},
+		OpLeaseRenew: {false, false, true, false}, OpLeaseConfirm: {false, false, true, false},
 	}
 	if len(Operations) != len(want) {
 		t.Fatalf("%d operations, want %d", len(Operations), len(want))
