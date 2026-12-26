@@ -1193,10 +1193,15 @@ func (mn *mnode) stopMover() {
 	}
 }
 
-// newest is the newest task on the guest's own resource.
+// newest is the newest task on the guest's own resource, as the mover
+// counts them (owed).
 func (mn *mnode) newest() (models.Task, bool) {
 	for i := len(mn.order) - 1; i >= 0; i-- {
 		if t := mn.tasks[mn.order[i]]; t.ResourceType == mn.w.kind {
+			res, known := t.Result.(result)
+			if t.Type == models.TaskGuestLeaveCancel && (t.Status == models.TaskFailed || (t.Status == models.TaskSucceeded && known && !res.Changed)) {
+				continue // it failed or found no row; the mover passes over it, too
+			}
 			return t.Task, true
 		}
 	}
