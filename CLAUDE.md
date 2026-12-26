@@ -191,7 +191,7 @@ Adjust the layout when implementation shows a better boundary, and record substa
   - DNS goes through Pi-hole with aggressive blocklists. If `go get`, `npm install`, or another download fails with a name-resolution error, stop and tell Andy rather than working around it.
 - Lab hostnames and private IPs are fine in committed files. Keys, passwords, and tokens are still never committed.
 - Tools: Go, Node.js LTS, npm, Git, Make. Docker only for optional dev dependencies, never as a stand-in for FreeBSD testing.
-- CI (GitHub Actions): `go test`, `go vet`, Linux build, `GOOS=freebsd GOARCH=amd64` cross-compile, frontend build, static analysis, dependency checks. FreeBSD runtime tests run on real FreeBSD.
+- CI (GitHub Actions): `go test`, `go vet`, Linux build, `GOOS=freebsd GOARCH=amd64` cross-compile, frontend build, static analysis, dependency checks, and a smoke test of the package on FreeBSD 15.1 in a throwaway VM (`scripts/ci-freebsd-smoke.sh`: `pkg create`, the FreeBSD-only tests, install, one single host, remove; no guests, no cluster of several nodes, no upgrade, no bhyve). That job does not validate runtime behaviour: FreeBSD runtime tests run on the lab VMs.
 - Prefer pure-Go dependencies (for example a CGO-free SQLite driver) so FreeBSD cross-compilation keeps working; justify any cgo.
 
 ## Milestones

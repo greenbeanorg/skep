@@ -32,7 +32,7 @@ export CGO_ENABLED := 0
 WEBUI_DIST := internal/webui/dist
 WEBUI_TAGS := -tags skep_webui
 
-.PHONY: all build build-go build-freebsd build-freebsd-go build-freebsd-test stage stage-go test vet lint fmt install-hooks run-dev clean help web-install web-check web-build web-e2e notices notices-check
+.PHONY: all build build-go build-freebsd build-freebsd-go build-freebsd-test freebsd-tests stage stage-go test vet lint fmt install-hooks run-dev clean help web-install web-check web-build web-e2e notices notices-check
 
 all: vet test build build-freebsd
 
@@ -89,6 +89,17 @@ build-freebsd-test: ## Cross-compile the FreeBSD test agent and integration test
 		-o $(BIN_DIR)/freebsd-amd64-test/retention-test ./tests/integration/retention
 	GOOS=freebsd GOARCH=amd64 $(GO) build -trimpath \
 		-o $(BIN_DIR)/freebsd-amd64-test/cluster-probe ./tests/integration/cluster
+
+# The packages with tests that exist only on FreeBSD, one test program per
+# package: internal/hostops becomes internal_hostops.test. CI runs those
+# tests as root in a throwaway FreeBSD VM (scripts/ci-freebsd-smoke.sh).
+freebsd-tests: ## Compile the packages with FreeBSD-only tests into bin/freebsd-amd64-test/native/
+	@mkdir -p $(BIN_DIR)/freebsd-amd64-test/native
+	@for dir in $$(grep -rlx --include='*_test.go' '//go:build freebsd' cmd internal pkg scripts tests | sed 's,/[^/]*$$,,' | sort -u); do \
+		echo "test program $$dir"; \
+		GOOS=freebsd GOARCH=amd64 $(GO) test -c -trimpath \
+			-o $(BIN_DIR)/freebsd-amd64-test/native/$$(echo $$dir | tr / _).test ./$$dir || exit 1; \
+	done
 
 test: ## Run the unit tests, with the race detector (needs a C compiler)
 	CGO_ENABLED=1 $(GO) test -race -count=1 -timeout 30m ./...
