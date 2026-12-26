@@ -88,7 +88,9 @@ func (h smokeHost) run(t *testing.T) (code int, out string, calls []string) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("/bin/sh", script)
-	cmd.Env = h.env
+	// Never nil, which would hand on this process's environment: on GitHub
+	// that has GITHUB_ACTIONS=true.
+	cmd.Env = append([]string{}, h.env...)
 	b, err := cmd.CombinedOutput()
 	if err != nil {
 		ee, ok := err.(*exec.ExitError)
