@@ -292,10 +292,14 @@ func realScenario(t *testing.T) *world {
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
+		before := false
 		for {
-			if two := w.twice() && w.twice(); two {
+			// The nodes are read one after the other: two readings in a row.
+			now := w.twice()
+			if now && before {
 				w.fail("two agents would start the guest, or run it")
 			}
+			before = now
 			select {
 			case <-stop:
 				return
