@@ -127,6 +127,10 @@ type world struct {
 	behind   map[string]*haapi.Answer
 	onWrite  func(ctx context.Context, req haapi.WriteRequest) error
 	noQuorum bool
+
+	// served: the agents' tasks run in the real engine, outside the agents'
+	// lock (engine_test.go), so check cannot read both agents whole.
+	served bool
 }
 
 // The breaks of amendment 10 (world.breaks): the mover reads the states as
@@ -195,6 +199,8 @@ type mnode struct {
 	judged bool
 
 	mover *guestmover.Mover
+	// agent is what the mover asks when set, not the model's (engine_test.go).
+	agent guestmover.Agent
 	stop  context.CancelFunc
 	done  chan struct{}
 }
@@ -603,13 +609,8 @@ func (a modelAgent) finish(typ string, err error, res any) models.Task {
 	d := a.add(typ, models.TaskSucceeded, res)
 	id := d.ID
 	if err != nil {
-		d.Status = models.TaskFailed
-		d.Error = &models.TaskError{Code: "error", Message: err.Error()}
-		var me *models.Error
-		if errors.As(err, &me) {
-			// What the agent's API shows of a failed task's details.
-			d.Error.Code, d.Error.Details = me.Code, tasks.PublicErrorDetails(me.Code, me.Details)
-		}
+		// What the agent's task API shows, by the engine's own rule.
+		d.Status, d.Error = models.TaskFailed, tasks.FailureOf(err).Public()
 	}
 	mn.tasks[id] = d
 	return d.Task
@@ -1155,7 +1156,11 @@ func (mn *mnode) restartAgent() {
 
 func (mn *mnode) startMover() {
 	mn.w.note("%s mover start", mn.name)
-	mn.mover = guestmover.New(guestmover.Options{HA: modelHA{mn}, Agent: modelAgent{mn}, Relay: modelRelay{mn},
+	agent := guestmover.Agent(modelAgent{mn})
+	if mn.agent != nil {
+		agent = mn.agent
+	}
+	mn.mover = guestmover.New(guestmover.Options{HA: modelHA{mn}, Agent: agent, Relay: modelRelay{mn},
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), RetryEvery: max(mn.w.retry, 3*time.Millisecond), StallAfter: cmp.Or(mn.w.stall, time.Hour),
 		PollWait: mn.w.pollWait(), Poll: time.Millisecond, StartFor: mn.w.startFor, Quorum: mn.quorum})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1213,6 +1218,9 @@ func (mn *mnode) newest() (models.Task, bool) {
 // one once the owner has changed (amendment 10), and no dataset was
 // destroyed.
 func (w *world) check(after string) {
+	if w.served {
+		return
+	}
 	ctx := context.Background()
 	startable, running := 0, 0
 	for _, mn := range w.nodes {

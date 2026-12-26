@@ -92,8 +92,7 @@ func (t Task) Public() models.Task {
 		p.Result = t.Result
 	}
 	if t.ErrorCode != "" {
-		p.Error = &models.TaskError{Code: t.ErrorCode, Message: t.ErrorMessage,
-			Details: PublicErrorDetails(t.ErrorCode, t.ErrorDetails)}
+		p.Error = (&Failure{Code: t.ErrorCode, Message: t.ErrorMessage, Details: t.ErrorDetails}).Public()
 	}
 	return p
 }
@@ -189,8 +188,9 @@ type Definition struct {
 }
 
 // Failure is returned by a handler to fail a task with a specific code and
-// a message written for an administrator. Any other error fails the task
-// with a generic message, and the cause goes to the agent log only.
+// a message written for an administrator. A *models.Error does the same
+// (FailureOf); any other error fails the task with a generic message, and
+// the cause goes to the agent log only.
 type Failure struct {
 	Code    string
 	Message string

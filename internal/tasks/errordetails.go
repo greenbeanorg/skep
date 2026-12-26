@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"errors"
 	"slices"
 
 	"github.com/greenbeanorg/skep/pkg/models"
@@ -129,4 +130,25 @@ func PublicErrorDetails(code string, details map[string]any) map[string]any {
 		out[k] = v
 	}
 	return out
+}
+
+// FailureOf is what a handler's error says of its task, for every task type:
+// the *Failure it holds, or else the *models.Error it holds, which is written
+// for people as a request's refusal is. Any other error may contain internal
+// detail and says only that the task failed.
+func FailureOf(err error) *Failure {
+	var f *Failure
+	if errors.As(err, &f) {
+		return f
+	}
+	var me *models.Error
+	if errors.As(err, &me) && me.Code != "" {
+		return &Failure{Code: me.Code, Message: me.Message, Details: me.Details}
+	}
+	return &Failure{Code: CodeFailed, Message: "the task failed; see the agent log"}
+}
+
+// Public is what the API shows of the failure.
+func (f *Failure) Public() *models.TaskError {
+	return &models.TaskError{Code: f.Code, Message: f.Message, Details: PublicErrorDetails(f.Code, f.Details)}
 }
