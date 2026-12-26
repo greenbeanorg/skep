@@ -1,0 +1,93 @@
+// F1 (L1) probe: what getsockopt(LOCAL_PEERCRED) tells a client about the
+// server of a Unix socket. Run as root on a FreeBSD host.
+//
+//	peercred connect SOCKET...   connect, print the server's credentials
+//	peercred drop SOCKET UID     listen as root, become UID, connect to it
+//
+// Built in the module's tree, so that it uses internal/peercred itself.
+package main
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"strconv"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/greenbeanorg/skep/internal/peercred"
+)
+
+func ask(path string) error {
+	c, err := net.DialTimeout("unix", path, 5*time.Second)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	u := c.(*net.UnixConn)
+	cred, err := peercred.FromConn(u)
+	fmt.Printf("%s: internal/peercred: uid=%d gid=%d err=%v\n", path, cred.UID, cred.GID, err)
+	raw, err := u.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var xe error
+	if err := raw.Control(func(fd uintptr) {
+		var xu *unix.Xucred
+		if xu, xe = unix.GetsockoptXucred(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERCRED); xe != nil {
+			return
+		}
+		// cr_pid is the first member of the union that ends struct xucred.
+		pid := *(*int32)(unsafe.Add(unsafe.Pointer(xu), unsafe.Sizeof(*xu)-8))
+		fmt.Printf("%s: xucred: version=%d uid=%d groups=%v pid=%d\n", path, xu.Version, xu.Uid, xu.Groups[:xu.Ngroups], pid)
+	}); err != nil {
+		return err
+	}
+	return xe
+}
+
+func main() {
+	fmt.Printf("probe: pid=%d uid=%d %s\n", os.Getpid(), os.Geteuid(), time.Now().UTC().Format(time.RFC3339Nano))
+	var err error
+	switch {
+	case len(os.Args) > 2 && os.Args[1] == "connect":
+		for _, p := range os.Args[2:] {
+			if e := ask(p); e != nil {
+				err = e
+				fmt.Printf("%s: %v\n", p, e)
+			}
+		}
+	case len(os.Args) == 4 && os.Args[1] == "drop":
+		var uid int
+		if uid, err = strconv.Atoi(os.Args[3]); err != nil {
+			break
+		}
+		var l net.Listener
+		if l, err = net.Listen("unix", os.Args[2]); err != nil {
+			break
+		}
+		defer os.Remove(os.Args[2])
+		if err = os.Chmod(os.Args[2], 0o666); err != nil {
+			break
+		}
+		fmt.Printf("listen(2) was called with uid %d\n", os.Geteuid())
+		if err = ask(os.Args[2]); err != nil {
+			break
+		}
+		if err = syscall.Setuid(uid); err != nil {
+			break
+		}
+		fmt.Printf("the listening process now has uid %d\n", os.Geteuid())
+		err = ask(os.Args[2])
+		l.Close()
+	default:
+		err = fmt.Errorf("usage: connect SOCKET... | drop SOCKET UID")
+	}
+	if err != nil {
+		fmt.Println("error:", err)
+		os.Exit(1)
+	}
+}

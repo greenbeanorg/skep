@@ -1,0 +1,120 @@
+// F3 and F4 probe: when a VM's processes end. Run as root on a FreeBSD
+// host: vmstop RUNDIR RUNNERPID BHYVEPID INSTANCE SECONDS. It only
+// watches: kqueue's EVFILT_PROC on the runner (with its children, so that
+// bhyvectl is seen) and on bhyve, and a look every 2 ms at the VM's
+// state.json, runner.pid and /dev/vmm/INSTANCE. It ends when both
+// processes and the instance are gone, or after SECONDS.
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+var mu sync.Mutex
+
+func say(f string, a ...any) {
+	mu.Lock()
+	defer mu.Unlock()
+	fmt.Printf("%s "+f+"\n", append([]any{time.Now().UTC().Format("15:04:05.000000")}, a...)...)
+}
+
+func args(pid int) string {
+	b, err := unix.SysctlRaw("kern.proc.args", pid)
+	if err != nil {
+		return err.Error()
+	}
+	return strings.TrimSpace(strings.ReplaceAll(string(b), "\x00", " "))
+}
+
+func main() {
+	dir, inst := os.Args[1], os.Args[4]
+	runner, _ := strconv.Atoi(os.Args[2])
+	bhyve, _ := strconv.Atoi(os.Args[3])
+	secs, _ := strconv.Atoi(os.Args[5])
+	kq, err := unix.Kqueue()
+	if err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	live := map[int]bool{}
+	for _, p := range []int{runner, bhyve} {
+		if p <= 1 {
+			continue
+		}
+		ev := unix.Kevent_t{Ident: uint64(p), Filter: unix.EVFILT_PROC, Flags: unix.EV_ADD | unix.EV_CLEAR,
+			Fflags: unix.NOTE_EXIT | unix.NOTE_FORK | unix.NOTE_EXEC | unix.NOTE_TRACK}
+		if _, err := unix.Kevent(kq, []unix.Kevent_t{ev}, nil, nil); err != nil {
+			say("pid %d cannot be watched: %v", p, err)
+			continue
+		}
+		live[p] = true
+	}
+	say("WATCHING runner %d (%s), bhyve %d (%s)", runner, args(runner), bhyve, args(bhyve))
+	names := map[int]string{runner: "runner", bhyve: "bhyve"}
+	go func() {
+		evs := make([]unix.Kevent_t, 16)
+		for {
+			n, err := unix.Kevent(kq, nil, evs, nil)
+			if err == unix.EINTR {
+				continue
+			}
+			if err != nil {
+				say("kevent: %v", err)
+				return
+			}
+			for _, e := range evs[:n] {
+				p := int(e.Ident)
+				if e.Fflags&unix.NOTE_CHILD != 0 {
+					say("child %d of %d", p, e.Data)
+				}
+				if e.Fflags&unix.NOTE_EXEC != 0 {
+					mu.Lock()
+					names[p] = args(p)
+					mu.Unlock()
+					say("exec %d: %s", p, names[p])
+				}
+				if e.Fflags&unix.NOTE_EXIT != 0 {
+					say("EXIT %d (%s) wait status %#x", p, names[p], e.Data)
+					mu.Lock()
+					delete(live, p)
+					mu.Unlock()
+				}
+			}
+		}
+	}()
+	last := map[string]string{}
+	see := func(k, v string) {
+		if last[k] != v {
+			last[k] = v
+			say("%s: %s", k, v)
+		}
+	}
+	for end := time.Now().Add(time.Duration(secs) * time.Second); time.Now().Before(end); time.Sleep(2 * time.Millisecond) {
+		for _, f := range []string{"state.json", "runner.pid"} {
+			b, err := os.ReadFile(filepath.Join(dir, f))
+			if err != nil {
+				b = []byte("absent")
+			}
+			see(f, strings.TrimSpace(string(b)))
+		}
+		_, err := os.Stat("/dev/vmm/" + inst)
+		see("/dev/vmm/"+inst, map[bool]string{true: "present", false: "absent"}[err == nil])
+		mu.Lock()
+		n := len(live)
+		mu.Unlock()
+		if n == 0 && err != nil {
+			time.Sleep(20 * time.Millisecond)
+			say("all gone")
+			return
+		}
+	}
+	say("time is up")
+}

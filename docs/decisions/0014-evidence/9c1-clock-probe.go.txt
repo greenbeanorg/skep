@@ -1,0 +1,77 @@
+// F5 (L2) and F6 (L9) probe: the clocks of a FreeBSD host.
+//
+//	clock ask            for every line read, print one line of readings
+//	clock loop FILE DUR  a line of readings every 200 ms into FILE
+//
+// A line: wall time (UTC and Unix ns), Go's monotonic time since the start
+// of the program, Go's runtime.nanotime, CLOCK_MONOTONIC (4), CLOCK_UPTIME
+// (5) and CLOCK_BOOTTIME, all in ns. In FreeBSD 15.1's <sys/_clock_id.h>
+// CLOCK_BOOTTIME is another name for CLOCK_MONOTONIC. The build needs an
+// empty .s file beside this one, for the linkname.
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"time"
+	_ "unsafe"
+
+	"golang.org/x/sys/unix"
+)
+
+//go:linkname nanotime runtime.nanotime
+func nanotime() int64
+
+const (
+	clockMonotonic = 4
+	clockUptime    = 5
+	clockBoottime  = clockMonotonic // as the header defines it
+)
+
+func clock(id int32) int64 {
+	var ts unix.Timespec
+	if err := unix.ClockGettime(id, &ts); err != nil {
+		return -1
+	}
+	return ts.Nano()
+}
+
+var start = time.Now()
+
+func line() string {
+	n := time.Now()
+	return fmt.Sprintf("%s unix=%d go_since_start=%d go_nanotime=%d monotonic=%d uptime=%d boottime=%d",
+		n.UTC().Format("15:04:05.000000"), n.UnixNano(), n.Sub(start), nanotime(),
+		clock(clockMonotonic), clock(clockUptime), clock(clockBoottime))
+}
+
+func main() {
+	switch {
+	case len(os.Args) == 2 && os.Args[1] == "ask":
+		in := bufio.NewScanner(os.Stdin)
+		for in.Scan() {
+			fmt.Println(line())
+		}
+	case len(os.Args) == 4 && os.Args[1] == "loop":
+		d, err := time.ParseDuration(os.Args[3])
+		if err != nil {
+			fmt.Println(err)
+			os.Exit(2)
+		}
+		f, err := os.Create(os.Args[2])
+		if err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		defer f.Close()
+		t := time.NewTicker(200 * time.Millisecond)
+		for time.Since(start) < d {
+			fmt.Fprintln(f, line())
+			<-t.C
+		}
+	default:
+		fmt.Println("usage: ask | loop FILE DURATION")
+		os.Exit(2)
+	}
+}

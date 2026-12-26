@@ -1,0 +1,150 @@
+// F2 (L16) probe: how long jail -R takes, and when the processes of the
+// jail are really gone. Run as root on a FreeBSD host: jailkill ROUNDS. The
+// quick cases run one after another, then the two slow ones side by side.
+//
+// Each jail is l16-<n>, path=/, without network, and holds only processes
+// this program starts. For each: jail -R's own time, the time until the
+// last process is gone (kill(pid, 0) says ESRCH), and until the jail is
+// gone from jls -d (a removed jail with processes left is "dying").
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+type kase struct {
+	name, script string
+	procs        int
+	stop         bool // SIGSTOP the process
+}
+
+const fifo = "/tmp/l16-fifo"
+
+var cases = []kase{
+	{"one sleeping process", "exec sleep 3000", 1, false},
+	{"50 processes", "i=0; while [ $i -lt 49 ]; do sleep 3000 & i=$((i+1)); done; wait", 50, false},
+	{"ignores SIGTERM", "trap '' TERM; exec sleep 3000", 1, false},
+	{"blocked on opening a FIFO", "exec cat " + fifo, 1, false},
+	{"stopped by SIGSTOP", "exec sleep 3000", 1, true},
+}
+
+func out(name string, args ...string) string {
+	b, err := exec.Command(name, args...).CombinedOutput()
+	if err != nil {
+		return strings.TrimSpace(string(b)) + " (" + err.Error() + ")"
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func die(f string, a ...any) {
+	fmt.Printf("STOPPED: "+f+"\n", a...)
+	os.Exit(1)
+}
+
+func pids(j string) []int {
+	var r []int
+	b, _ := exec.Command("ps", "-J", j, "-o", "pid=").Output()
+	for _, s := range strings.Fields(string(b)) {
+		if n, err := strconv.Atoi(s); err == nil {
+			r = append(r, n)
+		}
+	}
+	return r
+}
+
+func alive(ps []int) int {
+	n := 0
+	for _, p := range ps {
+		if syscall.Kill(p, 0) == nil {
+			n++
+		}
+	}
+	return n
+}
+
+func main() {
+	rounds, err := strconv.Atoi(os.Args[1])
+	if err != nil {
+		die("usage: jailkill ROUNDS")
+	}
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		die("mkfifo: %v", err)
+	}
+	defer os.Remove(fifo)
+	var slow sync.WaitGroup
+	for ci, k := range cases {
+		if !k.stop && k.name != "ignores SIGTERM" {
+			measure(ci, k, rounds)
+		}
+	}
+	for ci, k := range cases {
+		if k.stop || k.name == "ignores SIGTERM" {
+			slow.Add(1)
+			go func() { defer slow.Done(); measure(ci, k, rounds) }()
+		}
+	}
+	slow.Wait()
+}
+
+// measure runs one case, rounds times.
+func measure(ci int, k kase, rounds int) {
+	{
+		for i := 1; i <= rounds; i++ {
+			j := fmt.Sprintf("l16-%d", ci*rounds+i)
+			if s := out("jail", "-c", "name="+j, "path=/", "ip4=disable", "ip6=disable", "persist"); s != "" {
+				die("jail -c %s: %s", j, s)
+			}
+			jid := out("jls", "-j", j, "jid")
+			c := exec.Command("jexec", j, "/bin/sh", "-c", k.script)
+			if err := c.Start(); err != nil {
+				die("jexec: %v", err)
+			}
+			go c.Wait() // reap it, or it stays a zombie of this program
+			var ps []int
+			for t := time.Now(); len(ps) != k.procs; ps = pids(j) {
+				if time.Since(t) > 10*time.Second {
+					die("%s has %d processes, want %d", j, len(ps), k.procs)
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			time.Sleep(200 * time.Millisecond)
+			if k.stop {
+				_ = syscall.Kill(ps[0], syscall.SIGSTOP)
+				time.Sleep(100 * time.Millisecond)
+			}
+			state := out("ps", "-o", "pid=", "-o", "state=", "-o", "wchan=", "-o", "command=", "-p", strconv.Itoa(ps[0]))
+			at := time.Now()
+			removed := make(chan string, 1)
+			var ran time.Duration
+			go func() { s := out("jail", "-R", j); ran = time.Since(at); removed <- s }()
+			var gone time.Duration
+			for alive(ps) > 0 {
+				if time.Since(at) > 60*time.Second {
+					die("%s: %d processes left after 60 s", j, alive(ps))
+				}
+				time.Sleep(200 * time.Microsecond)
+			}
+			gone = time.Since(at)
+			if s := <-removed; s != "" {
+				die("jail -R %s: %s", j, s)
+			}
+			for exec.Command("jls", "-d", "-j", jid).Run() == nil {
+				if time.Since(at) > 60*time.Second {
+					die("%s (jid %s) still there after 60 s", j, jid)
+				}
+			}
+			all := time.Since(at)
+			fmt.Printf("%s %-26s round %d %s: jail -R %.1f ms, last process gone %.1f ms, jail gone from jls -d by %.1f ms | first process before: %s\n",
+				at.UTC().Format("15:04:05.000"), k.name, i, j, ms(ran), ms(gone), ms(all), state)
+		}
+	}
+}
+
+func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
