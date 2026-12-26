@@ -6322,6 +6322,7 @@ components:
                 - replication_refused
                 - move_refused
                 - activation_refused
+                - cluster_state_unknown
             message:
               type: string
               description: Human-readable description.

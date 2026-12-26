@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/greenbeanorg/skep/internal/cluster/haapi"
+	"github.com/greenbeanorg/skep/internal/database"
 	"github.com/greenbeanorg/skep/pkg/models"
 )
 
@@ -32,31 +34,100 @@ import (
 //	after step 5 (mounted, quota, vars)      tree in the guest's place      step 6
 //	after step 6                             guest's rows, no row           nothing
 
-// SweepEvery is the period of the sweep after the start.
-const SweepEvery = time.Minute
+// Before a row is finished the cluster's state must show that it is right
+// (look.go): one read for all rows of a sweep.
+
+// SweepEvery is the period of the sweep after the start, and WaitingEvery
+// that of the rows that wait only for the cluster's state.
+const (
+	SweepEvery   = time.Minute
+	WaitingEvery = 5 * time.Second
+)
 
 // Sweep runs once over every row.
-func (s *Service) Sweep(ctx context.Context) error {
+func (s *Service) Sweep(ctx context.Context) error { return s.sweep(ctx, false) }
+
+// sweep is one sweep; waiting limits it to the rows that wait for the
+// cluster's state.
+func (s *Service) sweep(ctx context.Context, waiting bool) error {
 	rows, err := s.o.Store.List(ctx)
 	if err != nil {
 		return err
 	}
+	var todo []database.MoveRow
 	for _, r := range rows {
-		if r.State == models.MoveLeaving {
-			continue
+		if r.State != models.MoveLeaving && s.due(r.GuestID, waiting) {
+			todo = append(todo, r)
 		}
+	}
+	if len(todo) == 0 {
+		return nil
+	}
+	limit, cancel := context.WithTimeout(ctx, sweepLook)
+	state, readErr := s.o.Cluster.Read(limit)
+	cancel()
+	for _, r := range todo {
 		release, ok := s.hold(r.GuestID)
 		if !ok {
 			continue // its task runs
 		}
-		err := s.settle(ctx, r.GuestID, r.State)
+		err := s.finishRow(ctx, r, state, readErr)
 		release()
-		if err != nil {
+		switch {
+		case err == nil:
+		case unknown(err):
+			if s.setWaiting(r.GuestID) {
+				s.log.Warn("move sweep: a row waits for the cluster's state", "guest_id", r.GuestID, "state", r.State, "move_id", r.MoveID, "error", err)
+			}
+		default:
 			s.setProblem(r.GuestID, err.Error())
 			s.log.Warn("move sweep: a row is left", "guest_id", r.GuestID, "state", r.State, "move_id", r.MoveID, "error", err)
 		}
 	}
 	return nil
+}
+
+// finishRow finishes a row that the cluster's state allows to be finished.
+// The caller holds the guest.
+func (s *Service) finishRow(ctx context.Context, r database.MoveRow, state haapi.Answer, readErr error) error {
+	// Its task may have ended between the list and the hold.
+	now, ok, err := s.o.Store.Get(ctx, r.GuestID)
+	if err != nil {
+		return err
+	}
+	if !ok || now.MoveID != r.MoveID || now.State != r.State {
+		return nil
+	}
+	if r.State == models.MoveActivating || r.State == models.MoveConverting {
+		if readErr != nil {
+			return models.ClusterStateUnknown(readErr.Error())
+		}
+		if why := usable(state, s.o.NodeID, r.ClusterID); why != "" {
+			return models.ClusterStateUnknown(why)
+		}
+		if err := mayFinish(r)(state); err != nil {
+			return err
+		}
+	}
+	return s.settle(ctx, r.GuestID, r.State)
+}
+
+// due says whether a sweep looks at a guest's row: every row, or only one
+// that waits for the cluster's state.
+func (s *Service) due(id string, waiting bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.running[id] && (!waiting || s.waiting[id])
+}
+
+// setWaiting records that a row waits for the cluster's state, and reports
+// whether it did not before.
+func (s *Service) setWaiting(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	was := s.waiting[id]
+	s.waiting[id], s.problems[id] = true, waitingForCluster
+	return !was
 }
 
 func (s *Service) settle(ctx context.Context, guestID, state string) error {
@@ -71,18 +142,24 @@ func (s *Service) settle(ctx context.Context, guestID, state string) error {
 	return fmt.Errorf("a move row in state %s fits no rule", state)
 }
 
-// SweepLoop runs Sweep every SweepEvery until ctx ends.
+// SweepLoop sweeps every SweepEvery until ctx ends, and the rows that wait
+// for the cluster's state every WaitingEvery.
 func (s *Service) SweepLoop(ctx context.Context) {
-	t := time.NewTicker(SweepEvery)
-	defer t.Stop()
+	all, some := time.NewTicker(SweepEvery), time.NewTicker(WaitingEvery)
+	defer all.Stop()
+	defer some.Stop()
 	for {
+		var err error
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
-			if err := s.Sweep(ctx); err != nil {
-				s.log.Warn("move sweep", "error", err)
-			}
+		case <-all.C:
+			err = s.sweep(ctx, false)
+		case <-some.C:
+			err = s.sweep(ctx, true)
+		}
+		if err != nil {
+			s.log.Warn("move sweep", "error", err)
 		}
 	}
 }

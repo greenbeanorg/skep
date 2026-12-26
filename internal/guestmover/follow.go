@@ -266,6 +266,14 @@ func (m *Mover) arriveSteps(ctx context.Context, guestID, kind string, set func(
 				if ctx.Err() != nil {
 					return
 				}
+				if clusterUnknown(err) {
+					m.setProblem(guestID, "the activation of a moved guest is "+waitingForCluster)
+					set(models.MoveStepActivating, waitingForCluster)
+					if m.pause(ctx, "", time.Time{}) != nil {
+						return
+					}
+					continue
+				}
 				m.setProblem(guestID, "the activation of a moved guest failed; it is tried again every 30 seconds: "+errText(err))
 				set(models.MoveStepActivating, "the activation failed; trying again: "+errText(err))
 				if sleep(ctx, m.o.RetryEvery) != nil {

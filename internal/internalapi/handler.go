@@ -68,6 +68,8 @@ type Options struct {
 	Backups BackupBackend
 	// Moves is a planned move's agent side; nil leaves its routes out.
 	Moves MovesBackend
+	// HA is the keeper of the node's lease; nil leaves its route out.
+	HA HABackend
 	// APIUIDs are the UIDs of the API account, the caller of the
 	// operations whose API column says yes. Nil: every peer the listener
 	// admitted that is not root (the agent passes its allow-list without
@@ -93,6 +95,7 @@ type handler struct {
 	repl       ReplicationBackend
 	backups    BackupBackend
 	moves      MovesBackend
+	ha         HABackend
 	apiUIDs    []uint32
 	log        *slog.Logger
 }
@@ -106,7 +109,7 @@ func NewHandler(backend Backend, opts Options) http.Handler {
 		log = slog.Default()
 	}
 	h := &handler{backend: backend, vms: opts.VMs, console: opts.Console, storage: opts.Storage, templates: opts.Templates,
-		containers: opts.Containers, metrics: opts.Metrics, engine: opts.Engine, repl: opts.Replication, backups: opts.Backups, moves: opts.Moves, apiUIDs: opts.APIUIDs, log: log}
+		containers: opts.Containers, metrics: opts.Metrics, engine: opts.Engine, repl: opts.Replication, backups: opts.Backups, moves: opts.Moves, ha: opts.HA, apiUIDs: opts.APIUIDs, log: log}
 
 	// The handlers by path; mount registers only what the operation
 	// table names, each method behind its caller check (D2).
@@ -147,6 +150,9 @@ func NewHandler(backend Backend, opts Options) http.Handler {
 	}
 	if h.moves != nil {
 		h.registerMoves(add)
+	}
+	if h.ha != nil {
+		add("/ha", h.haState)
 	}
 	mux := h.mount(byPath)
 

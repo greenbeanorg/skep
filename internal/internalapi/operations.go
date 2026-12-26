@@ -44,6 +44,7 @@ const (
 	partReplicas   = "replication"
 	partBackups    = "backup"
 	partMoves      = "moves"
+	partHA         = "ha"
 )
 
 // Operations is the whole internal API. Every route is registered from
@@ -141,6 +142,9 @@ var Operations = []Operation{
 	{"move-check", http.MethodPost, "/moves/check", true, true, partMoves},
 	{"moves-list", http.MethodGet, "/moves", true, true, partMoves},
 	{"replica-activation-check", http.MethodPost, "/replicas/{id}/activation-check", true, true, partMoves},
+
+	// The agent's own view of its node's lease (ADR 0014 amendment 12).
+	{"ha", http.MethodGet, "/ha", true, true, partHA},
 }
 
 // EngineBackend is the task engine's drain, its maintenance mode and its

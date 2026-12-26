@@ -136,6 +136,9 @@ const (
 	breakMover = "mover"
 	breakAgent = "agent"
 	breakBoth  = "mover and agent"
+	// breakLook is an agent that does not look at the cluster's state: it
+	// believes skep-api, as before amendment 12.
+	breakLook = "no look"
 )
 
 // thirdID is the cluster's third member: it runs nothing here.
@@ -178,6 +181,18 @@ type mnode struct {
 
 	// last is the answer this node read last (under w.mu).
 	last haapi.Answer
+	// cluster is this node's skep-cluster as its agent sees it (under w.mu,
+	// amendment 12); lookFault holds a scenario's fault there, asked is the
+	// request of the task that looks now.
+	cluster   modelCl
+	lookFault clFault
+	asked     *models.GuestMoveRequest
+	askedTyp  string
+	// judged: the mover has read the agent's rows since it started, and with
+	// them has made up its mind which starts it owes (w.mu). An old state
+	// before that leaves a guest down: found by this model, not a part of
+	// step 9c-1a, in docs/backlog.md.
+	judged bool
 
 	mover *guestmover.Mover
 	stop  context.CancelFunc
@@ -255,6 +270,9 @@ func (w *world) apply(typ, op, actor, origin string, data any) (clusterstate.Res
 	w.idx++
 	r := w.m.Apply(w.idx, b)
 	if r.Err == nil && !r.Duplicate {
+		for _, mn := range w.nodes {
+			mn.cluster.history = append(mn.cluster.history, clState{w.idx, modelHA{mn}.answer()})
+		}
 		close(w.changed)
 		w.changed = make(chan struct{})
 	}
@@ -351,11 +369,21 @@ func (h modelHA) Read(ctx context.Context, after uint64, wait time.Duration) (ha
 		w.mu.Unlock()
 		return *old, nil
 	}
+	h.mn.clusterFault()
 	a := h.answer()
 	ch := w.changed
 	if w.faults && h.mn.last.Index > 0 && w.rng.Float64() < 0.1 {
 		// This node's copy of the state is behind, and current.
 		a = h.mn.last
+	}
+	if h.mn.cluster.fault == clRestarted && (h.mn.judged || w.breaks == breakLook) && w.rng.Float64() < 0.5 {
+		// skep-cluster has just started: its state is an old one, and says
+		// current (R3 of step 9c-1a).
+		a = h.mn.cluster.old().answer
+	} else if n := len(h.mn.cluster.history); n > 0 && a.Index == h.mn.cluster.history[n-1].answer.Index {
+		// One process answers skep-api and the agent: its state never goes
+		// back while it runs.
+		h.mn.cluster.applied = h.mn.cluster.history[n-1].index
 	}
 	h.mn.last = a
 	w.mu.Unlock()
@@ -615,7 +643,9 @@ func (a modelAgent) SubmitMove(ctx context.Context, typ string, req models.Guest
 	}
 	// A task is the agent's: it does not end when the asking skep-api
 	// stops.
+	mn.asked, mn.askedTyp = &req, typ
 	res, err := run(context.Background(), tasks.Task{Type: typ, Payload: payload}, nil)
+	mn.asked = nil
 	mn.w.note("%s task %s base=%s: %v", mn.name, typ, req.Base, err)
 	mn.n.disk.mu.Lock()
 	mn.n.disk.crash = ""
@@ -646,6 +676,9 @@ func (a modelAgent) CheckMove(ctx context.Context, req models.GuestMoveRequest) 
 func (a modelAgent) MoveRows(ctx context.Context) ([]models.GuestMoveRow, error) {
 	a.mn.lock.Lock()
 	defer a.mn.lock.Unlock()
+	a.mn.w.mu.Lock()
+	a.mn.judged = true
+	a.mn.w.mu.Unlock()
 	return a.mn.n.svc.Rows(ctx)
 }
 
@@ -1126,6 +1159,9 @@ func (mn *mnode) startMover() {
 		PollWait: mn.w.pollWait(), Poll: time.Millisecond, StartFor: mn.w.startFor, Quorum: mn.quorum})
 	ctx, cancel := context.WithCancel(context.Background())
 	mn.stop, mn.done = cancel, make(chan struct{})
+	mn.w.mu.Lock()
+	mn.judged = false
+	mn.w.mu.Unlock()
 	go func(m *guestmover.Mover, done chan struct{}) { defer close(done); m.Follow(ctx) }(mn.mover, mn.done)
 }
 
@@ -1233,6 +1269,11 @@ func newWorld(t *testing.T, seed int64, breaks string, d dbs) *world {
 	w.nodes = [2]*mnode{{w: w, n: a, name: "a", lock: agents, tasks: map[string]models.TaskDetail{}},
 		{w: w, n: b, name: "b", lock: agents, tasks: map[string]models.TaskDetail{}}}
 	w.nodes[0].peer, w.nodes[1].peer = w.nodes[1], w.nodes[0]
+	for _, mn := range w.nodes {
+		mn.n.quick, mn.n.look = true, mn.look
+		mn.cluster.rng = w.rng
+		mn.n.restart()
+	}
 	if seed%4 == 0 {
 		w.kind, w.guest = hostops.OwnerVM, vmID
 		a.addVM([]byte("vars"))
