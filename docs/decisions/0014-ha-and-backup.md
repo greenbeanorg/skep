@@ -4827,7 +4827,19 @@ lease until a new one, whose index covers what was committed before.
 refused cancel for ever, and never for the conversion that was due. When the
 agent answers `move_open` or `still_owner`, the mover now leaves the row to
 its next look at the agent's rows. The order of an abort is as it was: the
-entry, the state seen, the cancel, the start.
+entry, the state seen, the cancel, the start. For this, and for D12's
+refusals to be readable, the API now shows the detail `reason` of a failed
+task with the codes `move_refused`, `activation_refused` and
+`cluster_state_unknown`; it is one of a few fixed words.
+
+**A limit: a node that leaves the cluster in the middle of a step.** If the
+agent stopped between the renames of an activation or a conversion, and the
+node was then removed from the cluster or wiped into another one, no
+confirmed state of the move's cluster ever comes, and the row is never
+finished: its datasets stay where the step left them, neither guest nor
+replica. Before this step the sweep finished such a row on its own records.
+Nothing is destroyed, and the health check `moves` says that the state will
+not come. No command of Skep's clears it (`docs/backlog.md`).
 
 **What a compromised `skep-api` can still do.** It can no longer make its
 node's replica startable beside a running guest, nor give a guest back in

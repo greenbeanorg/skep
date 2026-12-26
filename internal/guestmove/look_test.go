@@ -3,6 +3,7 @@ package guestmove
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -172,6 +173,14 @@ func TestSweepWaitsForTheCluster(t *testing.T) {
 	rows, _ := b.svc.Rows(ctx)
 	if asked != 2 || len(rows) != 1 || rows[0].Problem != waitingForCluster || len(b.guests.cts) != 0 {
 		t.Fatalf("after two sweeps: %d reads, %+v", asked, rows)
+	}
+	// A node that was removed says that it waits in vain.
+	b.look = func() (haapi.Answer, error) { return haapi.Answer{NodeID: b.id, Removed: true}, nil }
+	if err := b.svc.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rows, _ := b.svc.Rows(ctx); !strings.Contains(rows[0].Problem, waitingForCluster+", which will not come: this node was removed") {
+		t.Errorf("a removed node's problem: %q", rows[0].Problem)
 	}
 	// Confirmed, and not pending: the row is left, once a minute.
 	seen(b, haapi.Guest{ID: jailID, Owner: a.id})

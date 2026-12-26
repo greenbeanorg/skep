@@ -193,7 +193,10 @@ the node knows again. This is so
 - while the cluster's nodes run different builds in an upgrade.
 
 **Do not start an upgrade while a guest moves**, and do not stop
-`skep_cluster` then.
+`skep_cluster` then. Do not remove a node from the cluster, or wipe it, while
+the health check `moves` names a guest on it: if a step was cut short there,
+the node can never finish it afterwards, and the guest's datasets stay
+half-way until someone moves them by hand.
 
 ### What a start waits for
 

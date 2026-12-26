@@ -76,7 +76,7 @@ func (s *Service) sweep(ctx context.Context, waiting bool) error {
 		switch {
 		case err == nil:
 		case unknown(err):
-			if s.setWaiting(r.GuestID) {
+			if s.setWaiting(r.GuestID, state, readErr, r.ClusterID) {
 				s.log.Warn("move sweep: a row waits for the cluster's state", "guest_id", r.GuestID, "state", r.State, "move_id", r.MoveID, "error", err)
 			}
 		default:
@@ -121,12 +121,21 @@ func (s *Service) due(id string, waiting bool) bool {
 }
 
 // setWaiting records that a row waits for the cluster's state, and reports
-// whether it did not before.
-func (s *Service) setWaiting(id string) bool {
+// whether it did not before. A node that left the move's cluster waits
+// without end; the problem says so.
+func (s *Service) setWaiting(id string, state haapi.Answer, readErr error, cluster string) bool {
+	problem := waitingForCluster
+	switch {
+	case readErr != nil:
+	case state.Removed:
+		problem += ", which will not come: this node was removed from its cluster"
+	case cluster != "" && state.ClusterID != "" && state.ClusterID != cluster:
+		problem += ", which will not come: this node is in another cluster than the move's"
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	was := s.waiting[id]
-	s.waiting[id], s.problems[id] = true, waitingForCluster
+	s.waiting[id], s.problems[id] = true, problem
 	return !was
 }
 

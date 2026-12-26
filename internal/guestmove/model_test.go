@@ -607,7 +607,8 @@ func (a modelAgent) finish(typ string, err error, res any) models.Task {
 		d.Error = &models.TaskError{Code: "error", Message: err.Error()}
 		var me *models.Error
 		if errors.As(err, &me) {
-			d.Error.Code, d.Error.Details = me.Code, me.Details
+			// What the agent's API shows of a failed task's details.
+			d.Error.Code, d.Error.Details = me.Code, tasks.PublicErrorDetails(me.Code, me.Details)
 		}
 	}
 	mn.tasks[id] = d

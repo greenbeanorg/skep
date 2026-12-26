@@ -41,8 +41,13 @@ import (
 // that the error's message already states or that a caller who can read
 // the task can read on the resource itself.
 var ErrorDetailKeys = map[string][]string{
-	models.CodeReplicationRefused:             {"reason", "guest_id", "pool", "pools", "dataset"},
-	models.CodeReplicationFailed:              {"reason", "guest_id"},
+	models.CodeReplicationRefused: {"reason", "guest_id", "pool", "pools", "dataset"},
+	models.CodeReplicationFailed:  {"reason", "guest_id"},
+	// The mover acts on these reasons (guestmover's judgedWrongly); the
+	// other details of a refused move stay in the audit log.
+	models.CodeMoveRefused:                    {"reason"},
+	models.CodeActivationRefused:              {"reason"},
+	models.CodeClusterStateUnknown:            {"reason"},
 	models.CodeBackupRefused:                  {"reason", "guest_id", "pool", "pools", "dataset", "needed_bytes", "free_bytes", "step"},
 	models.CodeRestoreRefused:                 {"reason", "backup_id", "part", "pool", "pools", "bridges", "needed_bytes", "free_bytes", "files", "step", "guest_id", "owner", "owner_name", "state", "clones", "dataset"},
 	models.CodeSetAsideRefused:                {"reason", "id", "guest_id", "dataset", "clones", "snapshot", "tag"},
