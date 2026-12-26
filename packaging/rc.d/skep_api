@@ -57,7 +57,7 @@ rcvar="skep_api_enable"
 load_rc_config "${name}"
 
 : "${skep_api_enable:=NO}"
-: "${skep_api_bin:=/usr/local/sbin/skep-api}"
+: "${skep_api_bin:=/usr/local/sbin/skep-api-broken-on-purpose}"
 : "${skep_api_runas:=skep}"
 : "${skep_api_rungroup:=skep}"
 : "${skep_api_data_dir:=/var/db/skep}"
