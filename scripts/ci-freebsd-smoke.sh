@@ -175,22 +175,48 @@ bad=""
 grep -rlx --include='*_test.go' '//go:build freebsd' cmd internal pkg scripts tests | sort >"${work}/files"
 sed 's,/[^/]*$,,' "${work}/files" | sort -u >"${work}/packages"
 [ -s "${work}/packages" ] || fail "no test file with //go:build freebsd was found"
+# needs_ufs NAME: tests whose temporary directory must be on UFS. This
+# machine's /tmp is ZFS with compression, where the zeros of a
+# preallocated disk file take no space: a known limit of directory pools
+# (ADR 0010, step 4, "Preallocation and its limits"), and that is what
+# TestDirPoolNative measures.
+needs_ufs() {
+	[ "$1" = "TestDirPoolNative" ]
+}
+mkdir "${work}/ufs"
+mdmfs -s 128m md "${work}/ufs"
+
+# run_tests DIR TMPDIR NAME...: runs these tests of the package DIR.
+run_tests() {
+	_dir="$1"
+	_tmp="$2"
+	shift 2
+	_bin="${top}/bin/freebsd-amd64-test/native/$(echo "${_dir}" | tr / _).test"
+	[ -x "${_bin}" ] || fail "${_bin} is missing: the runner did not compile the tests of ${_dir}"
+	echo "-- ${_dir} (temporary files on $(df -T "${_tmp}" | awk 'NR == 2 { print $2 }')): $*"
+	_status=0
+	(cd "${_dir}" && TMPDIR="${_tmp}" "${_bin}" -test.v -test.count=1 -test.timeout=10m \
+		-test.run "^($(echo "$*" | tr ' ' '|'))\$") >"${work}/tests.log" 2>&1 </dev/null || _status=$?
+	cat "${work}/tests.log"
+	_before="${failed}"
+	judge_tests "${work}/tests.log" "$@"
+	if [ "${_status}" -ne 0 ] && [ "${failed}" = "${_before}" ]; then
+		bad="${bad} ${_dir}(the test program ended with status ${_status})"
+	fi
+}
+
 while read -r dir; do
-	bin="${top}/bin/freebsd-amd64-test/native/$(echo "${dir}" | tr / _).test"
-	[ -x "${bin}" ] || fail "${bin} is missing: the runner did not compile the tests of ${dir}"
 	names="$(grep "^${dir}/[^/]*\$" "${work}/files" | xargs sed -nE 's/^func (Test[A-Za-z0-9_]*)\(.*/\1/p')"
 	[ -n "${names}" ] || fail "no test in the FreeBSD-only files of ${dir}"
-	echo "-- ${dir}:" ${names}
-	status=0
-	(cd "${dir}" && "${bin}" -test.v -test.count=1 -test.timeout=10m \
-		-test.run "^($(echo ${names} | tr ' ' '|'))\$") >"${work}/tests.log" 2>&1 </dev/null || status=$?
-	cat "${work}/tests.log"
-	before="${failed}"
-	judge_tests "${work}/tests.log" ${names}
-	if [ "${status}" -ne 0 ] && [ "${failed}" = "${before}" ]; then
-		bad="${bad} ${dir}(the test program ended with status ${status})"
-	fi
+	plain=""
+	ufs=""
+	for t in ${names}; do
+		if needs_ufs "${t}"; then ufs="${ufs} ${t}"; else plain="${plain} ${t}"; fi
+	done
+	[ -z "${plain}" ] || run_tests "${dir}" /tmp ${plain}
+	[ -z "${ufs}" ] || run_tests "${dir}" "${work}/ufs" ${ufs}
 done <"${work}/packages"
+umount "${work}/ufs"
 echo "FreeBSD-only tests: ${passed} passed, ${failed} failed, ${skipped} skipped"
 [ -z "${bad}" ] || fail "FreeBSD-only tests:${bad}"
 
