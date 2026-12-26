@@ -1,0 +1,159 @@
+//go:build freebsd
+
+// A throwaway program for case F of 2026-12-26: how long jail_remove(2) takes.
+// Run as root. It makes jails named l17-<n> with path=/, without a network,
+// starts the case's processes in them, and removes them with the system call,
+// by number: golang.org/x/sys/unix has SYS_JAIL_REMOVE and no function. The
+// processes are init's children, as a jail's are (daemon -f ends at once in
+// the command it runs). It removes only jails it made itself.
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const rounds = 5
+
+func out(name string, args ...string) (string, error) {
+	b, err := exec.Command(name, args...).CombinedOutput()
+	return strings.TrimSpace(string(b)), err
+}
+
+func must(name string, args ...string) string {
+	s, err := out(name, args...)
+	if err != nil {
+		panic(fmt.Sprintf("%s %v: %v: %s", name, args, err, s))
+	}
+	return s
+}
+
+func pids(jail string) []int {
+	s, _ := out("ps", "-J", jail, "-o", "pid=")
+	var p []int
+	for _, f := range strings.Fields(s) {
+		n, err := strconv.Atoi(f)
+		if err != nil {
+			panic(s)
+		}
+		p = append(p, n)
+	}
+	return p
+}
+
+func within(what string, ok func() bool) {
+	for end := time.Now().Add(10 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			panic("not within 10 s: " + what)
+		}
+	}
+}
+
+func ms(d time.Duration) string { return fmt.Sprintf("%.2f", float64(d.Microseconds())/1000) }
+
+func round(n int, kind, fifo string) {
+	jail := "l17-" + strconv.Itoa(n)
+	if s, err := out("jls", "-d", "-j", jail, "jid"); err == nil {
+		panic("there is already a jail " + jail + ": " + s)
+	}
+	must("jail", "-c", "name="+jail, "path=/", "ip4=disable", "ip6=disable", "persist")
+	jid, err := strconv.Atoi(must("jls", "-j", jail, "jid"))
+	if err != nil {
+		panic(err)
+	}
+	removed := false
+	defer func() {
+		if !removed {
+			_, _ = out("jail", "-R", jail)
+		}
+	}()
+	want, cmd := 1, []string{"/bin/sleep", "1000"}
+	switch kind {
+	case "50 processes":
+		want = 50
+	case "ignores SIGTERM":
+		cmd = []string{"/bin/sh", "-c", "trap '' TERM; exec /bin/sleep 1000"}
+	case "opening a FIFO":
+		cmd = []string{"/bin/cat", fifo}
+	}
+	for range want {
+		must("jexec", append([]string{jail, "/usr/sbin/daemon", "-f"}, cmd...)...)
+	}
+	last := cmd[0]
+	if kind == "ignores SIGTERM" {
+		last = "/bin/sleep"
+	}
+	var all []int
+	within("the processes run", func() bool {
+		all = pids(jail)
+		s, _ := out("ps", "-J", jail, "-o", "command=")
+		return len(all) == want && strings.Count(s, last+" ") == want && !strings.Contains(s, "daemon")
+	})
+	switch kind {
+	case "ignores SIGTERM":
+		if err := unix.Kill(all[0], unix.SIGTERM); err != nil {
+			panic(err)
+		}
+		time.Sleep(200 * time.Millisecond)
+		if len(pids(jail)) != 1 {
+			panic("SIGTERM ended it")
+		}
+	case "stopped (SIGSTOP)":
+		if err := unix.Kill(all[0], unix.SIGSTOP); err != nil {
+			panic(err)
+		}
+		within("it is stopped", func() bool { return strings.HasPrefix(must("ps", "-o", "state=", "-p", strconv.Itoa(all[0])), "T") })
+	case "opening a FIFO":
+		within("it is blocked", func() bool { return strings.Contains(must("ps", "-o", "wchan=", "-p", strconv.Itoa(all[0])), "fifo") })
+	}
+	state := must("ps", "-o", "state=,wchan=", "-p", strconv.Itoa(all[0]))
+
+	t0 := time.Now()
+	_, _, errno := unix.Syscall(unix.SYS_JAIL_REMOVE, uintptr(jid), 0, 0)
+	returned := time.Since(t0)
+	if errno != 0 {
+		panic(errno)
+	}
+	removed = true
+	gone := make(chan time.Duration, 1)
+	go func() {
+		for {
+			if _, err := out("jls", "-d", "-j", strconv.Itoa(jid), "jid"); err != nil || time.Since(t0) > 30*time.Second {
+				gone <- time.Since(t0)
+				return
+			}
+		}
+	}()
+	for _, p := range all {
+		for unix.Kill(p, 0) != unix.ESRCH {
+			if time.Since(t0) > 30*time.Second {
+				panic("a process is still there after 30 s")
+			}
+			time.Sleep(50 * time.Microsecond)
+		}
+	}
+	ended := time.Since(t0)
+	fmt.Printf("%-18s %s jid %d, first process %s: call returned %s ms, last process gone %s ms, gone from jls -d %s ms\n",
+		kind, jail, jid, strings.Join(strings.Fields(state), " "), ms(returned), ms(ended), ms(<-gone))
+}
+
+func main() {
+	fifo := os.Args[1] + "/l17.fifo"
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
+		panic(err)
+	}
+	defer os.Remove(fifo)
+	n := 0
+	for _, kind := range []string{"one process", "50 processes", "ignores SIGTERM", "stopped (SIGSTOP)", "opening a FIFO"} {
+		for range rounds {
+			n++
+			round(n, kind, fifo)
+		}
+	}
+}
