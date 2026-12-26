@@ -53,6 +53,7 @@ func runStatus(ctx context.Context, args []string, e env) error {
 		fmt.Fprintf(e.stdout, "Node key pin:  %s\n", termSafe(st.Pin))
 		fmt.Fprintf(e.stdout, "REMOVED:       from cluster %s, %s (%s)\n", termSafe(r.ClusterID), termSafe(r.How), termSafe(r.At))
 		fmt.Fprintf(e.stdout, "Raft:          shut; listener: none\n")
+		printLease(e, st)
 		fmt.Fprintf(e.stdout, "Build:         %s\n", termSafe(st.Build))
 		if st.Join != nil {
 			fmt.Fprintf(e.stdout, "This node was joining: run \"skep-cluster join --abandon\" as root, which puts its one-node cluster back (after removing this node on a member, if that was not done).\n")
@@ -103,6 +104,7 @@ func runStatus(ctx context.Context, args []string, e env) error {
 	fmt.Fprintf(e.stdout, "Build:         %s\n", termSafe(st.Build))
 	fmt.Fprintf(e.stdout, "Feature level: %d (this build supports up to %d)\n", st.FeatureLevel, st.MaxFeatureLevel)
 	fmt.Fprintf(e.stdout, "Epoch:         %d\n", st.Epoch)
+	printLease(e, st)
 	fmt.Fprintf(e.stdout, "Members (%d):\n", len(st.Members))
 	for _, m := range st.Members {
 		addr := m.Address
@@ -169,6 +171,17 @@ func runStatus(ctx context.Context, args []string, e env) error {
 	}
 	printHealth(e, h)
 	return nil
+}
+
+// printLease prints this node's lease (ADR 0014 B1), nothing when the
+// service is of an earlier build and says nothing about it.
+func printLease(e env, st localapi.Status) {
+	switch l := st.Lease; {
+	case l.Held:
+		fmt.Fprintf(e.stdout, "Lease:         held, %d s left\n", l.RemainingMS/1000)
+	case l.Reason != "":
+		fmt.Fprintf(e.stdout, "Lease:         not held: %s\n", termSafe(l.Message))
+	}
 }
 
 func printHealth(e env, h models.Health) {
