@@ -185,9 +185,7 @@ lately from a leader that a majority follows (`skep-cluster status`, the
 line `Lease`). Until then nothing is done on a guess: the move's step says
 "waiting for the cluster's state", the guest may be **down on both nodes**
 meanwhile, and the move goes on by itself, usually within some seconds, once
-the node knows again. In this build the step may instead say that the
-activation or the cancel failed and is tried again, every 30 seconds. This
-is so
+the node knows again. This is so
 
 - while `skep_cluster` is stopped on the new node before it has activated the
   guest, or on the old node after an abort;
@@ -290,9 +288,7 @@ turned into a replica) and `wrong_base`; and, from the agent's own look at
 the cluster's state, `move_open` (the move is still under way), `still_owner`
 (this node still owns the guest), `not_pending` (`activation_refused`: no
 activation of this move is pending on the node), and the code
-`cluster_state_unknown` (503), which is asked again by itself. **In this
-build the tasks show all of these only as `task_failed`**; the code and the
-words are in the agent's log (`/var/log/daemon.log`, "task failed").
+`cluster_state_unknown` (503), which is asked again by itself.
 
 ## Audit
 

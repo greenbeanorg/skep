@@ -4797,7 +4797,10 @@ after a move was aborted, the guest stays down until quorum is back.
 A leaving or converting row must be of the answer's cluster. Without such an
 answer a task asks every second for at most 10 s and then fails with
 `cluster_state_unknown` (503); the mover asks again after 5 s, and its step
-says "waiting for the cluster's state" (**not yet so: section 7**). A confirmed answer that says
+says "waiting for the cluster's state". A mover whose own `skep-api` has no
+current state waits there and never asks the agent, as when the node's
+`skep-cluster` is stopped: the step says those words only in the other cases,
+where the state is current and not confirmed. A confirmed answer that says
 otherwise is a refusal, and nothing is changed: `activation_refused` with
 reason `not_pending`, `move_refused` with `move_open` or `still_owner`. The
 start sweep asks once, for 3 s at most, before the socket is served; a row
@@ -4826,7 +4829,7 @@ lease until a new one, whose index covers what was committed before.
 `skep-api` that had taken an old state for an aborted move asked for the same
 refused cancel for ever, and never for the conversion that was due. When the
 agent answers `move_open` or `still_owner`, the mover now leaves the row to
-its next look at the agent's rows (**not yet so: section 7**). The order of an abort is as it was: the
+its next look at the agent's rows. The order of an abort is as it was: the
 entry, the state seen, the cancel, the start. For this, and for D12's
 refusals to be readable, the API now shows the detail `reason` of a failed
 task with the codes `move_refused`, `activation_refused` and
@@ -4927,17 +4930,22 @@ The build `0.3.0-dev+578f266` ran on the three lab nodes on 2026-12-26
   for up to a second: the new process answers `starting`, and the agent still
   counts a lease that the process before it was granted. Seen in 3 readings.
   That lease was rightly granted and ends when it would have.
-- **A fault, open: the codes do not reach the mover.** The three tasks fail
-  with an error of a type that the task engine does not pass on
-  (`models.Error`; it knows `tasks.Failure`), so the API and the mover see
-  `task_failed`, "see the agent log", without code or reason. This is older
-  than this step for `move_refused` and `activation_refused`. The refusals
-  themselves hold. But the mover asks again only after 30 s instead of 5 s
-  and never says that it waits for the cluster's state, and **its change of
-  judgement in section 4 never happens**: after an abort judged from an old
-  state it can ask for the same refused cancel for ever, and the guest stays
-  down. The model did not see it because it hands the codes over without the
-  engine (`docs/backlog.md`).
+- **A fault, found there and fixed: the codes did not reach the mover.** The
+  move's tasks failed with an error of a type that the task engine did not
+  pass on (`models.Error`; it knew `tasks.Failure` only), so the API and the
+  mover saw `task_failed`, "see the agent log", without code or reason, since
+  step 9b-1a. The refusals themselves held. But the mover asked again only
+  after 30 s instead of 5 s, never said that it waits for the cluster's
+  state, and never judged a row again as section 4 says. The model did not
+  see it because it handed the codes over by a rule of its own.
+- **The fix.** The engine passes a `models.Error` on for every task type: its
+  code, its message and its details, as a `tasks.Failure` with the same three
+  (`FailureOf`, `internal/tasks/errordetails.go`). The API shows only the
+  details listed for the code; the whole error goes to the agent's log. A
+  cancel, a shutdown and a timeout still win. The model of a move uses the
+  same function, and the four tasks are tested through the real engine and
+  the agent's own HTTP API, read by the mover's client
+  (`internal/guestmove/engine_test.go`).
 
 ### 8. Not built
 
