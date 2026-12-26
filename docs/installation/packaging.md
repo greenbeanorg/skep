@@ -32,6 +32,9 @@ tests that exist only on FreeBSD, the install, `skep-setup check`, `plan`,
 step passes, the run keeps the file for 7 days as
 `skep-freebsd-unsigned-<commit>`. That file is **unsigned**, a test build
 of one commit and not a release: do not install it on a host you keep.
+The action that starts the virtual machine is pinned to a commit, but it
+downloads its FreeBSD image by version, not by hash, so the file is a test
+aid and never something to install on a host you keep.
 The job starts no VM and no jail, has one node, and tests no upgrade and
 no bhyve, so it does not replace the lab check of section 4.
 
@@ -87,8 +90,8 @@ The package contains:
 
 | File | Mode |
 |---|---|
-| `sbin/skep-agent`, `sbin/skep-api`, `sbin/skep-setup`, `bin/skepctl` | `0555 root:wheel` |
-| `etc/rc.d/skep_agent`, `etc/rc.d/skep_api` | `0555 root:wheel` |
+| `sbin/skep-agent`, `sbin/skep-api`, `sbin/skep-cluster`, `sbin/skep-setup`, `bin/skepctl` | `0555 root:wheel` |
+| `etc/rc.d/skep_agent`, `etc/rc.d/skep_api`, `etc/rc.d/skep_cluster` | `0555 root:wheel` |
 | `etc/skep/agent.json.sample`, `etc/skep/api.json.sample` | `0644 root:wheel` |
 | `share/licenses/skep/LICENSE`, `share/licenses/skep/THIRD_PARTY_NOTICES` | `0444 root:wheel` |
 
