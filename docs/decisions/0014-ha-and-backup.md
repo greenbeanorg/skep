@@ -107,7 +107,8 @@
   sending the prompt of its merge run): step 9b-1b, a planned move in the
   web interface, five small faults of the mover, and what the kill
   loop and the moves without quorum showed on the lab.
-- **Amendment 12 (2026-12-26)** is **Proposed**: step 9c-1 is split; step
+- **Amendment 12 (2026-12-26)** is **Accepted** (Andy, 2026-12-28, by
+  sending the prompt of its merge run): step 9c-1 is split; step
   9c-1a, the lease between the nodes, the agent's deadline, which nothing
   acts on yet, and the agent's own look at the cluster's state before it
   activates, gives back or converts a moving guest; Andy's four decisions
@@ -4707,7 +4708,10 @@ mover gave up. Both are tested on the real state machine only.
 High availability and its page (9c). The API gives no time for the last
 move, so the card does not say when it was ([backlog](../backlog.md)).
 
-## Amendment 12 (2026-12-26, Proposed)
+## Amendment 12 (2026-12-26, Accepted 2026-12-28)
+
+**Status: Accepted** (Andy, 2026-12-28, by sending the prompt of its merge
+run).
 
 Step 9c-1a: every member holds a lease that only a leader with a proven
 majority can grant; the root agent asks its own node's `skep-cluster` for it
