@@ -4946,6 +4946,15 @@ The build `0.3.0-dev+578f266` ran on the three lab nodes on 2026-12-26
   same function, and the four tasks are tested through the real engine and
   the agent's own HTTP API, read by the mover's client
   (`internal/guestmove/engine_test.go`).
+- **The fix on the lab**, build `0.3.0-dev+ca2424e`, 2026-12-28
+  (`tests/integration/cluster/results/9c1a-fix-ca2424e-20261228.md`): the task
+  API said `activation_refused` with `not_pending`, `cluster_state_unknown`
+  with `not_confirmed` after 10 s, and `move_refused` with `move_open`, each
+  with its words, and nothing had changed after any of them. After an abort
+  while the guest stopped it ran again 0.46 s later; with the new owner's
+  `skep_cluster` away for 40 s it ran there 9.3 s after the start. The step's
+  words and a row that is judged again did not occur: they are tested without
+  a lab only.
 
 ### 8. Not built
 
