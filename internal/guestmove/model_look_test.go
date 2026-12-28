@@ -185,7 +185,9 @@ func TestClusterRestartsAfterTheOwnerChanged(t *testing.T) {
 			f := w.failure()
 			if breaks == breakLook {
 				w.stopMovers()
-				if !strings.Contains(f, "2 agents would start the guest") {
+				// Which of the two is said first depends on whether the
+				// old owner starts the guest before the new one activates it.
+				if !strings.Contains(f, "2 agents would start the guest") && !strings.Contains(f, "active on its old owner") {
 					t.Errorf("without the look: %.200q", f)
 				}
 				return
