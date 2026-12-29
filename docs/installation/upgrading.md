@@ -155,6 +155,21 @@ upgraded too. `skep-setup upgrade` keeps working as before.
   `<backup.directory>/skep-state/` stay; an older build neither lists nor
   deletes them.
 
+## To a 0.3 development build with leases
+
+There is no migration, and every member can be upgraded in the usual order,
+one at a time, the leader last.
+
+- **Do not start the upgrade while a guest moves** (`skepctl vm|jail move
+  show`). An upgraded node acts on a move only with a lease, and gets one
+  once the leader and a majority of the voters run the new build: a move
+  that is under way waits until then, with the guest possibly down.
+- `skep-cluster status` on an upgraded node says `Lease: not held` until
+  then. That is not a fault. A node of the earlier build logs a refused
+  operation `lease-renew` or `lease-confirm` about once a second.
+- **Going back:** remove `cluster_socket` from `agent.json` first, if you set
+  it. Nothing else is kept on disk.
+
 ## To a 0.3 development build with backups: `backup.directory`
 
 Nothing changes until you set `backup.directory` in `agent.json`; see

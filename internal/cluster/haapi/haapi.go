@@ -87,11 +87,17 @@ type Answer struct {
 	Index uint64 `json:"index"`
 	// Current is peers-read's rule: the accepted keys come from the state
 	// machine and the machine is up to date.
-	Current bool    `json:"current"`
-	Guests  []Guest `json:"guests"`
-	Joining bool    `json:"joining"`
-	Removed bool    `json:"removed"`
-	Stalled bool    `json:"stalled"`
+	Current bool `json:"current"`
+	// Confirmed is set when the node, besides, holds a lease and its state
+	// holds at least everything that was committed when the round that
+	// granted it started (ADR 0014 amendment 12): Current alone can be true
+	// for the state of a node that is cut off, or that has just started
+	// again. The agent acts on a confirmed answer only.
+	Confirmed bool    `json:"confirmed"`
+	Guests    []Guest `json:"guests"`
+	Joining   bool    `json:"joining"`
+	Removed   bool    `json:"removed"`
+	Stalled   bool    `json:"stalled"`
 }
 
 // Find returns a guest of the answer by its ID.

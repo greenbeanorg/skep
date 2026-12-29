@@ -265,6 +265,7 @@ test checks this table against the code.
 | `move-check` | `POST /internal/v1/moves/check` | yes | yes |
 | `moves-list` | `GET /internal/v1/moves` | yes | yes |
 | `replica-activation-check` | `POST /internal/v1/replicas/{id}/activation-check` | yes | yes |
+| `ha` | `GET /internal/v1/ha` | yes | yes |
 
 ### The drain (step 8d-1, ADR 0013 amendment 6)
 

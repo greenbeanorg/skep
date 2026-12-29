@@ -49,6 +49,7 @@ const (
 	PathFeatures          = memberapi.PathFeatures
 	PathHARead            = haapi.PathHARead
 	PathHAWrite           = haapi.PathHAWrite
+	PathLease             = haapi.PathLease
 )
 
 // CodeForbidden is the error code for a caller an operation does not
@@ -134,9 +135,13 @@ var Operations = []Operation{
 	// skep-api's long poll of the guests this node owns or is the target
 	// of, and its writes of guest.replication and guest.replica_ready (and,
 	// step 9a-3c, guest.backup_job).
-	// The API account only; the origin is this node, set by the service.
-	{Name: "ha-read", Method: http.MethodGet, Path: PathHARead, Root: false, API: true},
+	// The origin is this node, set by the service. The root agent reads too
+	// (amendment 12, D8): it looks for itself before it activates, cancels
+	// or converts a moving guest.
+	{Name: "ha-read", Method: http.MethodGet, Path: PathHARead, Root: true, API: true},
 	{Name: "ha-write", Method: http.MethodPost, Path: PathHAWrite, Root: false, API: true},
+	// This node's lease (ADR 0014 B1): the root agent's alone.
+	{Name: "lease", Method: http.MethodGet, Path: PathLease, Root: true, API: false},
 }
 
 // RotateResult is the answer of key-rotate and key-abort.
@@ -238,6 +243,8 @@ type Status struct {
 	// Epoch is the cluster's membership epoch, raised by a recover or a
 	// restore (step 8g-2, D26); only on the local socket.
 	Epoch uint64 `json:"epoch"`
+	// Lease is this node's lease (ADR 0014 B1).
+	Lease haapi.Lease `json:"lease"`
 }
 
 // StateMachineStatus is the state machine's part of Status.
@@ -301,6 +308,8 @@ type Backend interface {
 	HARead(ctx context.Context, after uint64, wait time.Duration) (haapi.Answer, error)
 	// HAWrite returns an *OpError for a refusal.
 	HAWrite(ctx context.Context, req haapi.WriteRequest) (haapi.WriteResult, error)
+	// Lease answers this node's lease, from memory.
+	Lease(ctx context.Context) haapi.Lease
 }
 
 // HandlerOptions configures the handler.
@@ -491,6 +500,9 @@ func NewHandler(b Backend, o HandlerOptions) http.Handler {
 			}
 			res, err := b.HARead(r.Context(), after, wait)
 			writeResult(w, r, res, err)
+		},
+		PathLease: func(w http.ResponseWriter, r *http.Request) {
+			writeResult(w, r, b.Lease(r.Context()), nil)
 		},
 		PathHAWrite: func(w http.ResponseWriter, r *http.Request) {
 			var req haapi.WriteRequest

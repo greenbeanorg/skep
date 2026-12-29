@@ -130,7 +130,7 @@ func leaveAndConvert(t *testing.T, a *node, kind, id string, base models.Replica
 	a.guests.running[id] = false
 	r := req(kind, id)
 	r.Base = base.Snapshot
-	_, err := a.svc.runToReplica(ctx, task(r), nil)
+	_, err := a.toReplica(ctx, r)
 	return err
 }
 
@@ -314,7 +314,7 @@ func TestMoveJailAndVM(t *testing.T) {
 			if _, err := b.svc.runActivate(ctx, task(r), nil); err != nil {
 				t.Fatalf("activate again: %v", err)
 			}
-			if _, err := a.svc.runToReplica(ctx, task(r), nil); err != nil {
+			if _, err := a.toReplica(ctx, r); err != nil {
 				t.Fatalf("to_replica again: %v", err)
 			}
 		})
@@ -333,17 +333,17 @@ func TestToReplicaRefusals(t *testing.T) {
 	}
 	r := req(hostops.OwnerContainer, jailID)
 	r.Base = "skep-repl-3"
-	_, err := a.svc.runToReplica(ctx, task(r), nil)
+	_, err := a.toReplica(ctx, r)
 	wantRefusal(t, err, models.CodeMoveRefused, models.ReasonRunning)
 	a.guests.running[jailID] = false
-	_, err = a.svc.runToReplica(ctx, task(r), nil)
+	_, err = a.toReplica(ctx, r)
 	wantRefusal(t, err, models.CodeMoveRefused, models.ReasonWrongBase) // no copy of this move yet
 	wrong := base
 	wrong.GUIDs = map[string]string{"": "other"}
 	if err := a.svc.SetBase(ctx, jailID, moveID, wrong); err != nil {
 		t.Fatal(err)
 	}
-	_, err = a.svc.runToReplica(ctx, task(r), nil)
+	_, err = a.toReplica(ctx, r)
 	wantRefusal(t, err, models.CodeMoveRefused, models.ReasonWrongBase)
 	if row, _, _ := a.moves.Get(ctx, jailID); row.State != models.MoveLeaving || a.disk.trees[jailID].place != "guest" {
 		t.Fatalf("a refusal changed something: %+v", row)

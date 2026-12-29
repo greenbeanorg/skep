@@ -75,8 +75,10 @@ type Options struct {
 	// a VM when bhyve is not available here (D17).
 	Firmware func(ctx context.Context, vm models.VM) error
 	Bhyve    func(ctx context.Context) error
-	Logger   *slog.Logger
-	Now      func() time.Time
+	// Cluster is the agent's own read of the cluster's state (amendment 12).
+	Cluster Cluster
+	Logger  *slog.Logger
+	Now     func() time.Time
 }
 
 // Service is the agent's side of a move.
@@ -90,12 +92,16 @@ type Service struct {
 	running map[string]bool
 	// problems names, by guest ID, why the sweep could not finish a row.
 	problems map[string]string
+	// waiting is the guests whose row waits only for the cluster's state.
+	waiting map[string]bool
+
+	lookEvery, lookFor time.Duration
 }
 
 // New returns the service. A check left out is an error (review fix F3).
 func New(o Options) (*Service, error) {
-	if o.Running == nil || o.Busy == nil || o.Firmware == nil || o.Bhyve == nil {
-		return nil, errors.New("guestmove: Running, Busy, Firmware and Bhyve are required")
+	if o.Running == nil || o.Busy == nil || o.Firmware == nil || o.Bhyve == nil || o.Cluster == nil {
+		return nil, errors.New("guestmove: Running, Busy, Firmware, Bhyve and Cluster are required")
 	}
 	if o.Logger == nil {
 		o.Logger = slog.Default()
@@ -103,7 +109,8 @@ func New(o Options) (*Service, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &Service{o: o, log: o.Logger, running: map[string]bool{}, problems: map[string]string{}}, nil
+	return &Service{o: o, log: o.Logger, running: map[string]bool{}, problems: map[string]string{}, waiting: map[string]bool{},
+		lookEvery: lookEvery, lookFor: lookFor}, nil
 }
 
 // Timeouts of the four tasks.
@@ -243,6 +250,7 @@ func (s *Service) hold(id string) (release func(), ok bool) {
 func (s *Service) setProblem(id, p string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	delete(s.waiting, id)
 	if p == "" {
 		delete(s.problems, id)
 	} else {

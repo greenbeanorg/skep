@@ -29,11 +29,13 @@ import (
 	"github.com/greenbeanorg/skep/internal/audit"
 	"github.com/greenbeanorg/skep/internal/auditarchive"
 	"github.com/greenbeanorg/skep/internal/backup"
+	"github.com/greenbeanorg/skep/internal/cluster/rootapi"
 	"github.com/greenbeanorg/skep/internal/config"
 	"github.com/greenbeanorg/skep/internal/console"
 	"github.com/greenbeanorg/skep/internal/containers"
 	"github.com/greenbeanorg/skep/internal/database"
 	"github.com/greenbeanorg/skep/internal/guestmove"
+	"github.com/greenbeanorg/skep/internal/ha"
 	"github.com/greenbeanorg/skep/internal/hardware"
 	"github.com/greenbeanorg/skep/internal/hostops"
 	"github.com/greenbeanorg/skep/internal/hypervisor/bhyve"
@@ -331,7 +333,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// A planned move's agent side (ADR 0014 amendment 9): the intent rows,
 	// the gate, the checks and the four tasks.
 	firmware, available := moveChecks(host, engineBhyve)
+	// This node's skep-cluster, as the agent asks it: the node's lease, and
+	// the cluster's state of a guest in a move (ADR 0014 amendment 12).
+	cluster := rootapi.New(rootapi.Options{Socket: cfg.ClusterSocketPath(), NodeID: nodeID, DevMode: cfg.DevMode, Logger: log})
+	leaseKeeper := ha.NewKeeper(cluster, nil, log)
 	moves, err = guestmove.New(guestmove.Options{
+		Cluster:  cluster,
 		Engine:   engine,
 		Ops:      host,
 		Store:    database.NewMoveStore(db),
@@ -643,6 +650,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		log.Error("could not sweep the moves", "error", err)
 	}
 	go moves.SweepLoop(ctx)
+	go leaseKeeper.Run(ctx)
 	// A backup directory inside a mounted dataset of Skep's is refused
 	// (D2); then the scratch of backups and restores a crash left, and the
 	// directory's first check (D3, D10).
@@ -679,6 +687,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Replication:    replicas,
 		Backups:        backups,
 		Moves:          moves,
+		HA:             leaseKeeper,
 		APIUIDs:        apiUIDs,
 		RequestTimeout: cfg.Socket.RequestTimeout.Std(),
 		Logger:         log,

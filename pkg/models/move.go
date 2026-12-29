@@ -36,6 +36,10 @@ type GuestMoving struct {
 const (
 	CodeMoveRefused       = "move_refused"
 	CodeActivationRefused = "activation_refused"
+	// CodeClusterStateUnknown: the agent could not read a confirmed state
+	// of the cluster from its node's skep-cluster, and does nothing on a
+	// guess (503; amendment 12). It passes by itself.
+	CodeClusterStateUnknown = "cluster_state_unknown"
 )
 
 // Reasons of move_refused, activation_refused and of a gate's
@@ -67,6 +71,14 @@ const (
 	// what the copy uses (review fixes F1, F2).
 	ReasonParentUnusable  = "parent_unusable"
 	ReasonQuotaBelowUsage = "quota_below_usage"
+	// What the agent saw for itself in the cluster's state (amendment 12):
+	// no activation of the move pending here, the move still under way, or
+	// this node still the owner.
+	ReasonNotPending = "not_pending"
+	ReasonMoveOpen   = "move_open"
+	ReasonStillOwner = "still_owner"
+	// ReasonNotConfirmed is cluster_state_unknown's.
+	ReasonNotConfirmed = "not_confirmed"
 )
 
 // MoveRefused is a move_refused refusal (409).
@@ -85,6 +97,14 @@ func ActivationRefused(reason, msg string, details map[string]any) *Error {
 		d[k] = v
 	}
 	return &Error{Code: CodeActivationRefused, Message: msg, Details: d}
+}
+
+// ClusterStateUnknown is a cluster_state_unknown refusal (503): why says
+// what was missing.
+func ClusterStateUnknown(why string) *Error {
+	return &Error{Code: CodeClusterStateUnknown,
+		Message: "the cluster's state is not known on this node, so nothing was changed; it is tried again: " + why,
+		Details: map[string]any{"reason": ReasonNotConfirmed}}
 }
 
 // MoveBusy is the gate's resource_busy refusal of a task on a moving

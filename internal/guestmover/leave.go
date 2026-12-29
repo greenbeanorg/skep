@@ -572,6 +572,18 @@ func (m *Mover) convert(ctx context.Context, kind, guestID, moveID, clusterID, b
 		if ctx.Err() != nil {
 			return
 		}
+		if clusterUnknown(err) {
+			m.setProblem(guestID, "the old copy of a moved guest is not a replica yet: "+waitingForCluster)
+			say(waitingForCluster)
+			if m.pause(ctx, "", time.Time{}) != nil {
+				return
+			}
+			continue
+		}
+		if judgedWrongly(err, models.ReasonStillOwner) {
+			m.judgeAgain(guestID, moveID, err)
+			return
+		}
 		m.setProblem(guestID, "the old copy of a moved guest could not be turned into its replica: "+errText(err))
 		say("turning the old copy into the replica failed; trying again: " + errText(err))
 		if sleep(ctx, m.o.RetryEvery) != nil {
@@ -661,6 +673,18 @@ func (m *Mover) giveBack(ctx context.Context, kind, guestID, moveID, clusterID s
 			}
 			continue
 		}
+		if clusterUnknown(err) {
+			m.setProblem(guestID, "an aborted move's guest is not given back yet: "+waitingForCluster)
+			say(waitingForCluster)
+			if m.pause(ctx, "", time.Time{}) != nil {
+				return
+			}
+			continue
+		}
+		if judgedWrongly(err, models.ReasonMoveOpen) {
+			m.judgeAgain(guestID, moveID, err)
+			return
+		}
 		m.setProblem(guestID, "an aborted move's leave row could not be cancelled: "+errText(err))
 		say("cancelling the leave failed; trying again")
 		if sleep(ctx, m.o.RetryEvery) != nil {
@@ -672,6 +696,22 @@ func (m *Mover) giveBack(ctx context.Context, kind, guestID, moveID, clusterID s
 	if res.StartDue || (!res.Changed && wasRunning && m.waitOwed(ctx, kind, guestID, moveID, wasRunning)) {
 		m.startAgain(ctx, kind, guestID, moveID, wasRunning, res.Stopping || !res.StartDue, say)
 	}
+}
+
+// judgedWrongly says that the agent saw in a confirmed state that what it
+// was asked is wrong: this node judged from an older state, as after a
+// restart of skep-cluster (amendment 12). Asking the same again cannot
+// help.
+func judgedWrongly(err error, reason string) bool {
+	var me *models.Error
+	return errors.As(err, &me) && me.Code == models.CodeMoveRefused && me.Details["reason"] == reason
+}
+
+// judgeAgain leaves the agent's leave row to the next look at the rows
+// (D27), which judges it from the state as it is then.
+func (m *Mover) judgeAgain(guestID, moveID string, err error) {
+	m.setProblem(guestID, "")
+	m.log.Warn("move: the agent sees another state of the cluster; the leave row is judged again", "guest_id", guestID, "move_id", moveID, "error", err)
 }
 
 // withCancel is ctx's values, ended also when stop ends.

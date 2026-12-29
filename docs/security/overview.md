@@ -542,7 +542,7 @@ procedure in [Joining hosts into a cluster](../administration/cluster.md).
   and say a replica on its node is ready when it is not. It can reach no
   other guest and no user route with a node envelope.
 
-- **Backups and planned moves (`main` only; ADR 0014 amendments 5 to 9).**
+- **Backups and planned moves (`main` only; ADR 0014 amendments 5 to 12).**
   Backup files hold the guests' disks unencrypted, and the daily copy of
   Skep's own state holds every user's password hash: both are only as safe
   as the backup directory (`root`, `0700`). **What a compromised `skep-api`
@@ -552,11 +552,17 @@ procedure in [Joining hosts into a cluster](../administration/cluster.md).
   a guest to its replication target, or hand it over without the last copy,
   which loses the changes since the copy before. It cannot name a path
   outside the backup directory.
-- **Open until 0.3 is released:** a compromised `skep-api` can ask its own
-  agent to activate a ready replica although no move is under way, because
-  the agent checks its own records and not the cluster's state. The guest
-  could then be started on two nodes. Closing it is planned before the 0.3
-  release (ADR 0014 amendment 9, section 5; [backlog](../backlog.md)).
+- **The agent looks at the cluster itself (ADR 0014 amendment 12).** It
+  activates a replica, gives a leaving guest back, or turns a guest into a
+  replica only when its node's `skep-cluster`, whose account it checks on
+  every connection, confirms that this is right. A compromised `skep-api`
+  can no longer make its node's replica startable beside a running guest.
+  **Still open:** the compromised `skep-api` of the guest's *owner* can write
+  the move and the new owner into the cluster without telling its own agent.
+  The target then activates its copy, and the guest can run on both nodes
+  ([backlog](../backlog.md)). A compromised `skep-cluster` could always
+  misstate the cluster's state, and the agent now acts on it for a guest
+  that moves.
 
 **Trust between nodes: pinned keys.** There is no cluster CA. Each node
 generates its own key; the replicated membership stores the SHA-256 of

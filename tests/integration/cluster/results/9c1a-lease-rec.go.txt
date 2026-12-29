@@ -1,0 +1,86 @@
+// Command lease-rec writes one JSON line a second: this host's wall and
+// monotonic time, the agent's GET /internal/v1/ha, skep-cluster's lease and
+// (every fifth second, or every second while the file named by -each
+// exists) what ha-read says of itself. Read-only; run as root on a lab host.
+//
+//	lease-rec [-for 8h] [-each FILE] [-one]
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"time"
+)
+
+var start = time.Now()
+
+func mono() float64 { return float64(time.Since(start).Microseconds()) / 1000 }
+
+func client(sock string) *http.Client {
+	return &http.Client{Timeout: 900 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+		}}}
+}
+
+func get(c *http.Client, path string, want ...string) map[string]any {
+	out := map[string]any{"from": mono()}
+	req, err := http.NewRequest(http.MethodGet, "http://x"+path, nil)
+	if err != nil {
+		panic(err)
+	}
+	req.Header.Set("Skep-Actor-Id", "lab-helper") // the agent wants an actor; skep-cluster ignores it
+	req.Header.Set("Skep-Actor-Name", "lab-helper")
+	resp, err := c.Do(req)
+	if err == nil {
+		defer resp.Body.Close()
+		var b []byte
+		b, err = io.ReadAll(resp.Body)
+		out["to"] = mono()
+		if resp.StatusCode != 200 {
+			out["status"] = resp.StatusCode
+			return out
+		}
+		m := map[string]any{}
+		if err == nil {
+			err = json.Unmarshal(b, &m)
+		}
+		for _, k := range want {
+			out[k] = m[k]
+		}
+	}
+	if err != nil {
+		out["to"], out["err"] = mono(), fmt.Sprintf("%.120s", err.Error())
+	}
+	return out
+}
+
+func main() {
+	length := flag.Duration("for", 8*time.Hour, "how long")
+	each := flag.String("each", "", "a file: while it exists ha-read is asked every second")
+	one := flag.Bool("one", false, "one line, then end")
+	flag.Parse()
+	agent, cluster := client("/var/run/skep/agent.sock"), client("/var/run/skep-cluster/cluster.sock")
+	enc := json.NewEncoder(os.Stdout)
+	for n := 0; time.Since(start) < *length; n++ {
+		at := time.Now()
+		line := map[string]any{"wall": float64(at.UnixMicro()) / 1e6, "mono": mono()}
+		line["agent"] = get(agent, "/internal/v1/ha", "held", "remaining_ms", "reason", "last_answer_at")
+		line["lease"] = get(cluster, "/cluster/v1/lease", "held", "remaining_ms", "reason")
+		_, err := os.Stat(*each)
+		if *one || n%5 == 0 || err == nil {
+			line["read"] = get(cluster, "/cluster/v1/ha", "current", "confirmed", "stalled")
+		}
+		_ = enc.Encode(line)
+		if *one {
+			return
+		}
+		time.Sleep(time.Until(at.Add(time.Second)))
+	}
+}

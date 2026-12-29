@@ -109,6 +109,20 @@ type Config struct {
 	// Backup names this node's backup directory (ADR 0014 B12, B17.9).
 	// Read from the file only.
 	Backup BackupConfig `json:"backup"`
+	// ClusterSocket is skep-cluster's local socket, for a host where it was
+	// moved; empty, as it is on every other host, means
+	// DefaultClusterSocket. The agent reads the node's lease and the
+	// cluster's state of a moving guest there (ADR 0014 amendment 12). Read
+	// from the file only.
+	ClusterSocket string `json:"cluster_socket,omitempty"`
+}
+
+// ClusterSocketPath is the socket the agent asks.
+func (c Config) ClusterSocketPath() string {
+	if c.ClusterSocket == "" {
+		return DefaultClusterSocket
+	}
+	return c.ClusterSocket
 }
 
 // RetentionConfig says how long history is kept (ADR 0007). The fields are
@@ -532,6 +546,11 @@ func (c Config) Validate() error {
 		add("socket.path must not be empty")
 	} else if len(c.Socket.Path) > MaxSocketPath {
 		add("socket.path %q is longer than %d bytes", c.Socket.Path, MaxSocketPath)
+	}
+	if c.ClusterSocket != "" && !filepath.IsAbs(c.ClusterSocket) {
+		add("cluster_socket must be an absolute path")
+	} else if len(c.ClusterSocket) > MaxSocketPath {
+		add("cluster_socket is longer than %d bytes", MaxSocketPath)
 	}
 	if len(c.Socket.AllowedUsers) == 0 {
 		add("socket.allowed_users must not be empty: nobody could connect")

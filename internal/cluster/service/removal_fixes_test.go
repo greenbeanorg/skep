@@ -257,39 +257,69 @@ func TestStatusRoundDoesNotBlockTheStepLoop(t *testing.T) {
 			held = append(held, c)
 		}
 	}()
-	busy := func() bool {
+	// What the loop and the round look like at one moment. Rounds run one at
+	// a time and each stores its answers as it ends, this node's own with
+	// their time among them: a round is running at two looks with the same
+	// `ended` only if it is one and the same round.
+	type look struct {
+		busy                          bool
+		ended, nextStatus, nextLeader time.Time
+	}
+	see := func() look {
 		leader.svc.mu.Lock()
 		defer leader.svc.mu.Unlock()
-		return leader.svc.statusBusy
+		return look{leader.svc.statusBusy, leader.svc.answers[leader.id].at, leader.svc.nextStatus, leader.svc.nextLeader}
 	}
-	h.eventually("a status round waits for "+y.name, 20*time.Second, busy)
-	nextLeader := func() time.Time {
-		leader.svc.mu.Lock()
-		defer leader.svc.mu.Unlock()
-		return leader.svc.nextLeader
-	}
-	t0 := time.Now()
-	first, advanced := nextLeader(), 0
-	for time.Since(t0) < 2*time.Second && busy() {
-		time.Sleep(100 * time.Millisecond)
-		if n := nextLeader(); n.After(first) {
-			advanced++
-			first = n
+	same := func(a, b look) bool { return a.busy && b.busy && a.ended.Equal(b.ended) }
+	// A round that ends within `judge` did not wait for the silent member (it
+	// began before the listener stood there, or was seen just before its
+	// end): it says nothing about the loop, and the next one is watched.
+	const judge = 2 * time.Second
+	begin, short := time.Now(), 0
+	for {
+		if time.Since(begin) > 30*time.Second-judge {
+			t.Fatalf("no status round that waits for %s was caught in 30 s (%d rounds ended too early to judge the leader loop)", y.name, short)
 		}
-	}
-	if advanced < 3 {
-		t.Fatalf("the leader loop ran %d times in %s while the status round waited", advanced, time.Since(t0).Round(time.Millisecond))
-	}
-	// One at a time: a step while the round runs does not start another.
-	if busy() {
-		begin := time.Now()
+		first := see()
+		if !first.busy {
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		t0, last, advanced := time.Now(), first, 0
+		for same(first, last) && time.Since(t0) < judge {
+			time.Sleep(100 * time.Millisecond)
+			now := see()
+			if same(first, now) && now.nextLeader.After(last.nextLeader) {
+				advanced++
+			}
+			last = now
+		}
+		if !same(first, last) {
+			short++
+			continue
+		}
+		if advanced < 3 {
+			t.Fatalf("the leader loop stands still: it ran %d times in %s while one status round waited (still the leader: %v)",
+				advanced, time.Since(t0).Round(time.Millisecond), leader.st.IsLeader())
+		}
+		// One at a time: a step while the round runs does not start another.
 		leader.svc.mu.Lock()
 		leader.svc.nextStatus = time.Time{}
 		leader.svc.mu.Unlock()
+		t1 := time.Now()
 		leader.svc.statusStep(context.Background())
-		if d := time.Since(begin); d > 200*time.Millisecond {
+		if d := time.Since(t1); d > 200*time.Millisecond {
 			t.Fatalf("statusStep took %s", d)
 		}
+		after := see()
+		if !same(first, after) {
+			short++ // it ended meanwhile, and another may start
+			continue
+		}
+		if !after.nextStatus.IsZero() {
+			t.Fatal("statusStep started another round while one was running")
+		}
+		return
 	}
 }
 

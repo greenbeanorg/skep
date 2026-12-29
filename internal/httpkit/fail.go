@@ -17,6 +17,7 @@ var StatusForCode = map[string]int{
 	models.CodeReplicationRefused:   http.StatusConflict,
 	models.CodeMoveRefused:          http.StatusConflict,
 	models.CodeActivationRefused:    http.StatusConflict,
+	models.CodeClusterStateUnknown:  http.StatusServiceUnavailable,
 	models.CodeBackupRefused:        http.StatusConflict,
 	models.CodeRestoreRefused:       http.StatusConflict,
 	models.CodeSetAsideRefused:      http.StatusConflict,

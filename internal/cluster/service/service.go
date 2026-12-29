@@ -18,6 +18,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
 	"github.com/greenbeanorg/skep/internal/cluster/joinstate"
 	"github.com/greenbeanorg/skep/internal/cluster/layout"
+	"github.com/greenbeanorg/skep/internal/cluster/lease"
 	"github.com/greenbeanorg/skep/internal/cluster/localapi"
 	"github.com/greenbeanorg/skep/internal/cluster/membership"
 	"github.com/greenbeanorg/skep/internal/cluster/nodekey"
@@ -90,6 +91,9 @@ type Options struct {
 	Interval time.Duration
 	// LeaderInterval defaults to LeaderInterval.
 	LeaderInterval time.Duration
+	// LeaseClock is the lease's clock; nil is a clock over time.Now. Now is
+	// never used for a lease: it may be a wall-clock time.
+	LeaseClock lease.Clock
 }
 
 // Service implements localapi.Backend, raftnet.Trust and
@@ -107,6 +111,11 @@ type Service struct {
 	started   time.Time
 	caller    raftnet.Caller
 	audit     *audit.Log
+	// holder is this node's lease, granter the leader's rounds; both run in
+	// goroutines of their own (amendment 12, D4, D5).
+	leaseClock lease.Clock
+	holder     *lease.Holder
+	granter    *lease.Granter
 
 	mu        sync.Mutex
 	store     Store
@@ -281,6 +290,11 @@ func New(o Options) *Service {
 		join: o.Join, waits: map[string][]string{}, answers: map[string]statusResult{}, highest: map[string]uint64{}, removed: o.Removed,
 		clocks: map[string]clockSample{}, clockOp: raftnet.OpClock, audit: o.Audit, seen: map[string]pinSeen{}, used: map[string]map[string]bool{}, rotation: o.Rotation,
 		syncDir: layout.SyncDir}
+	s.leaseClock, s.holder = o.LeaseClock, lease.NewHolder()
+	if s.leaseClock == nil {
+		s.leaseClock = lease.NewClock(nil)
+	}
+	s.granter = lease.NewGranter(o.Config.NodeID, leaseRaft{s})
 	s.caller = raftnet.Caller{NodeID: o.Config.NodeID, Certificate: s.certificate}
 	return s
 }
@@ -330,6 +344,8 @@ func (s *Service) Run(ctx context.Context) {
 	defer t.Stop()
 	if st := s.getStore(); st != nil && !s.isRemoved() {
 		go s.watchLeadership(ctx, st.LeaderCh())
+		go s.granter.Run(ctx, s.confirmLease)
+		go s.holder.Run(ctx, s.leaseClock, leaseNode{s})
 	}
 	for {
 		s.step(ctx)
@@ -721,13 +737,13 @@ func joinNames(n []string) string {
 }
 
 // Status implements localapi.Backend.
-func (s *Service) Status(context.Context) localapi.Status {
+func (s *Service) Status(ctx context.Context) localapi.Status {
 	v := version.Get()
 	if r := s.removedRecord(); r != nil {
 		out := localapi.Status{NodeID: s.cfg.NodeID, NodeName: s.cfg.NodeName, ClusterID: r.ClusterID, Pin: s.key.Pin(),
 			CertificateNotAfter: s.key.NotAfter().UTC(), ListenAddress: s.cfg.PeerAddress(), AcceptedBy: "none (removed)",
 			Raft: store.Stats{State: "shutdown"}, Members: []clusterstate.Member{}, Pendings: []clusterstate.Pending{},
-			Removed: &localapi.RemovedStatus{ClusterID: r.ClusterID, At: r.At, How: r.How}, Build: v.Version + "+" + v.Commit}
+			Removed: &localapi.RemovedStatus{ClusterID: r.ClusterID, At: r.At, How: r.How}, Build: v.Version + "+" + v.Commit, Lease: s.Lease(ctx)}
 		if js := s.joinState(); js != nil {
 			out.Join = &localapi.JoinStatus{Phase: js.Phase, ClusterID: js.Admission.ClusterID, Message: js.Message}
 		}
@@ -767,6 +783,7 @@ func (s *Service) Status(context.Context) localapi.Status {
 		FeatureLevel:        view.FeatureLevel,
 		MaxFeatureLevel:     s.machine.MaxFeatureLevel(),
 		Epoch:               view.Epoch,
+		Lease:               s.Lease(ctx),
 	}
 	if servers, err := st.Servers(); err == nil {
 		out.Servers = servers

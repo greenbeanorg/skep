@@ -3,7 +3,8 @@
 // (amendment 11, D18). REFUSAL_REASONS is every details.reason the Go code
 // gives with each code, from the facts files
 // (docs/decisions/0014-evidence/9a4-facts-20261215.md, R7, and
-// 9b1b-facts-20261224.md, "Why a move is refused");
+// 9b1b-facts-20261224.md, "Why a move is refused"; the agent's own look at the
+// cluster's state, amendment 12, D12);
 // refusals.test.ts fails when one has no text. A reason not in the table
 // falls back to the server's words, never to a code alone.
 
@@ -112,6 +113,8 @@ export const REFUSAL_REASONS: Record<RefusalCode, readonly string[]> = {
     "converting",
     "running",
     "wrong_base",
+    "move_open",
+    "still_owner",
   ],
   activation_refused: [
     "not_ready",
@@ -126,6 +129,7 @@ export const REFUSAL_REASONS: Record<RefusalCode, readonly string[]> = {
     "place_taken",
     "parent_unusable",
     "converting",
+    "not_pending",
   ],
 };
 
@@ -219,6 +223,8 @@ export const REFUSAL_TEXT: Record<RefusalCode, Record<string, string>> = {
     converting: "The old copy is being turned into the replica",
     running: "The guest still runs: its last copy needs it stopped",
     wrong_base: "The guest's data is not at the move's last copy",
+    move_open: "The cluster's state shows the move still under way: the guest cannot be given back yet",
+    still_owner: "The cluster's state says that this node still owns the guest",
   },
   activation_refused: {
     not_ready: "The target holds no ready replica of the guest",
@@ -233,6 +239,7 @@ export const REFUSAL_TEXT: Record<RefusalCode, Record<string, string>> = {
     place_taken: "A dataset is already where the guest would go on the target",
     parent_unusable: "The dataset the guest would go under on the target cannot take it",
     converting: "The target is still turning its own copy of the guest into the replica: try again shortly",
+    not_pending: "The cluster's state shows no activation of this move pending on the node",
   },
 };
 

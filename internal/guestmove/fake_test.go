@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
+	"github.com/greenbeanorg/skep/internal/cluster/haapi"
 	"github.com/greenbeanorg/skep/internal/database"
 	"github.com/greenbeanorg/skep/internal/hostops"
 	"github.com/greenbeanorg/skep/migrations"
@@ -577,6 +579,13 @@ type node struct {
 	recs   *database.ReplicaStore
 	svc    *Service
 	opts   Options
+	// look answers the agent's own read of the cluster (amendment 12); nil
+	// is a cluster that allows whatever is asked.
+	look func() (haapi.Answer, error)
+	// quick makes a task's look give up soon (the model).
+	quick bool
+	// converts: another node owns the leaving guests.
+	converts bool
 }
 
 func newNode(t *testing.T, name string) *node {
@@ -623,6 +632,7 @@ func nodeOn(t *testing.T, name string, db *sql.DB) *node {
 		Busy:     func(context.Context, string, string) error { return nil },
 		Firmware: func(context.Context, models.VM) error { return nil },
 		Bhyve:    func(context.Context) error { return nil },
+		Cluster:  lookOf{n},
 		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return clock }}
 	n.svc = newSvc(n.opts)
 	return n
@@ -630,4 +640,52 @@ func nodeOn(t *testing.T, name string, db *sql.DB) *node {
 
 // restart is the agent after a crash: a new service, the same database
 // and disk.
-func (n *node) restart() { n.svc = newSvc(n.opts) }
+func (n *node) restart() {
+	n.svc = newSvc(n.opts)
+	if n.quick {
+		n.svc.lookEvery, n.svc.lookFor = 100*time.Microsecond, time.Millisecond
+	}
+}
+
+// lookOf is a node's Cluster.
+type lookOf struct{ n *node }
+
+func (l lookOf) Read(ctx context.Context) (haapi.Answer, error) {
+	if l.n.look != nil {
+		return l.n.look()
+	}
+	return l.n.allowing(ctx)
+}
+
+// allowing is a confirmed answer that allows what the node's rows and
+// replicas ask for: an activation pending of the test's move at the
+// replica's base, this node the owner of its leaving guests until the
+// conversion (converts), and of none that is converting. The tests of the
+// agent halves do not test the look; look_test.go does.
+func (n *node) allowing(ctx context.Context) (haapi.Answer, error) {
+	a := haapi.Answer{ClusterID: clusterID, NodeID: n.id, FeatureLevel: 2, Current: true, Confirmed: true}
+	recs, err := n.recs.Replicas(ctx)
+	if err != nil {
+		return a, err
+	}
+	for _, r := range recs {
+		if r.Base != nil {
+			a.Guests = append(a.Guests, haapi.Guest{ID: r.GuestID, Kind: r.Kind, Owner: n.id,
+				Activation: &clusterstate.Activation{MoveID: moveID, Base: r.Base.Snapshot}})
+		}
+	}
+	rows, err := n.moves.List(ctx)
+	for _, r := range rows {
+		if r.State == models.MoveLeaving && !n.converts {
+			a.Guests = append(a.Guests, haapi.Guest{ID: r.GuestID, Kind: r.Kind, Owner: n.id})
+		}
+	}
+	return a, err
+}
+
+// toReplica is guest.to_replica after another node became the owner.
+func (n *node) toReplica(ctx context.Context, r models.GuestMoveRequest) (any, error) {
+	n.converts = true
+	defer func() { n.converts = false }()
+	return n.svc.runToReplica(ctx, task(r), nil)
+}

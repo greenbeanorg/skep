@@ -67,6 +67,20 @@ func TestPublicErrorDetailsVolmodeValues(t *testing.T) {
 	}
 }
 
+// The mover reads why the agent refused a move's task from the task.
+func TestPublicErrorDetailsOfAMove(t *testing.T) {
+	for _, me := range []*models.Error{
+		models.MoveRefused(models.ReasonMoveOpen, "m", map[string]any{"dataset": "p/d"}),
+		models.ActivationRefused(models.ReasonNotPending, "m", map[string]any{"dataset": "p/d"}),
+		models.ClusterStateUnknown("w"),
+	} {
+		got := PublicErrorDetails(me.Code, me.Details)
+		if len(got) != 1 || got["reason"] != me.Details["reason"] {
+			t.Errorf("%s: %v", me.Code, got)
+		}
+	}
+}
+
 func TestPublicErrorDetails(t *testing.T) {
 	d := map[string]any{"step": "pkg install", "exit_code": 1, "stderr": "boom", "files": []any{"/etc/ssh/ssh_host_rsa_key"}, "cleanup_error": "x"}
 	got := PublicErrorDetails(models.CodeTemplateBuildFailed, d)

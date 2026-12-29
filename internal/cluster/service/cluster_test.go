@@ -19,6 +19,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/cluster/joincode"
 	"github.com/greenbeanorg/skep/internal/cluster/joinstate"
 	"github.com/greenbeanorg/skep/internal/cluster/layout"
+	"github.com/greenbeanorg/skep/internal/cluster/lease"
 	"github.com/greenbeanorg/skep/internal/cluster/membership"
 	"github.com/greenbeanorg/skep/internal/cluster/nodekey"
 	"github.com/greenbeanorg/skep/internal/cluster/raftnet"
@@ -53,7 +54,9 @@ type tnode struct {
 	key   *nodekey.Key
 	cfg   clusterconf.Config
 	clock *clock
-	logs  *logBuffer
+	// mono is the lease's clock.
+	mono *clock
+	logs *logBuffer
 
 	svc    *Service
 	st     *store.Node
@@ -91,6 +94,9 @@ type harness struct {
 	t     *testing.T
 	nodes []*tnode
 	next  int
+	// cut holds the IDs of nodes that no other node hears, and that hear no
+	// other; old those that answer the lease operations as an older build.
+	cut, old sync.Map
 }
 
 func newHarness(t *testing.T) *harness {
@@ -125,7 +131,7 @@ func (h *harness) node(name string) *tnode {
 	seq := nextHarnessIP.Add(1)
 	ip := fmt.Sprintf("127.89.%d.%d", seq/250, seq%250+1)
 	h.next++
-	n := &tnode{name: name, id: id, dir: dir, key: key, clock: &clock{}, logs: &logBuffer{},
+	n := &tnode{name: name, id: id, dir: dir, key: key, clock: &clock{}, mono: &clock{}, logs: &logBuffer{},
 		cfg: clusterconf.Config{NodeID: id, NodeName: name, ListenAddress: ip}}
 	// A one-node cluster, as "skep-cluster init -address" makes it.
 	clusterID, _ := ids.NewUUID()
@@ -218,7 +224,7 @@ func (h *harness) start(n *tnode) {
 	machine.SetMembershipWriter(writer.Write)
 	machine.SetAuditWriter(alog)
 	svc := New(Options{Config: n.cfg, Key: n.key, DataDir: n.dir, Machine: machine, Writer: writer, Join: js,
-		Now: n.clock.now, Logger: log, Interval: 50 * time.Millisecond, LeaderInterval: 300 * time.Millisecond, Audit: alog, Rotation: rotation})
+		Now: n.clock.now, Logger: log, Interval: 50 * time.Millisecond, LeaderInterval: 300 * time.Millisecond, Audit: alog, Rotation: rotation, LeaseClock: lease.NewClock(n.mono.now)})
 	svc.afterJoinStep = n.hook
 	svc.afterRemovalStep = n.rhook
 	machine.SetOnApplied(svc.OnApplied)
@@ -228,7 +234,7 @@ func (h *harness) start(n *tnode) {
 	var trans *raftnet.Transport
 	if n.cfg.PeerAddress() != "" { // a wiped node has no address
 		var err error
-		trans, err = raftnet.New(raftnet.Options{LocalAddress: n.cfg.PeerAddress(), Certificate: n.key.Certificate, Trust: svc, Peer: svc, Logger: log})
+		trans, err = raftnet.New(raftnet.Options{LocalAddress: n.cfg.PeerAddress(), Certificate: n.key.Certificate, Trust: wire{svc, h}, Peer: wire{svc, h}, Logger: log})
 		if err != nil {
 			h.t.Fatal(err)
 		}

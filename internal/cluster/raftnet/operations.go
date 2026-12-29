@@ -150,6 +150,13 @@ const (
 	// the body. A build before it answers it as an unknown operation
 	// (forbidden).
 	OpHAWrite = "ha-write"
+	// OpLeaseRenew asks the leader for this node's lease (ADR 0014 B2,
+	// amendment 12). The node is the calling key's. A build before it
+	// answers it as an unknown operation (forbidden).
+	OpLeaseRenew = "lease-renew"
+	// OpLeaseConfirm asks a voter for its term now and whether it knows the
+	// caller as the leader: the leader's round before it grants a lease.
+	OpLeaseConfirm = "lease-confirm"
 )
 
 // Operation says which kinds of key may call an operation.
@@ -201,6 +208,8 @@ var Operations = []Operation{
 	{Name: OpFeatures, Joining: true, Member: true, Removing: true},
 	{Name: OpFeatureLevel, Member: true},
 	{Name: OpHAWrite, Member: true},
+	{Name: OpLeaseRenew, Member: true},
+	{Name: OpLeaseConfirm, Member: true},
 }
 
 // Allowed reports whether a key of this kind may call the operation. An
