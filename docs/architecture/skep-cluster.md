@@ -39,17 +39,18 @@ built. What was checked on which host is in the
 **Built, Milestone 9 so far (on `main` only, not in a release):**
 [feature level 2](#step-9a-1-feature-level-2-groundwork-adr-0014-amendment-1),
 under which the log also holds each guest's replication setting, what its
-target says of its replica, its daily backup job, and a planned move of the
-guest to its replication target
+target says of its replica, its daily backup job, whether high availability
+is on for it, and a planned move of the guest to its replication target
 ([replication between nodes](#replication-between-nodes-adr-0014-amendment-3)).
 
-**Not built yet:** high availability (step 9c of ADR 0014): fencing, a
-guest's restart on another node after a failure, and `skep-api` doing any of
-that by itself. A guest moves only when an administrator moves it.
+**Not built yet:** the rest of high availability (step 9c of ADR 0014):
+fencing, a guest's restart on another node after a failure, and `skep-api`
+doing any of that by itself. HA can be turned on for a guest, and then only
+holds its start back ([HA for a guest](#ha-for-a-guest-adr-0014-amendment-13)). A guest moves only when an administrator moves it.
 
-`skep-agent` does not talk to `skep-cluster`: it opens neither its socket
-nor its store. `skep-api` does, and hands the agent what it needs (for
-example the maintenance state) in its requests.
+`skep-agent` reads two things from `skep-cluster`'s socket, the node's lease
+and the state of its guests, and never opens its store. Everything else
+(for example the maintenance state) `skep-api` hands it in its requests.
 
 The step sections below describe each step as it was built. Where one names
 something as missing that is listed as built here, this introduction holds.
@@ -1503,7 +1504,8 @@ one keeps working.
 
 Every member of a cluster at feature level 2 holds a lease of 35 s, renewed
 every 5 s. It says: the leader that granted it had a majority behind it
-after this node asked. Nothing starts or stops a guest because of it yet.
+after this node asked. The start of a guest with HA on needs it; nothing
+stops a guest because of it yet.
 
 - **Granting.** The leader answers `lease-renew` after a round of
   `lease-confirm`: new requests to the other voters of the latest Raft
@@ -1533,6 +1535,32 @@ after this node asked. Nothing starts or stops a guest because of it yet.
   Upgraded nodes hold no lease until the leader and a majority of the voters
   run the new build.
 
+## HA for a guest (ADR 0014 amendment 13)
+
+- **`guest.ha`** (`guest_id`, `on`; feature level 2) is written by the owner's
+  `skep-api` through `ha-write`, actor `user:NAME`, or `skep:ha` for an off
+  that settles a change that was cut off. The apply rules are
+  `internal/cluster/clusterstate/guestha.go`; the leader counts the voters
+  before it proposes an on.
+- **The flag.** The agent keeps its own mark in `agent.db` (`guest_ha`,
+  `internal/guestha`). `skep-api` (`internal/hasetting`) sets it before the
+  entry and removes it after the entry, and a round every 30 s settles what
+  was cut off. The agent raises it by itself when a confirmed state shows HA
+  on.
+- **The start rule** (`internal/guestha/start.go`): an HA guest starts only
+  with more than 15 s of lease left and a confirmed state that shows this node
+  as the owner.
+- **The regular look** (`internal/guestha/look.go`), every 10 s: a guest that
+  a confirmed state gives to another node, without a move the agent took part
+  in, gets a row in `guest_elsewhere` and is not started. A guest's absence
+  says nothing.
+- **`ha_unprotected`** (`internal/cluster/service/haprotect.go`): HA is on for
+  a guest of this node, and for 2 minutes no other node could take it over.
+
+A build without `guest.ha` stops at the entry, as at every entry it does not
+know: do not change an HA setting while the nodes run different builds. For
+the user's side see [High availability](../administration/high-availability.md).
+
 ## Replication between nodes (ADR 0014 amendment 3)
 
 `skep-cluster` holds each guest's replication setting and what its target
@@ -1546,17 +1574,20 @@ and moves the stream itself (`internal/replrelay`).
   `peers-read`: the state machine's own answer and `up_to_date`). Only
   while current, the guests this node owns or is the replication target
   of, each with its kind, name, owner, `replication` (target, interval),
-  `replica_ready` and `backup_job` (`{"keep": N}` or null). With `after` set to the last index it waits up to
+  `replica_ready`, `backup_job` (`{"keep": N}` or null) and `ha`
+  (`{"on": true}` or null). With `after` set to the last index it waits up to
   `wait` (at most 5 s) for a change. The index is the **settings index**:
   the index of the last applied entry that changed any guest's settings,
   kept by the state machine outside the replicated state (no snapshot
-  format change); after a restore it is `max(previous + 1, the snapshot's
+  format change). `applied` is the last entry the copy holds, whatever it
+  changed, and `epoch` the cluster's. After a restore the index is `max(previous + 1, the snapshot's
   applied index)`, so a reader never takes a restored state for the one it
   had.
 - **`ha-write`** (`POST /cluster/v1/ha/write`, API account): a body of
   `type`, `op_id`, `actor`, `request_id` and `data`, decoded strictly; no
   origin and no time. Only `guest.replication` and `guest.backup_job`
-  (actor `user:NAME`) and `guest.replica_ready` (actor
+  (actor `user:NAME`), `guest.ha` (the same, or `skep:ha` for an off), the
+  entries of a move, and `guest.replica_ready` (actor
   `skep:replication`; its target is the writing node), version 1. The feature level is checked first: below 2 it
   answers 409 `level` ("the cluster is at feature level 1; raise it to 2
   first"). On the leader the origin is this node; on a member the write

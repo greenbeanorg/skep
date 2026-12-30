@@ -12,8 +12,10 @@ once the guest has stopped on the old node. A move destroys no dataset:
 the only snapshots it destroys are Skep's replication snapshots and, when
 you ask for it, the guest's own snapshots on the old node.
 
-A move is not high availability: it needs both nodes up and the cluster's
-quorum. A node that is down is never treated as dead, and its guests are
+A move is not [high availability](high-availability.md): it needs both nodes
+up and the cluster's quorum. A guest with HA on keeps it through a move; its
+start at the end waits until that node holds a lease ("waiting for this node's
+lease"). A node that is down is never treated as dead, and its guests are
 not started elsewhere.
 
 ## Before you move
@@ -265,6 +267,7 @@ changes; the move then aborts.
 | `moving` | The guest is moving, or its activation is pending. |
 | `busy` | This node runs another move (one at a time per node), or a backup or restore of the guest has not ended. |
 | `maintenance` | One of the two nodes is in maintenance. |
+| `no_watchdog` | High availability is on for the guest, and the target's agent does not accept HA guests: see [High availability](high-availability.md). |
 | `invalid` | The cluster refused the entry; the message says why. |
 
 `activation_refused`:

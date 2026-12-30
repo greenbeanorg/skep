@@ -32,7 +32,8 @@ import (
 //	(iii) an HA guest starts only on its owner;
 //	(iv)  an HA that was turned off, and answered so, does not come back by
 //	      itself;
-//	(v)   a flag is removed only when the state shows HA off.
+//	(v)   a flag is removed only when the state shows HA off;
+//	(vi)  while the state shows HA on, the owner has the flag.
 
 // haNode is HA's part of one node.
 type haNode struct {

@@ -1297,7 +1297,13 @@ func (w *world) check(after string) {
 	}
 	w.mu.Lock()
 	g, _ := w.m.GuestByID(w.guest)
+	s, _ := w.m.GuestSettings(w.guest)
 	w.mu.Unlock()
+	for _, mn := range w.nodes {
+		if here, _ := (modelAgent{mn}).look(w.guest); here && s.HA != nil && g.Owner == mn.n.id && mn.flag() == nil {
+			w.fail("after %s: HA is on and its owner %s has no flag", after, mn.name)
+		}
+	}
 	if _, active := (modelAgent{w.nodes[0]}).look(w.guest); active && g.Owner == w.nodes[1].n.id {
 		w.fail("after %s: the guest is active on its old owner", after)
 	}
