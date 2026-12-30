@@ -552,10 +552,27 @@ func TestEntryOfADeadSkepAPIArrivesLate(t *testing.T) {
 			t.Errorf("a user's off, %s: %+v %v, on=%v flag %q", flag, v, err, w.on, w.flag)
 		}
 	}
-	// This process's own entry of unknown outcome is waited for as well.
+	// Another "on" says nothing about the one before it: refused, it leaves
+	// the mark; applied, the off after it waits all the same.
 	w := newWorld()
-	w.write = func(int, haapi.WriteRequest) error { return haapi.ErrNoAnswer }
+	w.flag, w.late = models.HAFlagPending, time.Hour
+	w.write = func(int, haapi.WriteRequest) error { return &haapi.Error{HTTPStatus: 409, Code: "moving", Message: "moving"} }
+	if _, err := w.api(t).Set(ctx(), "vm", guest, true); err == nil || w.flag != models.HAFlagPending {
+		t.Errorf("a refused on: %v, flag %q", err, w.flag)
+	}
+	w = newWorld()
+	w.on, w.flag, w.late = true, models.HAFlagOn, 100*time.Millisecond
 	s := w.api(t)
+	time.AfterFunc(20*time.Millisecond, func() { arrives(w) })
+	v, err := s.Set(ctx(), "vm", guest, false)
+	time.Sleep(40 * time.Millisecond) // had the off not waited, the on comes now
+	if err != nil || v.On || w.on || w.flag != "" {
+		t.Errorf("an off after a second on: %+v %v, on=%v flag %q", v, err, w.on, w.flag)
+	}
+	// This process's own entry of unknown outcome is waited for as well.
+	w = newWorld()
+	w.write = func(int, haapi.WriteRequest) error { return haapi.ErrNoAnswer }
+	s = w.api(t)
 	s.lateFor = time.Hour
 	if _, err := s.Set(ctx(), "vm", guest, true); err == nil {
 		t.Fatal("on without an answer")

@@ -228,12 +228,17 @@ func (a modelAgent) SetHA(ctx context.Context, req models.HATask) (models.Task, 
 		return models.Task{}, err
 	}
 	had := mn.flag() != nil
-	w.mu.Lock()
-	s, _ := w.m.GuestSettings(w.guest)
-	w.mu.Unlock()
+	on := func() bool {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		s, _ := w.m.GuestSettings(w.guest)
+		return s.HA != nil
+	}
+	before := on()
 	_, err := mn.ha.svc.RunSet(context.Background(), tasks.Task{Type: models.TaskGuestHASet, Payload: payload}, quiet{})
 	w.note("%s guest.ha.set %s: %v", mn.name, req.Form, err)
-	if req.Form == models.HAFormOff && err == nil && had && s.HA != nil {
+	// An off may have been applied while the task asked.
+	if req.Form == models.HAFormOff && err == nil && had && before && on() {
 		w.fail("%s removed the flag of a guest with HA on", mn.name)
 	}
 	done := a.finish(models.TaskGuestHASet, err, nil)

@@ -5149,8 +5149,9 @@ included, until the last failover entry of its guests is committed: a duty of
 - **An on may reach the leader after an off that was sent later.** A leader
   reads a request for up to 30 s after the connection, also when its sender
   has gone, and the operation ID of a refused entry is not remembered. So no
-  flag of a guest with HA off goes, by a round or by a user's off, in the
-  first 30 s of a `skep-api`, or within 30 s of an on of unknown outcome. And
+  flag goes, by a round, a refused on or a user's off, in the first 30 s of a
+  `skep-api`, or within 30 s of an on of unknown outcome; a user's off waits
+  for that. And
   a request whose caller has gone while the connection was made is not sent.
   This is stricter than decided (D16: the off entry alone; D5: a refusal at
   apply is final).

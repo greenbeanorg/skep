@@ -63,7 +63,8 @@ the **mark** on the host. The mark is the host's own note that the guest is
 under HA. It is set before HA is turned on in the cluster and removed after it
 is turned off, so for a moment the two can differ. If a change was interrupted,
 Skep settles it by itself within about a minute: a change that was cut
-off ends with HA off, unless the cluster had already taken it.
+off ends with HA off, unless the cluster had already taken it. For the same
+reason `ha off` may take half a minute just after `skep-api` was started.
 
 The API's routes are `GET` and `PUT /api/v1/vms/{id}/ha` and
 `/api/v1/containers/{id}/ha`. A change that takes long is answered `503

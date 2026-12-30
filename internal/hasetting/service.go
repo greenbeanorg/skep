@@ -344,7 +344,7 @@ func (s *Service) on(ctx context.Context, kind, guestID string) (models.HAView, 
 	}
 	res, final, err := s.write(ctx, op, userActor(ctx), guestID, true)
 	if err != nil {
-		if final {
+		if final && s.quiet(guestID) <= 0 {
 			// Refused: nothing comes any more, and the flag goes.
 			if terr := s.task(ctx, models.HATask{Kind: kind, GuestID: guestID, Form: models.HAFormOff}); terr != nil {
 				s.log.Warn("ha: refused, and the host's mark is still there; it is removed later", "guest_id", guestID, "error", terr)
@@ -410,10 +410,10 @@ func (s *Service) off(ctx context.Context, kind, guestID string) (models.HAView,
 		v.Outcome = OutcomeUnchanged
 		return v, nil
 	}
-	if !g.HighlyAvailable() {
-		// An entry that turns it on may still come: it is waited for, and
-		// the off is written after it all the same (D16).
-		if err := s.sleepFor(ctx, s.quiet(guestID)); err != nil {
+	if q := s.quiet(guestID); q > 0 {
+		// An entry that turns it on may still come, whatever the state shows
+		// now: it is waited for, and the off is written after it (D16).
+		if err := s.sleepFor(ctx, q); err != nil {
 			return models.HAView{}, notWritten("skep-api is stopping")
 		}
 		if _, g, err = s.read(ctx, kind, guestID); err != nil {
