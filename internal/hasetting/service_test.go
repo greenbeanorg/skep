@@ -556,7 +556,9 @@ func TestEntryOfADeadSkepAPIArrivesLate(t *testing.T) {
 	// the mark; applied, the off after it waits all the same.
 	w := newWorld()
 	w.flag, w.late = models.HAFlagPending, time.Hour
-	w.write = func(int, haapi.WriteRequest) error { return &haapi.Error{HTTPStatus: 409, Code: "moving", Message: "moving"} }
+	w.write = func(int, haapi.WriteRequest) error {
+		return &haapi.Error{HTTPStatus: 409, Code: "moving", Message: "moving"}
+	}
 	if _, err := w.api(t).Set(ctx(), "vm", guest, true); err == nil || w.flag != models.HAFlagPending {
 		t.Errorf("a refused on: %v, flag %q", err, w.flag)
 	}
