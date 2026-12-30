@@ -193,9 +193,9 @@ var ErrCannotSay = errors.New("the node cannot say now whether it accepts this k
 	"its join was refused, or the key is over its connection limit)")
 
 // confirmAccepted reads the listener's accepted marker. Until it has come,
-// nothing is sent.
-func confirmAccepted(tc *tls.Conn, timeout time.Duration) error {
-	_ = tc.SetReadDeadline(time.Now().Add(timeout))
+// nothing is sent. The caller has set the connection's deadline: the
+// connection, the handshake and this byte share one.
+func confirmAccepted(tc *tls.Conn) error {
 	var b [1]byte
 	if _, err := io.ReadFull(tc, b[:]); err != nil {
 		return err
@@ -206,7 +206,6 @@ func confirmAccepted(tc *tls.Conn, timeout time.Duration) error {
 	if b[0] != acceptedMarker {
 		return fmt.Errorf("unexpected first byte %#x from the listener", b[0])
 	}
-	_ = tc.SetReadDeadline(time.Time{})
 	return nil
 }
 

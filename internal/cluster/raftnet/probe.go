@@ -81,20 +81,22 @@ func ProbeKey(address, serverPin string, cert func() *tls.Certificate, timeout t
 
 // ProbeKeyPins is ProbeKey for a node whose key may have any of pins.
 func ProbeKeyPins(address string, serverPins []string, cert func() *tls.Certificate, timeout time.Duration) (string, error) {
-	d := net.Dialer{Timeout: timeout}
+	// One deadline, as dialPins has.
+	deadline := time.Now().Add(timeout)
+	d := net.Dialer{Deadline: deadline}
 	raw, err := d.Dial("tcp", address)
 	if err != nil {
 		return ProbeNoAnswer, err
 	}
 	tc := tls.Client(raw, ClientTLSConfigPins(serverPins, cert, nil))
 	defer tc.Close()
-	_ = tc.SetDeadline(time.Now().Add(timeout))
+	_ = tc.SetDeadline(deadline)
 	if err := tc.Handshake(); err != nil {
 		// The server's key is not the expected one, or the connection
 		// failed: not an answer from that node.
 		return ProbeNoAnswer, err
 	}
-	if err := confirmAccepted(tc, timeout); err != nil {
+	if err := confirmAccepted(tc); err != nil {
 		var ne net.Error
 		switch {
 		case errors.Is(err, ErrCannotSay):
