@@ -69,7 +69,7 @@ func (s *Service) runCancel(ctx context.Context, t tasks.Task, _ tasks.Reporter)
 			map[string]any{"state": row.State})
 	}
 	// The agent's own look: the move must be over (amendment 12, D11).
-	if err := s.look(ctx, row.ClusterID, mayCancel(row.GuestID, row.MoveID)); err != nil {
+	if _, err := s.look(ctx, row.ClusterID, mayCancel(row.GuestID, row.MoveID)); err != nil {
 		return nil, err
 	}
 	// Read before the row goes: a cancel that fails here is asked again.
@@ -145,7 +145,7 @@ func (s *Service) runToReplica(ctx context.Context, t tasks.Task, _ tasks.Report
 	// The agent's own look: another node must own the guest (amendment 12,
 	// D11); also before a converting row is finished, as the sweep does.
 	if row.State == models.MoveLeaving || row.State == models.MoveConverting {
-		if err := s.look(ctx, row.ClusterID, mayConvert(row.GuestID)); err != nil {
+		if _, err := s.look(ctx, row.ClusterID, mayConvert(row.GuestID)); err != nil {
 			return nil, err
 		}
 	}

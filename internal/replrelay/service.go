@@ -31,6 +31,8 @@ type Agent interface {
 	DialReceive(ctx context.Context, guestID string) (*websocket.Conn, error)
 	// CheckActivation is a planned move's check on the target (D18).
 	CheckActivation(ctx context.Context, guestID, base string) (models.MoveCheck, error)
+	// HAGuests is the agent's HA flags, and whether it accepts HA.
+	HAGuests(ctx context.Context) (models.AgentHA, error)
 }
 
 // HA is skep-cluster's ha-read and ha-write: haapi.Client.

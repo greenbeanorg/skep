@@ -62,8 +62,13 @@ func (s *Service) Replica(ctx context.Context, origin, envelope, guestID string)
 	if err != nil {
 		return models.TargetReplica{}, err
 	}
-	return models.TargetReplica{GuestID: guestID, State: r.State, Base: r.Base, ReceivedAt: r.ReceivedAt, Bytes: r.Bytes,
-		MissingBridges: nonNil(r.MissingBridges)}, nil
+	out := models.TargetReplica{GuestID: guestID, State: r.State, Base: r.Base, ReceivedAt: r.ReceivedAt, Bytes: r.Bytes,
+		MissingBridges: nonNil(r.MissingBridges)}
+	// Not known counts as not allowed.
+	if a, err := s.o.Agent.HAGuests(replicationCaller(ctx, origin, envelope)); err == nil {
+		out.HAAllowed = a.AllowWithoutWatchdog
+	}
+	return out, nil
 }
 
 func nonNil(s []string) []string {

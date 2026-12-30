@@ -97,13 +97,39 @@ func maintenanceEngine(t *testing.T, db *sql.DB, start bool) (*drainFixture, *br
 // V8: the list, named; the housekeeping names are their packages' own.
 func TestMaintenanceAllowedList(t *testing.T) {
 	want := []string{"vm.stop", "vm.force_stop", "container.stop", "guest.leave.cancel", "guest.activate", "guest.to_replica",
-		agent.TaskDiscoveryRefresh + " (system)", retention.TaskType + " (system)"}
+		"guest.ha.set", "guest.ha.clear", agent.TaskDiscoveryRefresh + " (system)", retention.TaskType + " (system)"}
 	if got := tasks.MaintenanceAllowed(); !slices.Equal(got, want) {
 		t.Fatalf("%v, want %v", got, want)
 	}
 	if models.TaskVMStop != "vm.stop" || models.TaskVMForceStop != "vm.force_stop" || models.TaskContainerStop != "container.stop" ||
 		agent.TaskDiscoveryRefresh != "discovery.refresh" || retention.TaskType != "maintenance.retention" {
 		t.Fatal("a type was renamed")
+	}
+}
+
+// ADR 0014 amendment 13: in maintenance HA can be turned off and not on.
+func TestMaintenanceRefusesHAOn(t *testing.T) {
+	ctx := context.Background()
+	db := openDB(t, filepath.Join(t.TempDir(), "agent.db"))
+	d, _ := maintenanceEngine(t, db, false)
+	if err := d.engine.Register(tasks.Definition{Type: models.TaskGuestHASet, Timeout: time.Minute,
+		Run: func(context.Context, tasks.Task, tasks.Reporter) (any, error) { return nil, nil }}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.engine.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.engine.Shutdown(ctx) }()
+	andy := models.TaskActor{ID: "u-1", Name: "andy"}
+	if _, err := d.engine.SetMaintenance(ctx, true, tasks.DrainActor{Actor: andy}); err != nil {
+		t.Fatal(err)
+	}
+	for form, ok := range map[string]bool{models.HAFormPending: false, models.HAFormOff: true} {
+		_, _, err := d.engine.Submit(ctx, tasks.Request{Type: models.TaskGuestHASet, ResourceType: "vm", ResourceID: "g-" + form, Actor: andy,
+			Payload: []byte(`{"form":"` + form + `"}`)})
+		if (err == nil) != ok {
+			t.Errorf("%s: %v", form, err)
+		}
 	}
 }
 

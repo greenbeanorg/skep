@@ -475,6 +475,9 @@ func (s *Service) deletableVM(ctx context.Context, id string) (models.VM, error)
 	if err != nil {
 		return models.VM{}, err
 	}
+	if err := s.ha.NotOn(ctx, vm.ID, "it is deleted"); err != nil {
+		return models.VM{}, err
+	}
 	clones, err := s.snaps.ResourceClones(ctx, models.VMResource, vm.ID)
 	if err != nil {
 		return models.VM{}, err

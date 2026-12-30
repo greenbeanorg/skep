@@ -64,13 +64,13 @@ func newAuditRig(t *testing.T) *auditRig {
 	t.Cleanup(fake.Close)
 	engine, err := tasks.New(tasks.Options{Store: database.NewTaskStore(db), Audit: database.NewAuditLog(db), NodeID: node, Logger: quiet})
 	must(err)
-	vms, err := vm.New(vm.Options{NodeID: node, Store: database.NewVMStore(db), Snapshots: database.NewSnapshotStore(db), Engine: engine,
+	vms, err := vm.New(vm.Options{HA: noHA{}, NodeID: node, Store: database.NewVMStore(db), Snapshots: database.NewSnapshotStore(db), Engine: engine,
 		Host: fake.Ops(), Logger: quiet, Hypervisor: bhyve.New(bhyve.Options{Host: fake.Ops(), HostMemoryReserveBytes: 1 << 30, Logger: quiet})})
 	must(err)
 	tpls, err := templates.New(templates.Options{NodeID: node, Store: database.NewTemplateStore(db), Engine: engine, Host: fake.Ops(),
 		Packages: []string{"FreeBSD-set-minimal"}, Logger: quiet})
 	must(err)
-	cts, err := containers.New(containers.Options{NodeID: node, Store: database.NewContainerStore(db), Templates: database.NewTemplateStore(db),
+	cts, err := containers.New(containers.Options{HA: noHA{}, NodeID: node, Store: database.NewContainerStore(db), Templates: database.NewTemplateStore(db),
 		Snapshots: database.NewSnapshotStore(db), MaxSnapshots: 10, Engine: engine, Host: fake.Ops(), Logger: quiet, PhysicalMemory: 16 << 30})
 	must(err)
 	for _, def := range append(append(vms.Definitions(), tpls.Definitions()...), cts.Definitions()...) {
@@ -217,3 +217,10 @@ func TestForwardedSubmissionsAreRecorded(t *testing.T) {
 		t.Errorf("%d requested entries without the origin node and the envelope (%v)", n, err)
 	}
 }
+
+// noHA is the HA rule without an HA guest.
+type noHA struct{}
+
+func (noHA) AtSubmit(context.Context, string) error      { return nil }
+func (noHA) BeforeStart(context.Context, string) error   { return nil }
+func (noHA) NotOn(context.Context, string, string) error { return nil }

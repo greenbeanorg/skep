@@ -83,6 +83,8 @@ func (f *fakeHA) takeWrites() []haapi.WriteRequest {
 }
 
 type fakeAgent struct {
+	haState  models.AgentHA
+	haErr    error
 	mu       sync.Mutex
 	calls    []string
 	callers  []agentproto.Caller
@@ -211,6 +213,11 @@ func (f *fakeAgent) DialSend(ctx context.Context, taskID string) (*websocket.Con
 func (f *fakeAgent) CheckActivation(ctx context.Context, id, base string) (models.MoveCheck, error) {
 	f.rec(ctx, "CheckActivation")
 	return models.MoveCheck{GuestID: id}, nil
+}
+func (f *fakeAgent) HAGuests(context.Context) (models.AgentHA, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.haState, f.haErr
 }
 func (f *fakeAgent) DialReceive(ctx context.Context, id string) (*websocket.Conn, error) {
 	f.rec(ctx, "DialReceive")

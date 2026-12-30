@@ -235,6 +235,7 @@ func TestRestoreOverRefusals(t *testing.T) {
 		reason string
 	}{
 		{"running", func(o *overRig) { o.running[vmA] = true }, nil, models.CodeRestoreRefused, models.ReasonRunning},
+		{"HA is on", func(o *overRig) { o.haOn = true }, nil, models.CodeHAOn, ""},
 		{"not found", func(o *overRig) { delete(o.guests.vms, vmA) }, nil, models.CodeRestoreRefused, models.ReasonNotFound},
 		{"has clones (rows)", func(o *overRig) {
 			o.inTx(func(tx *sql.Tx) error {

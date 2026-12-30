@@ -635,6 +635,14 @@ func (u *Upgrader) finish(nctx context.Context, want, dir string, agentAnswered 
 			case models.CheckSetAside:
 				u.printf("  agent health: degraded by the set-aside check: accepted; set-aside copies wait to be discarded "+
 					"(skepctl ha set-aside list --node %s)\n", u.nodeName())
+			case models.CheckHAWatchdog:
+				u.printf("  agent health: degraded by the ha_watchdog check: accepted; ha.allow_without_watchdog is on, which is unsafe\n")
+			case models.CheckGuestElsewhere:
+				u.printf("  agent health: degraded by the guest_elsewhere check: accepted; the cluster gives a guest of this host to " +
+					"another node (\"skep-agent ha show\" names it)\n")
+			case models.CheckHAFlag:
+				u.printf("  agent health: degraded by the ha_flag check: accepted; a guest is still marked as highly available here " +
+					"(\"skep-agent ha show\", and the node's health says what to do)\n")
 			}
 		}
 	default:

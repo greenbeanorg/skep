@@ -109,6 +109,9 @@ type Config struct {
 	// Backup names this node's backup directory (ADR 0014 B12, B17.9).
 	// Read from the file only.
 	Backup BackupConfig `json:"backup"`
+	// HA is read from the file only: it weakens a safety property of the
+	// node, so nothing in the API changes it.
+	HA HAConfig `json:"ha,omitzero"`
 	// ClusterSocket is skep-cluster's local socket, for a host where it was
 	// moved; empty, as it is on every other host, means
 	// DefaultClusterSocket. The agent reads the node's lease and the

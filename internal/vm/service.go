@@ -56,9 +56,20 @@ type Options struct {
 	Console ConsoleTracker
 	// Replication ends a running replication first (optional).
 	Replication ReplicationGuard
-	Logger      *slog.Logger
+	// HA judges every start, restart and delete. Required.
+	HA     HARule
+	Logger *slog.Logger
 	// Now defaults to time.Now. Tests replace it.
 	Now func() time.Time
+}
+
+// HARule is the agent's rule of high availability (*guestha.Service, ADR
+// 0014 amendment 13). AtSubmit and BeforeStart judge a start or a restart;
+// NotOn refuses what is not possible while HA is on for the guest.
+type HARule interface {
+	AtSubmit(ctx context.Context, guestID string) error
+	BeforeStart(ctx context.Context, guestID string) error
+	NotOn(ctx context.Context, guestID, what string) error
 }
 
 // ConsoleTracker keeps the consoles of the running VMs open.
@@ -68,6 +79,7 @@ type ConsoleTracker interface {
 
 // Service implements the VM and storage operations of the internal API.
 type Service struct {
+	ha          HARule
 	replication ReplicationGuard
 	console     ConsoleTracker
 	nodeID      string
@@ -85,8 +97,8 @@ type Service struct {
 // New returns a Service. Register its task definitions with the engine
 // (Definitions) before the engine starts.
 func New(opts Options) (*Service, error) {
-	if opts.NodeID == "" || opts.Store == nil || opts.Snapshots == nil || opts.Engine == nil || opts.Hypervisor == nil {
-		return nil, errors.New("vm: a node ID, the VM and snapshot stores, a task engine, and a hypervisor are required")
+	if opts.NodeID == "" || opts.Store == nil || opts.Snapshots == nil || opts.Engine == nil || opts.Hypervisor == nil || opts.HA == nil {
+		return nil, errors.New("vm: a node ID, the VM and snapshot stores, a task engine, a hypervisor, and the HA rule are required")
 	}
 	if opts.MaxSnapshots <= 0 {
 		opts.MaxSnapshots = models.DefaultMaxSnapshotsPerResource
@@ -100,7 +112,7 @@ func New(opts Options) (*Service, error) {
 	return &Service{
 		nodeID: opts.NodeID, store: opts.Store, engine: opts.Engine, hv: opts.Hypervisor,
 		host: opts.Host, log: opts.Logger, now: opts.Now, console: opts.Console,
-		snaps: opts.Snapshots, maxSnapshots: opts.MaxSnapshots, replication: opts.Replication,
+		snaps: opts.Snapshots, maxSnapshots: opts.MaxSnapshots, replication: opts.Replication, ha: opts.HA,
 	}, nil
 }
 

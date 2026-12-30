@@ -560,6 +560,9 @@ func (s *Service) runSnapshotDelete(ctx context.Context, task tasks.Task, report
 // checkDeletable refuses to delete a jail a linked clone depends on, and a
 // clone a container.clone task is still making.
 func (s *Service) checkDeletable(ctx context.Context, c models.Container) error {
+	if err := s.ha.NotOn(ctx, c.ID, "it is deleted"); err != nil {
+		return err
+	}
 	clones, err := s.snaps.ResourceClones(ctx, models.ContainerResource, c.ID)
 	if err != nil {
 		return err

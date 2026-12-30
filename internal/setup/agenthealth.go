@@ -44,9 +44,16 @@ func (h AgentHealth) DegradedOnlyByAcceptedChecks() bool {
 // leaves an upgrade complete: maintenance mode stays across it (D19 of
 // step 8f-2), a backup directory that fails its check refuses only the
 // node's backups and restores (ADR 0014 amendment 5), and set-aside
-// copies wait for an administrator's discard (amendment 6, D16).
+// copies wait for an administrator's discard (amendment 6, D16). The three
+// checks of HA (amendment 13) name a setting, a guest that stays stopped,
+// and a mark that waits for root; an upgrade changes none of them.
 func acceptedCheck(name string) bool {
-	return name == models.CheckMaintenance || name == models.CheckBackup || name == models.CheckSetAside
+	switch name {
+	case models.CheckMaintenance, models.CheckBackup, models.CheckSetAside,
+		models.CheckHAWatchdog, models.CheckGuestElsewhere, models.CheckHAFlag:
+		return true
+	}
+	return false
 }
 
 // Health implements Agent.

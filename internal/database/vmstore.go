@@ -551,13 +551,17 @@ func (s *VMStore) Update(ctx context.Context, id string, c VMChange, at time.Tim
 // Delete removes a VM with its disks, NICs, and volume rows. A VM that is
 // already gone is not an error.
 func (s *VMStore) Delete(ctx context.Context, id string) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error { return deleteVM(ctx, tx, id) })
+	return s.inTx(ctx, func(tx *sql.Tx) error { return s.DeleteTx(ctx, tx, id) })
 }
 
 // DeleteTx deletes a VM's rows in tx, as Delete does (a move's last
-// transaction on the old owner).
+// transaction on the old owner), and with them its HA flag and finding,
+// which a restore over (ReplaceTx) keeps.
 func (s *VMStore) DeleteTx(ctx context.Context, tx *sql.Tx, id string) error {
-	return deleteVM(ctx, tx, id)
+	if err := deleteVM(ctx, tx, id); err != nil {
+		return err
+	}
+	return deleteHATx(ctx, tx, id)
 }
 
 // ProvisionTx marks a VM provisioned in tx (a move's activation).

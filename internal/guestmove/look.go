@@ -40,28 +40,14 @@ const waitingForCluster = "waiting for the cluster's state"
 // usable says why an answer proves nothing, "" when it does. cluster is
 // the cluster of a leaving or converting row, "" for a row without one.
 func usable(a haapi.Answer, node, cluster string) string {
-	switch {
-	case a.NodeID != node:
-		return "the answer is of another node"
-	case a.Removed:
-		return "this node was removed from its cluster"
-	case a.Joining:
-		return "this node is joining a cluster"
-	case a.Stalled:
-		return "the node's cluster state machine is stopped"
-	case !a.Confirmed || !a.Current:
-		return "the node's state is not confirmed: it holds no lease, or has not caught up"
-	case cluster != "" && a.ClusterID != cluster:
-		return "the node is in another cluster than the move's"
-	}
-	return ""
+	return a.Unusable(node, cluster)
 }
 
 // look asks the cluster until check can judge a confirmed answer, every
 // second for lookFor at the most. check answers nil to go on, or the
-// refusal; its word is final. Without such an answer nothing is known, and
+// refusal; its word is final, and look returns the answer it judged. Without such an answer nothing is known, and
 // the refusal is cluster_state_unknown.
-func (s *Service) look(ctx context.Context, cluster string, check func(haapi.Answer) error) error {
+func (s *Service) look(ctx context.Context, cluster string, check func(haapi.Answer) error) (haapi.Answer, error) {
 	limit, cancel := context.WithTimeout(ctx, s.lookFor)
 	defer cancel()
 	why := ""
@@ -69,7 +55,7 @@ func (s *Service) look(ctx context.Context, cluster string, check func(haapi.Ans
 		a, err := s.o.Cluster.Read(limit)
 		if err == nil {
 			if w := usable(a, s.o.NodeID, cluster); w == "" {
-				return check(a)
+				return a, check(a)
 			} else {
 				why = w
 			}
@@ -81,9 +67,9 @@ func (s *Service) look(ctx context.Context, cluster string, check func(haapi.Ans
 		case <-limit.Done():
 			t.Stop()
 			if err := ctx.Err(); err != nil {
-				return err
+				return haapi.Answer{}, err
 			}
-			return models.ClusterStateUnknown(why)
+			return haapi.Answer{}, models.ClusterStateUnknown(why)
 		case <-t.C:
 		}
 	}

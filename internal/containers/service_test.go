@@ -30,6 +30,7 @@ import (
 // engine, the template service, and the fake host, with two built
 // templates: one with sshd and one without.
 type fixture struct {
+	ha       *fakeHA
 	t        *testing.T
 	db       *sql.DB
 	fake     *hostfake.Fake
@@ -76,7 +77,8 @@ func newFixture(t *testing.T, tweaks ...func(*Options)) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts := Options{NodeID: nodeID, Store: database.NewContainerStore(db), Templates: database.NewTemplateStore(db),
+	rule := &fakeHA{}
+	opts := Options{HA: rule, NodeID: nodeID, Store: database.NewContainerStore(db), Templates: database.NewTemplateStore(db),
 		Snapshots: database.NewSnapshotStore(db), MaxSnapshots: 4, Engine: engine, Host: fake.Ops(), Logger: quiet,
 		PhysicalMemory: 16 << 30}
 	for _, tweak := range tweaks {
@@ -99,7 +101,7 @@ func newFixture(t *testing.T, tweaks ...func(*Options)) *fixture {
 		defer cancel()
 		_ = engine.Shutdown(sctx)
 	})
-	f := &fixture{t: t, db: db, fake: fake, engine: engine, svc: svc,
+	f := &fixture{ha: rule, t: t, db: db, fake: fake, engine: engine, svc: svc,
 		sub: Submission{Actor: models.TaskActor{ID: "u-1", Name: "andy"}, PeerUID: 1001, RequestID: "req-1", SourceIP: "192.0.2.7"}}
 	build := func(s *templates.Service, name string) string {
 		created, err := s.CreateTemplate(ctx, models.TemplateCreate{Name: name, Pool: "devpool", Source: "pkgbase"},

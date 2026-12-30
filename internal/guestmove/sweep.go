@@ -109,7 +109,7 @@ func (s *Service) finishRow(ctx context.Context, r database.MoveRow, state haapi
 			return err
 		}
 	}
-	return s.settle(ctx, r.GuestID, r.State)
+	return s.settle(ctx, r.GuestID, r.State, state)
 }
 
 // due says whether a sweep looks at a guest's row: every row, or only one
@@ -139,10 +139,11 @@ func (s *Service) setWaiting(id string, state haapi.Answer, readErr error, clust
 	return !was
 }
 
-func (s *Service) settle(ctx context.Context, guestID, state string) error {
+// settle finishes a row; seen is the answer it was judged by.
+func (s *Service) settle(ctx context.Context, guestID, state string, seen haapi.Answer) error {
 	switch state {
 	case models.MoveActivating:
-		_, err := s.activate(ctx, guestID)
+		_, err := s.activate(ctx, guestID, seen)
 		return err
 	case models.MoveConverting:
 		_, err := s.convert(ctx, guestID)

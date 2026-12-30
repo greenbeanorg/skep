@@ -11,15 +11,19 @@ import (
 	"github.com/greenbeanorg/skep/pkg/models"
 )
 
+// ruleSlack is the time a start may wait for the HA rule's look at the
+// cluster's state (guestha.AskFor).
+const ruleSlack = 15 * time.Second
+
 // actionDefinitions are the power tasks of ADR 0009 decision 9. None of
 // them can be cancelled while it runs: a half-started VM is the user's to
 // look at, not something a cancel should leave behind.
 func (s *Service) actionDefinitions() []tasks.Definition {
 	return []tasks.Definition{
-		{Type: models.TaskVMStart, Timeout: 2 * time.Minute, Run: s.runStart},
+		{Type: models.TaskVMStart, Timeout: 2*time.Minute + ruleSlack, Run: s.runStart},
 		{Type: models.TaskVMStop, Timeout: 5 * time.Minute, Run: s.runStop},
 		{Type: models.TaskVMForceStop, Timeout: time.Minute, Run: s.runForceStop},
-		{Type: models.TaskVMRestart, Timeout: 7 * time.Minute, Run: s.runRestart},
+		{Type: models.TaskVMRestart, Timeout: 7*time.Minute + 2*ruleSlack, Run: s.runRestart},
 	}
 }
 
@@ -74,11 +78,21 @@ func (s *Service) Action(ctx context.Context, id string, act models.VMAction, su
 	if err := s.checkAction(ctx, id, taskType); err != nil {
 		return models.Task{}, s.refuse(ctx, req, err)
 	}
+	if starts(taskType) {
+		if err := s.ha.AtSubmit(ctx, id); err != nil {
+			return models.Task{}, s.refuse(ctx, req, err)
+		}
+	}
 	task, _, err := s.engine.Submit(ctx, req)
 	if err != nil {
 		return models.Task{}, err
 	}
 	return task.Public(), nil
+}
+
+// starts says whether a power task starts the VM.
+func starts(taskType string) bool {
+	return taskType == models.TaskVMStart || taskType == models.TaskVMRestart
 }
 
 // checkAction refuses an action the VM's state or the host does not
@@ -192,6 +206,13 @@ func (s *Service) actionTask(ctx context.Context, task tasks.Task, desired strin
 	if err := s.checkAction(ctx, task.ResourceID, task.Type); err != nil {
 		return nil, failure(err)
 	}
+	// Before anything is written or stopped: a refused restart leaves the
+	// VM running (ADR 0014 amendment 13).
+	if starts(task.Type) {
+		if err := s.ha.BeforeStart(ctx, task.ResourceID); err != nil {
+			return nil, failure(err)
+		}
+	}
 	vm, err := s.store.Get(ctx, task.ResourceID)
 	if err != nil {
 		return nil, err
@@ -241,6 +262,11 @@ func (s *Service) runRestart(ctx context.Context, task tasks.Task, report tasks.
 			return err
 		}
 		if err := s.checkMemory(ctx, vm); err != nil {
+			return err
+		}
+		// A stop can take minutes: the rule once more. Refused here, the VM
+		// is down with desired_state running.
+		if err := s.ha.BeforeStart(ctx, vm.ID); err != nil {
 			return err
 		}
 		report.Progress("starting the runner", nil)

@@ -96,7 +96,7 @@ func callAs(h http.Handler, method, path string, peer *peercred.Cred, body strin
 // The table, pinned: a change to who may call the drain fails here and
 // must be made on purpose. Every other operation is open to both.
 func TestAgentOperationTable(t *testing.T) {
-	rootOnly := map[string]bool{"drain-set": true, "drain-clear": true}
+	rootOnly := map[string]bool{"drain-set": true, "drain-clear": true, "ha-clear": true}
 	// No root override of the maintenance mode (step 8f-2, D16).
 	apiOnly := map[string]bool{"maintenance-set": true}
 	seen := map[string]bool{}
@@ -117,9 +117,11 @@ func TestAgentOperationTable(t *testing.T) {
 	// operations (amendment 6), and the backup status read (step 9a-3c,
 	// D9), root and API both, and a move's four tasks, its two checks and
 	// its rows (ADR 0014 amendment 9, D11), root and API both, and the
-	// agent's lease (amendment 12, D10), root and API both.
-	if len(internalapi.Operations) != 70 {
-		t.Errorf("%d operations; the reviewed table has 70", len(internalapi.Operations))
+	// agent's lease (amendment 12, D10), root and API both, and the HA flags'
+	// read and guest.ha.set (amendment 13), root and API both, and
+	// guest.ha.clear, root alone.
+	if len(internalapi.Operations) != 73 {
+		t.Errorf("%d operations; the reviewed table has 73", len(internalapi.Operations))
 	}
 }
 

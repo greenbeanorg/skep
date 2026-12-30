@@ -173,6 +173,27 @@ type ActivatedData struct {
 	MoveID  string `json:"move_id"`
 }
 
+// Unusable says why an answer proves nothing about who owns a guest, ""
+// when it does (ADR 0014 amendment 12, D11): only a confirmed answer of
+// this node counts. cluster is the cluster it must be of, "" for any.
+func (a Answer) Unusable(node, cluster string) string {
+	switch {
+	case a.NodeID != node:
+		return "the answer is of another node"
+	case a.Removed:
+		return "this node was removed from its cluster"
+	case a.Joining:
+		return "this node is joining a cluster"
+	case a.Stalled:
+		return "the node's cluster state machine is stopped"
+	case !a.Confirmed || !a.Current:
+		return "the node's state is not confirmed: it holds no lease, or has not caught up"
+	case cluster != "" && a.ClusterID != cluster:
+		return "the node is in another cluster than the one expected"
+	}
+	return ""
+}
+
 // HAData is the data of a guest.ha write.
 type HAData struct {
 	GuestID string `json:"guest_id"`

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/greenbeanorg/skep/internal/cluster/haapi"
 	"github.com/greenbeanorg/skep/internal/containers"
 	"github.com/greenbeanorg/skep/internal/database"
 	"github.com/greenbeanorg/skep/internal/hostops"
@@ -56,7 +57,8 @@ func (s *Service) runActivate(ctx context.Context, t tasks.Task, _ tasks.Reporte
 	}
 	// The agent's own look, before the row is written and again before a
 	// row that is there is finished (amendment 12, D11).
-	if err := s.look(ctx, "", mayActivate(req.GuestID, req.MoveID, req.Base)); err != nil {
+	seen, err := s.look(ctx, "", mayActivate(req.GuestID, req.MoveID, req.Base))
+	if err != nil {
 		return nil, err
 	}
 	if !ok {
@@ -64,7 +66,7 @@ func (s *Service) runActivate(ctx context.Context, t tasks.Task, _ tasks.Reporte
 			return nil, err
 		}
 	}
-	rows, err := s.activate(ctx, req.GuestID)
+	rows, err := s.activate(ctx, req.GuestID, seen)
 	if err != nil {
 		return nil, err
 	}
@@ -157,8 +159,9 @@ func (s *Service) buildRows(def replication.Definition) (newRows, error) {
 }
 
 // activate is D16 steps 3 to 6 from an activating row, each safe to
-// repeat.
-func (s *Service) activate(ctx context.Context, guestID string) (newRows, error) {
+// repeat. seen is the confirmed answer the activation was judged by: with
+// HA on in it the guest gets its HA flag with its rows (amendment 13).
+func (s *Service) activate(ctx context.Context, guestID string, seen haapi.Answer) (newRows, error) {
 	var rows newRows
 	row, ok, err := s.o.Store.Get(ctx, guestID)
 	if err != nil {
@@ -212,6 +215,10 @@ func (s *Service) activate(ctx context.Context, guestID string) (newRows, error)
 				return err
 			}
 		} else if err := s.o.Rows.InsertContainer(ctx, tx, *rows.Container); err != nil {
+			return err
+		}
+		g, _ := seen.Find(guestID)
+		if err := database.ArriveTx(ctx, tx, guestID, row.Kind, seen.ClusterID, g.HighlyAvailable(), s.o.Now()); err != nil {
 			return err
 		}
 		return database.DeleteReplicaTx(ctx, tx, guestID)

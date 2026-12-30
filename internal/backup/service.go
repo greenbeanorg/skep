@@ -86,9 +86,12 @@ type Options struct {
 	// over is refused.
 	SetAsides SetAsideRows
 	Snapshots SnapshotRows
-	Guard     func(ctx context.Context, guestID string, actor models.TaskActor) (release func(), err error)
-	Active    func(ctx context.Context, kind, id string) (running bool, state string, err error)
-	History   replication.History
+	// HAOn refuses a restore over the original while HA is on for the guest
+	// (ADR 0014 amendment 13). Without it a restore over is refused.
+	HAOn    func(ctx context.Context, guestID, what string) error
+	Guard   func(ctx context.Context, guestID string, actor models.TaskActor) (release func(), err error)
+	Active  func(ctx context.Context, kind, id string) (running bool, state string, err error)
+	History replication.History
 	// SettleEvery is how often CheckLoop settles the pending set-aside
 	// rows (review fix F1); zero is SettleEvery.
 	SettleEvery time.Duration

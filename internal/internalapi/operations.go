@@ -45,6 +45,7 @@ const (
 	partBackups    = "backup"
 	partMoves      = "moves"
 	partHA         = "ha"
+	partHAGuests   = "ha-guests"
 )
 
 // Operations is the whole internal API. Every route is registered from
@@ -145,6 +146,12 @@ var Operations = []Operation{
 
 	// The agent's own view of its node's lease (ADR 0014 amendment 12).
 	{"ha", http.MethodGet, "/ha", true, true, partHA},
+
+	// The agent's HA flags and findings (amendment 13). Only root clears a
+	// flag that the cluster can no longer say anything about.
+	{"ha-guests", http.MethodGet, "/ha/guests", true, true, partHAGuests},
+	{"ha-set", http.MethodPost, "/ha/guests", true, true, partHAGuests},
+	{"ha-clear", http.MethodPost, "/ha/clear", true, false, partHAGuests},
 }
 
 // EngineBackend is the task engine's drain, its maintenance mode and its

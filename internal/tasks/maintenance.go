@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -56,6 +57,10 @@ var maintenanceAllowed = []struct {
 	{models.TaskGuestLeaveCancel, false},
 	{models.TaskGuestActivate, false},
 	{models.TaskGuestToReplica, false},
+	// HA off removes the guest's mark, and root's clear does the same; HA
+	// on is not begun in maintenance (allowedInMaintenance).
+	{models.TaskGuestHASet, false},
+	{models.TaskGuestHAClear, false},
 	{"discovery.refresh", true},
 	{"maintenance.retention", true},
 }
@@ -63,6 +68,12 @@ var maintenanceAllowed = []struct {
 // allowedInMaintenance reports whether a request is accepted in
 // maintenance.
 func allowedInMaintenance(req Request) bool {
+	if req.Type == models.TaskGuestHASet {
+		var p models.HATask
+		if json.Unmarshal(req.Payload, &p) != nil || p.Form != models.HAFormOff {
+			return false
+		}
+	}
 	for _, a := range maintenanceAllowed {
 		if a.typ == req.Type {
 			return !a.systemOnly || req.Actor.ID == audit.System

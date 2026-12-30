@@ -436,6 +436,7 @@ const (
 var who = Caller{Actor: models.TaskActor{ID: "u-1", Name: "admin"}, RequestID: "req-1"}
 
 type rig struct {
+	haOn   bool
 	t      *testing.T
 	engine *tasks.Engine
 	host   *fakeHost
@@ -537,6 +538,12 @@ func newRig(t *testing.T, extra ...tasks.Definition) *rig {
 		},
 		// The agent's guard, its backup half: the replication half is
 		// replication.EndReplication's, tested there.
+		HAOn: func(_ context.Context, id, what string) error {
+			if r.haOn {
+				return models.HAOn(id, what)
+			}
+			return nil
+		},
 		Guard: func(ctx context.Context, id string, actor models.TaskActor) (func(), error) {
 			release, err := r.svc.EndBackup(ctx, id, actor)
 			if err != nil {
