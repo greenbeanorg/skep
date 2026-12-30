@@ -103,7 +103,10 @@ func (mn *mnode) startHA() {
 	mn.ha.mu.Lock()
 	mn.ha.svc = svc
 	mn.ha.mu.Unlock()
-	if len(mn.cluster.history) > 0 {
+	mn.w.mu.Lock()
+	ran := len(mn.cluster.history) > 0
+	mn.w.mu.Unlock()
+	if ran {
 		if err := svc.Look(context.Background()); err != nil {
 			mn.w.fail("the first look on %s: %v", mn.name, err)
 		}
