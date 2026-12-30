@@ -1,0 +1,47 @@
+// Command hagap is a throwaway program of step 9c-1b1's lab check, case G:
+// it writes one of the two cluster entries that a skep-api would write
+// without asking its agent for the guest first. Run as the skep account.
+//
+//	hagap moving|owner GUEST MOVE TARGET BASE
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
+	"github.com/greenbeanorg/skep/internal/cluster/haapi"
+)
+
+func main() {
+	if len(os.Args) != 6 {
+		fmt.Fprintln(os.Stderr, "usage: hagap moving|owner GUEST MOVE TARGET BASE")
+		os.Exit(2)
+	}
+	guest, move, to, base := os.Args[2], os.Args[3], os.Args[4], os.Args[5]
+	req := haapi.WriteRequest{RequestID: "9c1b1-lab"}
+	var data any
+	switch os.Args[1] {
+	case "moving":
+		req.Type, req.Actor, req.OpID = clusterstate.TypeGuestMoving, "user:admin", "move:"+move+":started"
+		data = haapi.MovingData{GuestID: guest, MoveID: move, Phase: clusterstate.MovePhaseStarted, To: to}
+	case "owner":
+		req.Type, req.Actor, req.OpID = clusterstate.TypeGuestOwner, haapi.ActorMove, "move:"+move+":owner"
+		data = haapi.OwnerData{GuestID: guest, To: to, Reason: clusterstate.OwnerReasonMove, MoveID: move, Base: base}
+	default:
+		os.Exit(2)
+	}
+	req.Data, _ = json.Marshal(data)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	res, err := haapi.NewClient("/var/run/skep-cluster/cluster.sock").Write(ctx, req)
+	if err != nil {
+		fmt.Println("error:", err)
+		os.Exit(1)
+	}
+	b, _ := json.Marshal(res)
+	fmt.Println(string(b))
+}

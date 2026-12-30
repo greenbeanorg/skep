@@ -5232,3 +5232,24 @@ section 4, or with a refusal taken as final, the model fails.
 Any stop of a guest because of a lease or an answer, `ha_lease`, the clock-jump
 rule, the upgrade's refusal, the host's shutdown, the watchdog, failover,
 `meant_to_run`, start at boot, the cluster's pause and `ha.resume`.
+
+### 11. What the lab showed (2026-12-30)
+
+On three FreeBSD 15.1 nodes, with a jail and a VM without an operating system
+([results](../../tests/integration/cluster/results/9c1b1-1ff6f32-20261230.md)):
+
+- HA on and off never touched the guest, running or stopped. Without the
+  exception it is refused `no_watchdog`.
+- Without a lease a restart was refused before the stop, and both guests ran
+  on. After `skep_cluster` was started, a start went through 7.5 s later.
+- `skep-api` was killed six times inside a change. State and mark agreed 0.2
+  to 31.5 s after it was back; the long ones are section 4's quiet time.
+- A move of the HA jail took as long as before (down 3.3 s and 2.8 s).
+- **The gap.** With `skep-api` down on both nodes the old owner's agent had
+  the finding 1.3 s after the entry, and refused the start as root with and
+  without `skep-cluster`.
+
+**Unit-tested only:** `ha clear` on a node that left its cluster; an entry
+that arrives after later ones; a VM's start that was allowed and is refused
+after its wait; a target without the exception; a guest with an operating
+system.

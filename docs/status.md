@@ -296,7 +296,9 @@ lab cluster, a single pass of each case:
 High availability is not finished. HA can be turned on and off for a guest,
 and such a guest starts only on the node that owns it while that node holds a
 lease; nothing stops or restarts a guest by itself
-([guide](administration/high-availability.md)). Pending FreeBSD validation.
+([results](../tests/integration/cluster/results/9c1b1-1ff6f32-20261230.md),
+[guide](administration/high-availability.md)). The VM in those cases had no
+operating system.
 
 ## Not yet
 
