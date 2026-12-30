@@ -45,8 +45,9 @@ func usable(a haapi.Answer, node, cluster string) string {
 
 // look asks the cluster until check can judge a confirmed answer, every
 // second for lookFor at the most. check answers nil to go on, or the
-// refusal; its word is final, and look returns the answer it judged. Without such an answer nothing is known, and
-// the refusal is cluster_state_unknown.
+// refusal; its word is final, and look returns the answer it judged.
+// Without such an answer nothing is known, and the refusal is
+// cluster_state_unknown.
 func (s *Service) look(ctx context.Context, cluster string, check func(haapi.Answer) error) (haapi.Answer, error) {
 	limit, cancel := context.WithTimeout(ctx, s.lookFor)
 	defer cancel()
