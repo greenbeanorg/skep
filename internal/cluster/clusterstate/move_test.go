@@ -297,6 +297,7 @@ func TestRulesKeepFieldsTheyDoNotOwn(t *testing.T) {
 	}{
 		{"replica_ready", nil, func(t *testing.T) []byte { return replicaReady(t, "rr9", nodeB, guest1, false, "") }, []string{"ReplicaReady"}},
 		{"backup_job", nil, func(t *testing.T) []byte { return backupJob(t, "bj9", nodeA, guest1, true, 7) }, []string{"BackupJob"}},
+		{"ha", clearMove, func(t *testing.T) []byte { return guestHA(t, "h9", nodeA, guest1, false) }, []string{"HA"}},
 		{"replication", clearMove, func(t *testing.T) []byte { return replication(t, "r9", nodeA, guest1, nodeB, 600) }, []string{"Replication", "ReplicaReady"}},
 		{"moving started", clearMove, func(t *testing.T) []byte { return moving(t, "s9", nodeA, guest1, move2, nodeB, true) }, []string{"Moving"}},
 		{"moving ended", nil, func(t *testing.T) []byte { return movingEnded(t, "e9", nodeA, guest1, move1, MoveAborted, "") }, []string{"Moving", "LastMove"}},

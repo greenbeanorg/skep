@@ -50,6 +50,8 @@ var levelTwo = withTypes(levelOne, map[string]int{
 	TypeGuestMoving:    1,
 	TypeGuestOwner:     1,
 	TypeGuestActivated: 1,
+	// HA of a guest (ADR 0014 amendment 13).
+	TypeGuestHA: 1,
 })
 
 // withTypes is a new table: base and the given types.

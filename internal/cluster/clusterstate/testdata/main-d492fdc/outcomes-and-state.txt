@@ -1,0 +1,21 @@
+20 member.promoted unchanged=false 
+21 guest.replication unchanged=false 
+22 guest.replica_ready unchanged=false 
+23 guest.backup_job unchanged=false 
+24 guest.replication unchanged=false not_owner
+25 guest.moving unchanged=false 
+26 guest.replication unchanged=false moving
+27 guest.owner unchanged=false 
+28 guest.activated unchanged=false 
+29 guest.moving unchanged=false 
+30 guest.replica_ready unchanged=false 
+31 guest.moving unchanged=false 
+32 guest.moving unchanged=false 
+33 guest.replication unchanged=false 
+34 guest.replica_ready unchanged=false 
+35 guest.replication unchanged=false 
+36 guest.replication unchanged=false 
+37 member.removing unchanged=false 
+38 member.removed unchanged=false 
+39 guest.backup_job unchanged=false 
+{"format":10,"cluster_id":"7d1c2a9e-1b0f-4f3e-9a51-2c6b8e0d4f10","epoch":1,"members":[{"id":"0b5e3a52-7f0e-4c58-9d0b-3f1d6f0a9c11","name":"smith","address":"10.0.0.1:8444","pin":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","state":"member"},{"id":"1c6f4b63-8a1f-4d69-8e1c-4a2e7a1b0d22","name":"langrishe","address":"10.0.0.2:8444","pin":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","state":"member","joined_index":3,"join_op":"jb"}],"ops":{"a1":28,"b1":23,"b2":39,"e1":29,"e2":32,"fl-2":13,"g1":11,"g2":12,"init":1,"jb":3,"jc":6,"o1":27,"pb":2,"pc":5,"prb":4,"prc":20,"r1":21,"r4":33,"r5":35,"r6":36,"rdc":38,"rmc":37,"rr1":22,"rr2":30,"rr3":34,"s1":25,"s2":31},"applied":39,"membership_index":38,"removed_index":38,"guests":[{"id":"a1b2c3d4-0000-4000-8000-000000000001","kind":"container","name":"web1","owner":"1c6f4b63-8a1f-4d69-8e1c-4a2e7a1b0d22","task_id":"b1b2c3d4-0000-4000-8000-000000000001","added_index":11,"at":1900000200},{"id":"a1b2c3d4-0000-4000-8000-000000000002","kind":"vm","name":"db1","owner":"1c6f4b63-8a1f-4d69-8e1c-4a2e7a1b0d22","task_id":"b1b2c3d4-0000-4000-8000-000000000001","added_index":12,"at":1900000200}],"guests_index":27,"feature_level":2,"guest_settings":[{"guest_id":"a1b2c3d4-0000-4000-8000-000000000001","last_move":{"move_id":"e1f2a3b4-0000-4000-8000-0000000000a2","from":"1c6f4b63-8a1f-4d69-8e1c-4a2e7a1b0d22","to":"0b5e3a52-7f0e-4c58-9d0b-3f1d6f0a9c11","was_running":false,"result":"aborted","detail":"busy","index":32}}]}

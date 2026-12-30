@@ -75,16 +75,18 @@ type GuestSettings struct {
 	Moving     *Moving     `json:"moving,omitempty"`
 	Activation *Activation `json:"activation,omitempty"`
 	LastMove   *LastMove   `json:"last_move,omitempty"`
+	// HA is set while the guest is highly available (amendment 13).
+	HA *HASetting `json:"ha,omitempty"`
 }
 
 func (g GuestSettings) empty() bool {
 	return g.Replication == nil && len(g.ReplicaReady) == 0 && g.BackupJob == nil && g.Moving == nil && g.Activation == nil &&
-		g.LastMove == nil
+		g.LastMove == nil && g.HA == nil
 }
 
 // isLevelTwoGuestType reports whether typ is one of level 2's guest types.
 func isLevelTwoGuestType(typ string) bool {
-	return typ == TypeGuestReplication || typ == TypeGuestReplicaReady || typ == TypeGuestBackupJob || isMoveType(typ)
+	return typ == TypeGuestReplication || typ == TypeGuestReplicaReady || typ == TypeGuestBackupJob || typ == TypeGuestHA || isMoveType(typ)
 }
 
 // isMoveType reports whether typ is one of a planned move's types.
@@ -112,6 +114,8 @@ func (s *state) applyLevelTwoGuest(e Entry, index uint64) (change, error) {
 		return s.applyReplication(e)
 	case TypeGuestBackupJob:
 		return s.applyBackupJob(e)
+	case TypeGuestHA:
+		return s.applyHA(e)
 	case TypeGuestMoving:
 		return s.applyMoving(e, index)
 	case TypeGuestOwner:
@@ -156,6 +160,9 @@ func (s *state) applyReplication(e Entry) (change, error) {
 	}
 	if (cur.Replication == nil && next == nil) || (cur.Replication != nil && next != nil && *cur.Replication == *next) {
 		return change{unchanged: true}, nil
+	}
+	if err := s.haKeepsTarget(cur, next); err != nil {
+		return change{}, err
 	}
 	// Each rule copies the present value and changes its own part (D4).
 	out := cur
@@ -294,6 +301,7 @@ func settingsEqual(a, b map[string]GuestSettings) bool {
 	return maps.EqualFunc(a, b, func(x, y GuestSettings) bool {
 		return x.GuestID == y.GuestID && equalReplication(x.Replication, y.Replication) && equalBackupJob(x.BackupJob, y.BackupJob) &&
 			equalPtr(x.Moving, y.Moving) && equalPtr(x.Activation, y.Activation) && equalPtr(x.LastMove, y.LastMove) &&
+			equalPtr(x.HA, y.HA) &&
 			slices.EqualFunc(x.ReplicaReady, y.ReplicaReady, func(p, q ReplicaReady) bool {
 				return p.Target == q.Target && p.Ready == q.Ready && p.Base == q.Base && slices.Equal(p.MissingBridges, q.MissingBridges)
 			})
@@ -327,6 +335,9 @@ type HAGuest struct {
 // HAView is level 2's settings as one read sees them (step 9a-2b, D1).
 type HAView struct {
 	ClusterID string
+	// Epoch is above 1 after a recover or a restore: the state may then be
+	// older than what the nodes hold.
+	Epoch uint64
 	// Index changes whenever any guest's settings change.
 	Index        uint64
 	FeatureLevel int
@@ -340,7 +351,7 @@ type HAView struct {
 func (m *Machine) HA(node string) HAView {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	v := HAView{ClusterID: m.st.clusterID, Index: m.settingsIndex, FeatureLevel: max(m.st.featureLevel, 1), Guests: []HAGuest{}}
+	v := HAView{ClusterID: m.st.clusterID, Epoch: m.st.epoch, Index: m.settingsIndex, FeatureLevel: max(m.st.featureLevel, 1), Guests: []HAGuest{}}
 	for _, g := range m.st.sortedGuests() {
 		set := m.st.settings[g.ID]
 		set.GuestID = g.ID

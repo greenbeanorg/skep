@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -75,6 +76,7 @@ func (s *Service) HARead(ctx context.Context, after uint64, wait time.Duration) 
 	view := s.machine.View()
 	ha := s.machine.HA(s.cfg.NodeID)
 	a.ClusterID, a.Index, a.FeatureLevel, a.Stalled = ha.ClusterID, ha.Index, ha.FeatureLevel, view.Stalled != nil
+	a.Epoch = ha.Epoch
 	a.Current = s.acceptedNow().source == "state machine" && upToDate(st, view)
 	a.Confirmed = covered && a.Current
 	if a.Stalled || !a.Current {
@@ -83,7 +85,7 @@ func (s *Service) HARead(ctx context.Context, after uint64, wait time.Duration) 
 	for _, g := range ha.Guests {
 		a.Guests = append(a.Guests, haapi.Guest{ID: g.Guest.ID, Kind: g.Guest.Kind, Name: g.Guest.Name, Owner: g.Guest.Owner,
 			Replication: g.Settings.Replication, ReplicaReady: g.Settings.ReplicaReady, BackupJob: g.Settings.BackupJob,
-			Moving: g.Settings.Moving, Activation: g.Settings.Activation, LastMove: g.Settings.LastMove})
+			Moving: g.Settings.Moving, Activation: g.Settings.Activation, LastMove: g.Settings.LastMove, HA: g.Settings.HA})
 	}
 	return a, nil
 }
@@ -126,7 +128,7 @@ func checkHAWrite(req haapi.WriteRequest) error {
 		return &localapi.OpError{HTTPStatus: http.StatusBadRequest, Code: raftnet.CodeInvalidRequest,
 			Message: "ha-write needs guest.replication or guest.backup_job (actor user:NAME), guest.replica_ready (actor skep:replication), " +
 				"or a move's guest.moving (started by user:NAME, aborted by user:NAME or skep:move, completed by skep:move), " +
-				"guest.owner or guest.activated (skep:move), an operation ID and data; nothing was written"}
+				"guest.owner or guest.activated (skep:move), or guest.ha (user:NAME; skep:ha turns it off only), an operation ID and data; nothing was written"}
 	}
 	return nil
 }
@@ -167,6 +169,28 @@ var haWriteStatus = map[string]int{
 	clusterstate.CodeInvalid:  http.StatusConflict,
 }
 
+// haVoters is how many voters HA needs: with fewer, the loss of one node
+// leaves no majority to decide anything (ADR 0014 A8).
+const haVoters = 3
+
+// enoughVoters refuses guest.ha on while the leader's latest configuration
+// has fewer than three voters. A guest whose HA is on in the leader's state
+// is not counted for: the entry changes nothing.
+func (s *Service) enoughVoters(data any) error {
+	d, ok := data.(clusterstate.GuestHA)
+	if !ok || !d.On {
+		return nil
+	}
+	if g, _ := s.machine.GuestSettings(d.GuestID); g.HighlyAvailable() {
+		return nil
+	}
+	if n := len(leaseRaft{s}.Voters()); n < haVoters {
+		return &localapi.OpError{HTTPStatus: http.StatusConflict, Code: haapi.CodeVoters,
+			Message: fmt.Sprintf("HA needs a cluster of at least %d voters; this one has %d. Nothing was written", haVoters, n)}
+	}
+	return nil
+}
+
 // haWriteAsLeader builds and commits the entry with origin node. Its
 // operation ID is ha:<node>:<op_id> (D3), so that no node's write can be
 // another's duplicate.
@@ -181,6 +205,9 @@ func (s *Service) haWriteAsLeader(req haapi.WriteRequest, node string) (haapi.Wr
 		return haapi.WriteResult{}, &localapi.OpError{HTTPStatus: http.StatusBadRequest, Code: raftnet.CodeInvalidRequest, Message: err.Error()}
 	}
 	e.RequestID = req.RequestID
+	if err := s.enoughVoters(data); err != nil {
+		return haapi.WriteResult{}, err
+	}
 	res, err := s.getStore().Apply(e)
 	if err != nil {
 		if code := clusterstate.RefusalCode(err); code != "" && errors.Is(err, clusterstate.ErrRefused) {
