@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,8 @@ type scripted struct {
 	list   []models.Task
 	result map[string]any
 	target models.TargetReplica
+	// checking is called while the agent checks a move, when set.
+	checking func()
 	Relay
 }
 
@@ -51,6 +54,9 @@ func (a *scripted) Tasks(context.Context, models.TaskListOptions) (models.TaskLi
 }
 
 func (a *scripted) CheckMove(context.Context, models.GuestMoveRequest) (models.MoveCheck, error) {
+	if a.checking != nil {
+		a.checking()
+	}
 	return models.MoveCheck{}, nil
 }
 func (a *scripted) Peers(string, string) (bool, error) { return false, nil }
@@ -152,5 +158,33 @@ func TestMoveOfAnHAGuestNeedsTheTargetsException(t *testing.T) {
 			t.Errorf("allowed %v: %v", allowed, err)
 		}
 		m.Stop()
+	}
+}
+
+// F2 of step 9c-1b1's fixes: a move that has no step yet has stood since it
+// took its place, not since the year 1.
+func TestHealthAtTheStartOfAMove(t *testing.T) {
+	a := &scripted{target: models.TargetReplica{State: models.ReplicaReady, HAAllowed: true}}
+	m := scriptedMover(a)
+	defer m.Stop()
+	var mu sync.Mutex
+	now := time.Unix(1900000000, 0)
+	m.o.Now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	asked := 0
+	a.checking = func() {
+		asked++
+		if p := m.Health(context.Background()); p != "" {
+			t.Errorf("at the start: %q", p)
+		}
+		mu.Lock()
+		now = now.Add(m.o.StallAfter)
+		mu.Unlock()
+		if p := m.Health(context.Background()); !strings.Contains(p, haGuest) || !strings.Contains(p, "its first checks since 2030-03-17T17:46:40Z") {
+			t.Errorf("after it has stood for long: %q", p)
+		}
+	}
+	_, _ = m.Start(context.Background(), "vm", haGuest, models.MoveRequest{To: "star"})
+	if asked != 1 {
+		t.Fatalf("asked %d times", asked)
 	}
 }
