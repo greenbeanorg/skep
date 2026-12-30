@@ -29,7 +29,10 @@ cluster gives to another node.
 
 clear removes the mark of a guest whose cluster can no longer say anything
 about it: this host was removed or wiped, or the cluster was recovered and
-lost the guest's owner. Everywhere else turn HA off instead.`
+lost the guest's owner. Everywhere else turn HA off instead.
+It is refused while the cluster's state is not known on this host: start
+skep_cluster, or wait until the host reaches the cluster. When the cluster has
+lost its majority for good, run "skep-cluster recover" first.`
 
 // haActor is the actor of the root commands in the audit log.
 const haActor = "root"

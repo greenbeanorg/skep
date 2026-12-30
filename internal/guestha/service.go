@@ -205,7 +205,6 @@ func (s *Service) State(ctx context.Context) (models.AgentHA, error) {
 	return out, nil
 }
 
-// runSet is guest.ha.set.
 // RunSet is guest.ha.set, as the engine runs it.
 func (s *Service) RunSet(ctx context.Context, task tasks.Task, report tasks.Reporter) (any, error) {
 	p, err := parse(task.Payload, true)
@@ -288,32 +287,32 @@ func (s *Service) setOff(ctx context.Context, p models.HATask, report tasks.Repo
 }
 
 // runClear is guest.ha.clear: root's way out for a guest whose cluster can
-// say nothing about it any more. It is refused only when a confirmed state
-// shows this node as the owner with HA on.
+// say nothing about it any more. A cluster that says nothing now is another
+// matter: a node that is cut off, or whose skep-cluster is stopped, is where
+// a guest "does not start", and where the other nodes may start it. So it
+// goes on only when the answer shows which of the two it is (mayClear), and
+// no switch passes over that.
 func (s *Service) runClear(ctx context.Context, task tasks.Task, report tasks.Reporter) (any, error) {
 	p, err := parse(task.Payload, false)
 	if err != nil {
 		return nil, err
 	}
-	if _, ok, err := s.o.Store.Flag(ctx, p.GuestID); err != nil || !ok {
+	f, ok, err := s.o.Store.Flag(ctx, p.GuestID)
+	if err != nil || !ok {
 		return p, err
 	}
 	report.Progress("asking for the cluster's state", nil)
 	owned := false
-	if _, _, err := s.ask(ctx, func(a haapi.Answer) (bool, string) {
-		if a.NodeID == s.o.NodeID && a.Removed {
-			return true, ""
-		}
-		if w := a.Unusable(s.o.NodeID, ""); w != "" {
-			return false, w
-		}
-		g, ok := a.Find(p.GuestID)
-		owned = ok && g.Owner == a.NodeID && g.HighlyAvailable()
-		return true, ""
-	}); err != nil {
+	why, known, err := s.ask(ctx, func(a haapi.Answer) (known bool, why string) {
+		known, owned, why = mayClear(a, s.o.NodeID, f)
+		return known, why
+	})
+	switch {
+	case err != nil:
 		return nil, err
-	}
-	if owned {
+	case !known:
+		return nil, clearUnknown(why)
+	case owned:
 		return nil, models.HARefused(models.ReasonHAOwned, "the cluster's state shows this node as the guest's owner and HA on: turn HA off instead", nil)
 	}
 	if err := s.o.Store.DeleteFlag(ctx, p.GuestID); err != nil {
@@ -321,6 +320,34 @@ func (s *Service) runClear(ctx context.Context, task tasks.Task, report tasks.Re
 	}
 	s.log.Warn("HA: root cleared the guest's mark; it is started here without a lease again", "guest_id", p.GuestID)
 	return p, nil
+}
+
+// mayClear judges one answer for runClear. known is false when it does not
+// tell whether the mark may go, and why says so. owned means that it may
+// not: the guest is this node's, with HA on.
+func mayClear(a haapi.Answer, node string, f models.HAFlag) (known, owned bool, why string) {
+	switch {
+	case a.NodeID == node && a.Removed:
+		return true, false, ""
+	case a.NodeID == node && !a.Joining && a.ClusterID != "" && a.ClusterID != f.ClusterID:
+		// Also when it is not confirmed: a wiped node is alone, at level 1,
+		// and has no lease.
+		return true, false, ""
+	}
+	if w := a.Unusable(node, f.ClusterID); w != "" {
+		return false, false, w
+	}
+	g, ok := a.Find(f.GuestID)
+	return true, ok && g.Owner == a.NodeID && g.HighlyAvailable(), ""
+}
+
+// clearUnknown refuses the clear while the cluster's state is not known.
+func clearUnknown(why string) *models.Error {
+	return &models.Error{Code: models.CodeClusterStateUnknown,
+		Message: "the cluster's state is not known on this node now (" + why + "), so another node may own the guest or start it; the mark stays. " +
+			"If skep-cluster does not run, start skep_cluster; otherwise wait until this node reaches the cluster. " +
+			"If the cluster has lost its majority for good, run \"skep-cluster recover\" first",
+		Details: map[string]any{"reason": models.ReasonNotConfirmed}}
 }
 
 // ask reads the cluster's state every askEvery for at most askFor until

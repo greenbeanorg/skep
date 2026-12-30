@@ -5050,6 +5050,15 @@ Further, approved by sending the step's prompt:
   of a guest whose cluster can no longer say anything (the node was removed
   or wiped, or a recovery lost its owner). Without it such a guest could be
   neither started nor deleted.
+  **It is refused with `cluster_state_unknown` while the cluster says nothing
+  now** (changed after the review, 2026-12-30). A node that is cut off, or whose
+  `skep_cluster` is stopped, is where an administrator meets "it does not start"
+  and tries it, and where other nodes may start the guest from 9c-3 on. The
+  mark goes only when this node was removed; when it is in another cluster than
+  the row's and not joining, confirmed or not; or when a confirmed answer of
+  the row's cluster shows anything but this node as the owner with HA on (that
+  is `ha_refused`). Joining, stalled, not confirmed or no answer: the mark
+  stays. No switch passes over it.
 
 ### 2. The cluster's state
 
@@ -5221,6 +5230,12 @@ section 4, or with a refusal taken as final, the model fails.
   new owner changed its replication target: the guest is then absent from the
   old node's answer, and absence proves nothing.
 - **No command resolves a finding** (`docs/backlog.md`, 9c-4).
+- **A node that does not know that it is out keeps its marks.** One that was
+  removed while it was down, or that `recover` dropped, still answers for its
+  old cluster and is never confirmed: `ha clear` is refused there until
+  `skep-cluster leave --wipe`, after which it is in another cluster. It must be
+  wiped anyway before it returns (`docs/backlog.md`, 9c-4). There is no `leave`
+  without a wipe.
 - **Root on the target can still discard a replica** over the agent's own
   socket, HA or not; `ha_unprotected` then says so. The target's `leave` and
   its removal leave the replica where it is, and HA on.

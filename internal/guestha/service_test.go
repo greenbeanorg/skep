@@ -44,6 +44,8 @@ type rig struct {
 	// answer gives the n-th read, from 1.
 	answer func(n int) (haapi.Answer, error)
 	now    time.Time
+	// said is the message of the last task that failed.
+	said string
 }
 
 func (r *rig) State() ha.State {
@@ -183,6 +185,7 @@ func (r *rig) run(submit func(context.Context, replication.Caller, models.HATask
 			if task.Status == models.TaskSucceeded {
 				return ""
 			}
+			r.said = task.ErrorMessage
 			return task.ErrorCode
 		}
 	}
@@ -443,25 +446,67 @@ func TestFlagProbe(t *testing.T) {
 	}
 }
 
-// D15: root's clear is refused only when a confirmed state shows this node
-// as the owner with HA on.
+// D15, as step 9c-1b1's review changed it (F1): root's clear goes on only
+// when it is known that the row's cluster says nothing of the guest any more,
+// or says something else than "here, with HA on".
 func TestClear(t *testing.T) {
 	r := newRig(t, true)
-	r.pending()
-	r.shows(r.state(r.node, true))
-	if c := r.run(r.svc.Clear, models.HATask{}); c != models.CodeHARefused || r.flag() == "" {
-		t.Fatalf("HA on here: %q", c)
+	with := func(change func(*haapi.Answer)) haapi.Answer {
+		a := r.state(r.node, true)
+		change(&a)
+		return a
 	}
-	silent := r.state(r.node, true)
-	silent.Confirmed = false
-	for name, a := range map[string]haapi.Answer{
-		"removed": {NodeID: r.node, ClusterID: clus, Removed: true}, "no confirmed answer": silent,
-		"another owner": r.state(other, true), "HA off": r.state(r.node, false),
+	unconfirmed := func(a *haapi.Answer) { a.Confirmed, a.Guests = false, nil }
+	for _, c := range []struct {
+		name string
+		a    haapi.Answer
+		err  error
+		want string
+	}{
+		// This node was removed from its cluster.
+		{name: "removed", a: haapi.Answer{NodeID: r.node, ClusterID: clus, Removed: true}},
+		{name: "removed, the store is gone", a: haapi.Answer{NodeID: r.node, Removed: true}},
+		// Another cluster than the row's.
+		{name: "wiped, at level 1", a: haapi.Answer{NodeID: r.node, ClusterID: other, Epoch: 1, FeatureLevel: 1, Current: true}},
+		{name: "another cluster, confirmed", a: with(func(a *haapi.Answer) { a.ClusterID = other })},
+		// A confirmed answer of the row's cluster.
+		{name: "HA on here", a: r.state(r.node, true), want: models.CodeHARefused},
+		{name: "another owner", a: r.state(other, true)},
+		{name: "absent", a: with(func(a *haapi.Answer) { a.Guests = nil })},
+		{name: "HA off", a: r.state(r.node, false)},
+		// Everything else: not known now.
+		{name: "no confirmed answer", a: with(unconfirmed), want: models.CodeClusterStateUnknown},
+		{name: "not current", a: with(func(a *haapi.Answer) { a.Current = false }), want: models.CodeClusterStateUnknown},
+		{name: "joining", a: haapi.Answer{NodeID: r.node, ClusterID: other, Joining: true}, want: models.CodeClusterStateUnknown},
+		{name: "stalled", a: with(func(a *haapi.Answer) { a.Stalled = true }), want: models.CodeClusterStateUnknown},
+		{name: "no cluster ID yet", a: haapi.Answer{NodeID: r.node}, want: models.CodeClusterStateUnknown},
+		{name: "of another node", a: with(func(a *haapi.Answer) { a.NodeID, a.ClusterID = other, other }), want: models.CodeClusterStateUnknown},
+		{name: "skep-cluster does not answer", err: errors.New("no socket"), want: models.CodeClusterStateUnknown},
 	} {
 		r.pending()
-		r.shows(a)
-		if c := r.run(r.svc.Clear, models.HATask{}); c != "" || r.flag() != "" {
-			t.Errorf("%s: %q, flag %q", name, c, r.flag())
+		r.said = ""
+		r.set(func(int) (haapi.Answer, error) { return c.a, c.err })
+		if got := r.run(r.svc.Clear, models.HATask{}); got != c.want || (r.flag() == "") != (c.want == "") {
+			t.Errorf("%s: %q, want %q; flag %q", c.name, got, c.want, r.flag())
 		}
+		if c.want != models.CodeClusterStateUnknown {
+			continue
+		}
+		for _, w := range []string{"start skep_cluster", "wait until this node reaches the cluster", "skep-cluster recover"} {
+			if !strings.Contains(r.said, w) {
+				t.Errorf("%s: %q does not say %q", c.name, r.said, w)
+			}
+		}
+	}
+	// It is asked again, and an answer that comes later counts.
+	r.pending()
+	r.set(func(n int) (haapi.Answer, error) {
+		if n < 4 {
+			return with(unconfirmed), nil
+		}
+		return r.state(r.node, true), nil
+	})
+	if got := r.run(r.svc.Clear, models.HATask{}); got != models.CodeHARefused || r.flag() == "" {
+		t.Errorf("confirmed at the fourth read: %q, flag %q", got, r.flag())
 	}
 }

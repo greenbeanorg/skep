@@ -141,5 +141,24 @@ skep-agent ha clear GUEST-ID
 
 **Do this only when no other node runs this guest or can start it.** The
 command says so and asks for the guest's ID again (`-yes` leaves that out, for
-scripts). It removes the mark and nothing else. It is refused while the
-cluster's state shows HA on and this node as the owner: turn HA off instead.
+scripts). It removes the mark and nothing else. It asks for the cluster's
+state for at most 10 s, and what it does depends on the answer:
+
+| The node | The mark |
+|---|---|
+| was removed from its cluster | goes |
+| is in another cluster than the one HA was turned on in, for example after a wipe | goes |
+| knows the cluster's state, and another node owns the guest, or none does, or HA is off | goes |
+| knows the cluster's state, owns the guest, and HA is on | stays: `ha_refused`. Turn HA off instead |
+| does not know the cluster's state **now**: it is cut off, `skep_cluster` is stopped, or it is joining | stays: `cluster_state_unknown` |
+
+In the last case the other nodes may own the guest or start it. Start
+`skep_cluster` if it does not run, or wait until the node reaches the cluster.
+When the majority is lost for good, run `skep-cluster recover` first
+([Clusters](cluster.md)). `-yes` does not pass over this, and no other switch
+does.
+
+A node that was removed while it was down, or that a recovery dropped, may not
+know that it is out. It is then refused with `cluster_state_unknown` too. Wipe
+it as root with `skep-cluster leave --wipe`, as it must be anyway before it
+returns; after that the mark can be removed.
