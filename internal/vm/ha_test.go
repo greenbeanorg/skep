@@ -93,6 +93,31 @@ func TestRestartIsJudgedBeforeItsStop(t *testing.T) {
 	}
 }
 
+// The rule may wait 10 s for the cluster: the memory budget is looked at
+// again after it.
+func TestMemoryIsCheckedAfterTheWait(t *testing.T) {
+	f := newFixture(t)
+	big := basicVM("a")
+	big.Memory = models.ByteSize(3 * gib)
+	a := f.create(big)
+	big.Name = "b"
+	b := f.create(big)
+	f.ha.set(func(call string, _ int) error {
+		if call == "start" {
+			if _, err := f.db.Exec(`UPDATE virtual_machines SET observed_state = 'running' WHERE id = ?`, a.ID); err != nil {
+				t.Error(err)
+			}
+		}
+		return nil
+	})
+	if task, err := f.act(b.ID, models.VMActionStart, nil); err != nil || task.Status != models.TaskFailed || task.Error.Code != models.CodeInsufficientMemory {
+		t.Fatalf("%v %+v", err, task)
+	}
+	if got := f.observed(b.ID); got.DesiredState != models.VMStopped {
+		t.Fatalf("after the refusal: %+v", got)
+	}
+}
+
 // D13: a delete is refused at submit and in the task while HA is on.
 func TestDeleteWhileHAIsOn(t *testing.T) {
 	f := newFixture(t)

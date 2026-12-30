@@ -401,6 +401,7 @@ func (h modelHA) Read(ctx context.Context, after uint64, wait time.Duration) (ha
 		h.mn.cluster.applied = h.mn.cluster.history[n-1].index
 	}
 	h.mn.last = a
+	a.Confirmed = h.mn.cluster.fault == clOK
 	w.mu.Unlock()
 	if wait > 0 && a.Index <= after {
 		t := time.NewTimer(min(wait, 20*time.Millisecond))
@@ -448,6 +449,10 @@ func (h modelHA) Write(ctx context.Context, req haapi.WriteRequest) (haapi.Write
 	if req.Type == clusterstate.TypeGuestHA {
 		if w.roll(0.03) {
 			return haapi.WriteResult{}, &haapi.Error{HTTPStatus: 409, Code: haapi.CodeVoters, Message: "too few voters"}
+		}
+		if w.late(h, req, data) {
+			_ = sleepCtx(ctx, 2*lateFor)
+			return haapi.WriteResult{}, &haapi.Error{HTTPStatus: 503, Code: "outcome_unknown", Message: "on its way"}
 		}
 		before, after = w.haOrder()
 	}
@@ -1398,6 +1403,9 @@ func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, ou
 	a := w.nodes[0]
 	ctx := context.Background()
 	endHA := w.withHA(seed)
+	if seed%4 == 1 {
+		w.changeHA()
+	}
 	wasRunning := a.n.guests.running[w.guest]
 	_, err := a.mover.Start(moveCtx(ctx), w.kind, w.guest, models.MoveRequest{To: w.nodes[1].n.id})
 	started := err == nil

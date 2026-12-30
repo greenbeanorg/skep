@@ -241,6 +241,11 @@ func (c Caller) CallPins(ctx context.Context, address string, pins []string, op 
 		}
 		return "", &HandshakeError{Address: address, Err: err}
 	}
+	if err := ctx.Err(); err != nil {
+		// The caller has gone: what it wanted may have been overtaken.
+		_ = tc.Close()
+		return "", &HandshakeError{Address: address, Err: err}
+	}
 	return seen, c.exchange(ctx, tc, address, op, in, out)
 }
 

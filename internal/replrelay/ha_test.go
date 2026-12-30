@@ -60,6 +60,20 @@ func TestSetWhileHAIsOn(t *testing.T) {
 	}
 }
 
+// Without the agent's word the change is refused before the target is asked:
+// this node's copy may not show an HA that was just turned on.
+func TestSetWithoutTheAgentsWord(t *testing.T) {
+	lang := "langrishe"
+	for what, req := range map[string]models.ReplicationSetRequest{"off": {}, "another target": {Target: &lang}} {
+		r, order := discardRig(t, func() forward.Result { return answer(202, models.Task{ID: "discard-1"}) })
+		r.agent.haErr = &models.Error{Code: models.CodeAgentUnavailable, Message: "restarting"}
+		_, err := r.svc.Set(asUser(context.Background()), "container", guestA, req)
+		if me := asModel(err); me == nil || me.Code != models.CodeAgentUnavailable || len(*order) != 0 || len(r.ha.takeWrites()) != 0 {
+			t.Errorf("%s: %v, asked %v", what, err, *order)
+		}
+	}
+}
+
 func asModel(err error) *models.Error {
 	me, _ := err.(*models.Error)
 	return me

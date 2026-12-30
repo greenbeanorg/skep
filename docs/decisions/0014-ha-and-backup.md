@@ -5067,8 +5067,8 @@ Further, approved by sending the step's prompt:
   replica and a removed target.
 - **The leader counts the voters** of its latest configuration before it
   proposes an on: fewer than three is refused, reason `voters`. The apply
-  rule cannot see them. After an unknown outcome only a refusal at apply
-  proves that the entry will not come.
+  rule cannot see them. After an unknown outcome no refusal proves that the
+  entry will not come (section 4).
 - **`ha-read`** gains each guest's `ha`, the `epoch`, and `applied`, the last
   entry the copy holds. Its `index` counts settings changes only, so an entry
   that changed nothing cannot be waited for by it.
@@ -5105,8 +5105,10 @@ Further, approved by sending the step's prompt:
   guest, HA or not, also without quorum. A running guest is left running
   until 9c-1b2. It is ignored when this node is in another cluster than the
   row's. **With an epoch above 1 it is named and refuses nothing, for the
-  rest of such a cluster's life, until 9c-4 settles it.** `ha_not_owner`
-  still holds for an HA guest there; X6 is its way out.
+  rest of such a cluster's life, until 9c-4 settles it.** The epoch is the
+  last answer's, in memory: an agent that has just started refuses until
+  `skep-cluster` has answered. `ha_not_owner` still holds for an HA guest
+  there; X6 is its way out.
 - Restore over and delete are refused (`ha_on`) while a flag stands.
 
 **Why a confirmed answer is enough for the start rule.** A guest leaves a node
@@ -5134,17 +5136,28 @@ included, until the last failover entry of its guests is committed: a duty of
 |---|---|---|---|
 | on: the conditions | off | no flag | nothing to do |
 | on: the flag | off | `pending` | an off entry of the round's own, then the flag's end |
-| on: the entry was sent, no answer | off, or on later | `pending` | the same. The off comes after the on in the log, so whichever came, HA is off when the flag goes. If the on is seen first: nothing, HA stays on |
+| on: the entry was sent, no answer | off, or on later | `pending` | if the on is seen: nothing, HA stays on. Else the same, but not before the on can no longer come (below) |
 | on: the entry | on | `pending`, then `on` | the agent's look |
-| on refused at apply | off | `pending` | the request ends the flag; if it cannot, the round |
+| on refused | off | `pending` | the request ends the flag; if it cannot, or an attempt before it had no answer, the round |
 | off: the entry | off | `on` | the round ends the flag |
 | off: the entry was sent, no answer | on or off | `on` | if off: the round. If on: HA is still on, as the answer says that it may be |
 
 - **The settling round** runs at the start and every 30 s. **An on is never
-  repeated after a restart:** an off may have come in between.
+  repeated after a restart:** an off may have come in between. It needs a
+  confirmed state (a cut-off node's copy stays current, and the agent's task
+  would hold back the guest's stop for 10 s in every round).
+- **An on may reach the leader after an off that was sent later.** A leader
+  reads a request for up to 30 s after the connection, also when its sender
+  has gone, and the operation ID of a refused entry is not remembered. So no
+  flag of a guest with HA off goes, by a round or by a user's off, in the
+  first 30 s of a `skep-api`, or within 30 s of an on of unknown outcome. And
+  a request whose caller has gone while the connection was made is not sent.
+  This is stricter than decided (D16: the off entry alone; D5: a refusal at
+  apply is final).
 - **A replica is discarded only after the check:** the replication change
   asked the old target to discard its replica before its entry was judged. It
-  is refused first now, also while only a flag stands.
+  is refused first now, also while only a flag stands, or while the agent
+  cannot say whether one does.
 - A move of an HA guest is refused (`no_watchdog`) when the target's agent has
   no exception. The mover waits out `ha_no_lease` and
   `cluster_state_unknown`, also as the code of a failed start, and still
@@ -5179,6 +5192,12 @@ operation IDs that `skep-api` makes, so HA could never have been turned on; an
 entry that changed nothing left `skep-api` believing its copy was behind for
 good; and a start owed after an aborted move was forgotten when it had failed
 for want of a lease and `skep-api` then started again.
+
+It had taken for granted that entries reach the leader in the order in which
+they are sent. The second reviewer saw that they need not (section 4). Since
+then one entry in ten may arrive late, or not at all, and one seed in four has
+HA changed before the move while `skep-api` is killed; without the wait of
+section 4, or with a refusal taken as final, the model fails.
 
 ### 8. Duties left to later steps
 

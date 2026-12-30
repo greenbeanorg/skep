@@ -62,9 +62,9 @@ type Options struct {
 }
 
 // Times are the limits of a change: how long an entry of unknown outcome is
-// repeated, how long a request waits, a task, and this node's copy; and the
-// pause between two tries.
-type Times struct{ RepeatFor, AnswerIn, TaskFor, ShowFor, Pause time.Duration }
+// repeated, how long a request waits, a task, and this node's copy; the
+// pause between two tries; and how long an entry may be on its way.
+type Times struct{ RepeatFor, AnswerIn, TaskFor, ShowFor, Pause, LateFor time.Duration }
 
 // Times of a change and of the settling round.
 const (
@@ -80,6 +80,11 @@ const (
 	taskFor = 20 * time.Second
 	// showFor bounds the wait for this node's copy to show an entry.
 	showFor = 20 * time.Second
+	// lateFor is how long an entry may still reach the leader after its
+	// sender has gone: the leader reads a request for raftnet.PeerTimeout
+	// after the connection was accepted, and one whose sender has gone
+	// before that is not sent.
+	lateFor = 30 * time.Second
 )
 
 // Outcomes of PUT …/ha.
@@ -93,9 +98,14 @@ type Service struct {
 	o   Options
 	log *slog.Logger
 
-	repeatFor, answerIn, taskFor, showFor, pause time.Duration
+	repeatFor, answerIn, taskFor, showFor, pause, lateFor time.Duration
+	// quietAt is when no "on" of an earlier skep-api can come any more.
+	quietAt time.Time
 
 	mu sync.Mutex
+	// late is quietAt for an "on" of this process whose outcome was
+	// unknown, by guest.
+	late map[string]time.Time
 	// written is the index of the last entry written here, by guest: an
 	// older answer says nothing about the guest.
 	written map[string]writtenAt
@@ -121,18 +131,28 @@ func (s *Service) older(a haapi.Answer, guestID string) bool {
 	return a.ClusterID == w.cluster && a.Applied < w.index
 }
 
+// quiet is how long an "on" of the guest that nobody waits for may still
+// come: until then neither an "off" nor the state says that HA stays off.
+// Its operation ID does not help: a refused one is not remembered.
+func (s *Service) quiet(guestID string) time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return max(time.Until(s.quietAt), time.Until(s.late[guestID]))
+}
+
 // New returns a service; Stop ends what it does.
 func New(o Options) *Service {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	t := Times{RepeatFor, AnswerIn, taskFor, showFor, 500 * time.Millisecond}
+	t := Times{RepeatFor, AnswerIn, taskFor, showFor, 500 * time.Millisecond, lateFor}
 	if o.Times != nil {
 		t = *o.Times
 	}
 	return &Service{o: o, log: o.Logger, repeatFor: t.RepeatFor, answerIn: t.AnswerIn, taskFor: t.TaskFor, showFor: t.ShowFor,
-		pause: t.Pause, written: map[string]writtenAt{}, ctx: ctx, cancel: cancel}
+		pause: t.Pause, lateFor: t.LateFor, quietAt: time.Now().Add(t.LateFor),
+		late: map[string]time.Time{}, written: map[string]writtenAt{}, ctx: ctx, cancel: cancel}
 }
 
 // Stop ends the changes under way and waits for them.
@@ -390,11 +410,19 @@ func (s *Service) off(ctx context.Context, kind, guestID string) (models.HAView,
 		v.Outcome = OutcomeUnchanged
 		return v, nil
 	}
+	if !g.HighlyAvailable() {
+		// An entry that turns it on may still come: it is waited for, and
+		// the off is written after it all the same (D16).
+		if err := s.sleepFor(ctx, s.quiet(guestID)); err != nil {
+			return models.HAView{}, notWritten("skep-api is stopping")
+		}
+		if _, g, err = s.read(ctx, kind, guestID); err != nil {
+			return models.HAView{}, err
+		}
+	}
 	if g.Busy() {
 		return models.HAView{}, models.HARefused(models.ReasonMoving, "the guest is moving; change its HA after the move has ended", nil)
 	}
-	// Written also when the state shows HA off and the host has a mark: an
-	// entry that turns it on may still come (D16).
 	res, _, err := s.write(ctx, newOpID(), userActor(ctx), guestID, false)
 	if err != nil {
 		return models.HAView{}, err
@@ -432,10 +460,11 @@ func userActor(ctx context.Context) string {
 }
 
 // write writes guest.ha, repeating the same operation ID while its outcome
-// is unknown, RepeatFor at the most. final says that the error is a refusal
-// at apply: the entry will not come. The refusals given before an entry
-// (too few voters, the level) prove that only when no earlier attempt's
-// outcome was unknown (D5).
+// is unknown, RepeatFor at the most. final says that the entry was refused
+// and will not come. After an attempt of unknown outcome no refusal says
+// that: it may have been given before an entry was made (too few voters,
+// the level, a leader of an older build), or the first attempt may reach the
+// leader after the refused one (D5).
 func (s *Service) write(ctx context.Context, op, actor, guestID string, on bool) (res haapi.WriteResult, final bool, err error) {
 	data, err := json.Marshal(haapi.HAData{GuestID: guestID, On: on})
 	if err != nil {
@@ -443,6 +472,13 @@ func (s *Service) write(ctx context.Context, op, actor, guestID string, on bool)
 	}
 	req := haapi.WriteRequest{Type: clusterstate.TypeGuestHA, OpID: op, Actor: actor, RequestID: httpkit.RequestID(ctx), Data: data}
 	until, unknown := time.Now().Add(s.repeatFor), false
+	defer func() {
+		if on && unknown && err != nil {
+			s.mu.Lock()
+			s.late[guestID] = time.Now().Add(s.lateFor)
+			s.mu.Unlock()
+		}
+	}()
 	for {
 		res, err = s.o.HA.Write(ctx, req)
 		if err == nil {
@@ -453,8 +489,7 @@ func (s *Service) write(ctx context.Context, op, actor, guestID string, on bool)
 		}
 		var e *haapi.Error
 		if errors.As(err, &e) && e.HTTPStatus < 500 {
-			before := e.Code == haapi.CodeVoters || e.Code == haapi.CodeLevel || e.Code == "removed"
-			if before && unknown {
+			if unknown {
 				return res, false, outcomeUnknown(e.Message)
 			}
 			msg := e.Message
@@ -486,8 +521,10 @@ func nothingWritten(code string) bool {
 	return code == "no_leader" || code == "not_leader" || code == "not_committed"
 }
 
-func (s *Service) sleep(ctx context.Context) error {
-	t := time.NewTimer(s.pause)
+func (s *Service) sleep(ctx context.Context) error { return s.sleepFor(ctx, s.pause) }
+
+func (s *Service) sleepFor(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-ctx.Done():

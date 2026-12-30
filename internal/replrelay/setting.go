@@ -261,7 +261,11 @@ func (s *Service) haAllows(ctx context.Context, g haapi.Guest) error {
 	on := g.HighlyAvailable()
 	if !on {
 		h, err := s.o.Agent.HAGuests(ctx)
-		on = err == nil && h.Flag(g.ID) != nil
+		if err != nil {
+			// This node's copy may not show an HA that was just turned on.
+			return err
+		}
+		on = h.Flag(g.ID) != nil
 	}
 	if !on {
 		return nil

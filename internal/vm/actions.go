@@ -212,6 +212,11 @@ func (s *Service) actionTask(ctx context.Context, task tasks.Task, desired strin
 		if err := s.ha.BeforeStart(ctx, task.ResourceID); err != nil {
 			return nil, failure(err)
 		}
+		// That may have waited for the cluster: the VM and the memory budget
+		// once more.
+		if err := s.checkAction(ctx, task.ResourceID, task.Type); err != nil {
+			return nil, failure(err)
+		}
 	}
 	vm, err := s.store.Get(ctx, task.ResourceID)
 	if err != nil {
@@ -261,12 +266,12 @@ func (s *Service) runRestart(ctx context.Context, task tasks.Task, report tasks.
 		if err := s.hv.Stop(ctx, vm.ID, p.timeout()); err != nil {
 			return err
 		}
-		if err := s.checkMemory(ctx, vm); err != nil {
+		// A stop can take minutes: the rule once more, and the budget after
+		// it. Refused here, the VM is down with desired_state running.
+		if err := s.ha.BeforeStart(ctx, vm.ID); err != nil {
 			return err
 		}
-		// A stop can take minutes: the rule once more. Refused here, the VM
-		// is down with desired_state running.
-		if err := s.ha.BeforeStart(ctx, vm.ID); err != nil {
+		if err := s.checkMemory(ctx, vm); err != nil {
 			return err
 		}
 		report.Progress("starting the runner", nil)

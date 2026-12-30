@@ -142,11 +142,44 @@ func (mn *mnode) mayStart() {
 	}
 }
 
+// lateFor is how long a request may be on its way to the leader.
+const lateFor = 6 * time.Millisecond
+
+// late sends the entry over a slow network, now and then: it reaches the
+// leader after others that were sent later, or, lateFor after it was sent,
+// not at all, whatever has become of its sender.
+func (w *world) late(h modelHA, req haapi.WriteRequest, data any) bool {
+	delay, ok := w.delayed(0.1)
+	if !ok {
+		return false
+	}
+	sent := time.Now()
+	go func() {
+		defer w.pending.Done()
+		time.Sleep(delay * 7 / 20)
+		w.mu.Lock()
+		if time.Since(sent) >= lateFor {
+			w.mu.Unlock()
+			return
+		}
+		before, after := w.haOrderLocked()
+		w.mu.Unlock()
+		defer after()
+		before()
+		h.commit(req, data, "late ")
+	}()
+	return true
+}
+
 // haOrder is the leader's log: a guest.ha entry commits after every one
-// that was sent before it.
+// that reached the leader before it.
 func (w *world) haOrder() (before, after func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.haOrderLocked()
+}
+
+func (w *world) haOrderLocked() (before, after func()) {
 	prev, mine := w.haTail, make(chan struct{})
 	w.haTail = mine
 	return func() {
@@ -244,7 +277,7 @@ func (mn *mnode) startSetting() {
 	s := hasetting.New(hasetting.Options{Agent: modelAgent{mn}, HA: modelHA{mn}, Relay: modelRelay{mn}, Peers: mn.peers,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Times: &hasetting.Times{RepeatFor: 15 * time.Millisecond, AnswerIn: 200 * time.Millisecond, TaskFor: 20 * time.Millisecond,
-			ShowFor: 5 * time.Millisecond, Pause: 500 * time.Microsecond}})
+			ShowFor: 5 * time.Millisecond, Pause: 500 * time.Microsecond, LateFor: lateFor}})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	mn.w.mu.Lock()
@@ -262,6 +295,9 @@ func (mn *mnode) startSetting() {
 }
 
 func (mn *mnode) stopSetting() {
+	if mn.ha.stop == nil {
+		return
+	}
 	mn.ha.stop()
 	mn.ha.setting.Stop()
 	<-mn.ha.settled
@@ -327,6 +363,36 @@ func (w *world) withHA(seed int64) func() {
 		w.haOps.Wait()
 	}
 	return func() { w.haOps.Wait(); cancel(); wg.Wait() }
+}
+
+// changeHA is an operator who turns HA on and off before the move, with a
+// skep-api that is restarted at any moment of it.
+func (w *world) changeHA() {
+	for range 10 + w.intn(20) {
+		w.setHA(w.intn(2) == 0)
+		time.Sleep(time.Duration(w.intn(4000)) * time.Microsecond)
+		if w.intn(3) == 0 {
+			w.nodes[0].stopMover()
+			w.nodes[0].startMover()
+		}
+		if w.intn(3) == 0 {
+			w.haOps.Wait()
+			w.outOfTurn()
+		}
+	}
+}
+
+// outOfTurn is a skep-api that asks for the end of the flag while HA is on:
+// the agent believes the cluster, not the request.
+func (w *world) outOfTurn() {
+	mn := w.nodes[0]
+	a, err := mn.look()
+	if err != nil || !a.Confirmed {
+		return
+	}
+	if g, ok := a.Find(w.guest); ok && g.HighlyAvailable() {
+		_, _ = modelAgent{mn}.SetHA(context.Background(), models.HATask{Kind: w.kind, GuestID: w.guest, Form: models.HAFormOff})
+	}
 }
 
 // haAgrees is condition (ii): "", or how the flags and the state differ.

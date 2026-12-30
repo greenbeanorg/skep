@@ -17,6 +17,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
 	"github.com/greenbeanorg/skep/internal/cluster/haapi"
 	"github.com/greenbeanorg/skep/internal/cluster/peerapi"
+	"github.com/greenbeanorg/skep/internal/cluster/raftnet"
 	"github.com/greenbeanorg/skep/pkg/models"
 )
 
@@ -45,7 +46,9 @@ type world struct {
 	members        int
 	unfin          bool
 	noLease        bool
-	stuckOff       bool // a task off fails: no confirmed answer
+	unconfirmed    bool
+	late           time.Duration // how long a sent entry may be on its way
+	stuckOff       bool          // a task off fails: no confirmed answer
 	writes         []haapi.WriteRequest
 	forms          []string
 	// write answers instead of the state machine.
@@ -99,7 +102,7 @@ func (w *world) Read(ctx context.Context, after uint64, wait time.Duration) (haa
 	if on {
 		g.HA = &clusterstate.HASetting{On: true}
 	}
-	return haapi.Answer{ClusterID: "c", NodeID: me, Epoch: 1, FeatureLevel: 2, Index: index, Applied: applied, Current: w.current, Confirmed: true, Guests: []haapi.Guest{g}}, nil
+	return haapi.Answer{ClusterID: "c", NodeID: me, Epoch: 1, FeatureLevel: 2, Index: index, Applied: applied, Current: w.current, Confirmed: !w.unconfirmed, Guests: []haapi.Guest{g}}, nil
 }
 
 func (w *world) Write(ctx context.Context, req haapi.WriteRequest) (haapi.WriteResult, error) {
@@ -223,6 +226,7 @@ func (w *world) peers() (peerapi.PeersAnswer, bool) {
 func (w *world) api(t *testing.T) *Service {
 	s := New(Options{Agent: w, HA: w, Relay: w, Peers: w.peers, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	s.repeatFor, s.answerIn, s.taskFor, s.showFor, s.pause = 60*time.Millisecond, 5*time.Second, 200*time.Millisecond, 200*time.Millisecond, time.Millisecond
+	s.lateFor, s.quietAt = w.late, time.Now().Add(w.late)
 	w.mu.Lock()
 	w.stop, w.steps = s.cancel, 0
 	w.mu.Unlock()
@@ -309,11 +313,12 @@ func TestOnRefusals(t *testing.T) {
 	}
 }
 
-// D5, D16: a refusal at apply takes the flag away; an unknown outcome is
-// repeated with one operation ID and leaves the flag, also when the repeat
-// is refused for the voters.
+// D5, D16: a refusal takes the flag away; an unknown outcome is repeated
+// with one operation ID and leaves the flag, also when the repeat is
+// refused: the first attempt may still be on its way to the leader.
 func TestOnOutcomes(t *testing.T) {
 	refused := &haapi.Error{HTTPStatus: 409, Code: "moving", Message: "moving"}
+	invalid := &haapi.Error{HTTPStatus: 400, Code: "invalid_request", Message: "invalid"}
 	voters := &haapi.Error{HTTPStatus: 409, Code: haapi.CodeVoters, Message: "voters"}
 	unknown := &haapi.Error{HTTPStatus: 503, Code: "outcome_unknown", Message: "?"}
 	noLeader := &haapi.Error{HTTPStatus: 503, Code: "no_leader", Message: "?"}
@@ -324,7 +329,8 @@ func TestOnOutcomes(t *testing.T) {
 	}{
 		"refused":                {[]error{refused}, "moving", ""},
 		"voters":                 {[]error{voters}, haapi.CodeVoters, ""},
-		"unknown, then refused":  {[]error{unknown, refused}, "moving", ""},
+		"unknown, then refused":  {[]error{unknown, refused}, "no_quorum " + auth.OutcomeUnknown, "pending"},
+		"unknown, old leader":    {[]error{unknown, invalid}, "no_quorum " + auth.OutcomeUnknown, "pending"},
 		"unknown, then voters":   {[]error{unknown, voters}, "no_quorum " + auth.OutcomeUnknown, "pending"},
 		"no answer, then voters": {[]error{haapi.ErrNoAnswer, voters}, "no_quorum " + auth.OutcomeUnknown, "pending"},
 		"unknown":                {[]error{unknown}, "no_quorum " + auth.OutcomeUnknown, "pending"},
@@ -391,6 +397,7 @@ func TestSettle(t *testing.T) {
 		"moving":        func(w *world) { w.g.Moving = &clusterstate.Moving{MoveID: "m"} },
 		"another owner": func(w *world) { w.g.Owner = target },
 		"not current":   func(w *world) { w.current = false },
+		"not confirmed": func(w *world) { w.unconfirmed = true },
 		"locked":        func(w *world) { w.locks[guest] = true },
 		"off refused":   func(w *world) { w.write = func(int, haapi.WriteRequest) error { return haapi.ErrNoAnswer } },
 	} {
@@ -514,5 +521,52 @@ func TestUnchangedEntryIsNotBehind(t *testing.T) {
 	}
 	if v, err := s.Get(ctx(), "vm", guest); err != nil || v.On {
 		t.Fatalf("after an unchanged off: %+v %v", v, err)
+	}
+}
+
+// The review's first finding: an "on" that a dead skep-api sent may reach
+// the leader after an "off" that was sent later. Neither a round nor a
+// user's off takes the mark away before it can no longer come.
+func TestEntryOfADeadSkepAPIArrivesLate(t *testing.T) {
+	arrives := func(w *world) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.on, w.index, w.applied = true, w.index+1, w.applied+1
+	}
+	for _, flag := range []string{models.HAFlagPending, models.HAFlagOn} {
+		w := newWorld()
+		w.flag, w.late = flag, time.Hour
+		s := w.api(t)
+		s.Settle(context.Background())
+		arrives(w)
+		s.Settle(context.Background())
+		if !w.on || w.flag != flag || len(w.writes)+len(w.forms) != 0 {
+			t.Errorf("a round, %s: on=%v flag %q, %d writes, tasks %v", flag, w.on, w.flag, len(w.writes), w.forms)
+		}
+
+		w = newWorld()
+		w.flag, w.late = flag, 100*time.Millisecond
+		s = w.api(t)
+		time.AfterFunc(20*time.Millisecond, func() { arrives(w) })
+		if v, err := s.Set(ctx(), "vm", guest, false); err != nil || v.On || w.on || w.flag != "" {
+			t.Errorf("a user's off, %s: %+v %v, on=%v flag %q", flag, v, err, w.on, w.flag)
+		}
+	}
+	// This process's own entry of unknown outcome is waited for as well.
+	w := newWorld()
+	w.write = func(int, haapi.WriteRequest) error { return haapi.ErrNoAnswer }
+	s := w.api(t)
+	s.lateFor = time.Hour
+	if _, err := s.Set(ctx(), "vm", guest, true); err == nil {
+		t.Fatal("on without an answer")
+	}
+	w.write = nil
+	n := len(w.writes)
+	s.Settle(context.Background())
+	if w.flag != models.HAFlagPending || len(w.writes) != n {
+		t.Fatalf("flag %q, %d writes", w.flag, len(w.writes)-n)
+	}
+	if lateFor < raftnet.PeerTimeout {
+		t.Fatalf("lateFor is %s; the leader takes a request for %s after the connection", lateFor, raftnet.PeerTimeout)
 	}
 }

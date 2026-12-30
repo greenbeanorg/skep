@@ -45,9 +45,12 @@ func (s *Service) Settle(ctx context.Context) {
 }
 
 // settle brings one guest's flag and the state together. HA on: nothing.
-// HA off: the flag goes; one that is pending first has an off entry of its
-// own written, so that an "on" still under way cannot count after the flag
-// is gone. An "on" is never repeated: an off may have come since.
+// HA off: the flag goes, once no "on" sent earlier can come any more; one
+// that is pending first has an off entry of its own written. An "on" is
+// never repeated: an off may have come since. The state must be confirmed:
+// a copy that is behind may not show an "on" that was answered, and the
+// agent's task would wait for a confirmed one, with the guest's other tasks
+// refused meanwhile.
 func (s *Service) settle(ctx context.Context, guestID string) {
 	// Both are read under the lock: the list may be older than a change.
 	h, err := s.o.Agent.HAGuests(ctx)
@@ -56,7 +59,7 @@ func (s *Service) settle(ctx context.Context, guestID string) {
 		return
 	}
 	a, g, err := s.read(ctx, f.Kind, guestID)
-	if err != nil || a.ClusterID != f.ClusterID || a.FeatureLevel < 2 || g.Busy() || g.HighlyAvailable() {
+	if err != nil || !a.Confirmed || a.ClusterID != f.ClusterID || a.FeatureLevel < 2 || g.Busy() || g.HighlyAvailable() || s.quiet(guestID) > 0 {
 		return
 	}
 	if f.State == models.HAFlagPending {
