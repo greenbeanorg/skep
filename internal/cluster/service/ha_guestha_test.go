@@ -73,7 +73,11 @@ func TestHAGuestHAWrite(t *testing.T) {
 	}
 	// D18: the owner's health says it once it has lasted two minutes; no
 	// other node's does; and not after HA is off.
-	seen := func() bool { x.svc.haMu.Lock(); defer x.svc.haMu.Unlock(); return !x.svc.unprotected[guestID1].IsZero() }
+	seen := func() bool {
+		x.svc.haMu.Lock()
+		defer x.svc.haMu.Unlock()
+		return !x.svc.unprotected[guestID1].IsZero()
+	}
 	h.eventually("the owner notes it", 10*time.Second, seen)
 	if c := x.svc.Health(ctx).Checks[checkUnprotected]; c.Status != models.HealthOK {
 		t.Fatalf("too early: %+v", c)

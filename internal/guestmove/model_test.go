@@ -131,6 +131,14 @@ type world struct {
 	// served: the agents' tasks run in the real engine, outside the agents'
 	// lock (engine_test.go), so check cannot read both agents whole.
 	served bool
+
+	// HA for the guest (model_ha_test.go, under mu): haTail is the last
+	// guest.ha entry on its way, ackedOff that an off was answered and no on
+	// asked since, haOps the requests under way.
+	haTail   chan struct{}
+	ackedOff bool
+	haOps    sync.WaitGroup
+	haBusy   bool
 }
 
 // The breaks of amendment 10 (world.breaks): the mover reads the states as
@@ -199,6 +207,7 @@ type mnode struct {
 	judged bool
 
 	mover *guestmover.Mover
+	ha    haNode // HA for the guest (model_ha_test.go)
 	// agent is what the mover asks when set, not the model's (engine_test.go).
 	agent guestmover.Agent
 	stop  context.CancelFunc
@@ -339,14 +348,14 @@ type modelHA struct{ mn *mnode }
 func (h modelHA) answer() haapi.Answer {
 	w := h.mn.w
 	v := w.m.HA(h.mn.n.id)
-	a := haapi.Answer{ClusterID: v.ClusterID, NodeID: h.mn.n.id, FeatureLevel: v.FeatureLevel, Index: v.Index, Current: true, Guests: []haapi.Guest{}}
+	a := haapi.Answer{ClusterID: v.ClusterID, NodeID: h.mn.n.id, FeatureLevel: v.FeatureLevel, Index: v.Index, Applied: v.Applied, Epoch: v.Epoch, Current: true, Guests: []haapi.Guest{}}
 	if w.oldCluster {
 		a.ClusterID, a.Index = "0dd00000-0000-4000-8000-000000000000", a.Index+1000
 	}
 	for _, g := range v.Guests {
 		a.Guests = append(a.Guests, haapi.Guest{ID: g.Guest.ID, Kind: g.Guest.Kind, Name: g.Guest.Name, Owner: g.Guest.Owner,
 			Replication: g.Settings.Replication, ReplicaReady: g.Settings.ReplicaReady, BackupJob: g.Settings.BackupJob,
-			Moving: g.Settings.Moving, Activation: g.Settings.Activation, LastMove: g.Settings.LastMove})
+			Moving: g.Settings.Moving, Activation: g.Settings.Activation, LastMove: g.Settings.LastMove, HA: g.Settings.HA})
 	}
 	return a
 }
@@ -435,11 +444,20 @@ func (h modelHA) Write(ctx context.Context, req haapi.WriteRequest) (haapi.Write
 	if err != nil {
 		return haapi.WriteResult{}, &haapi.Error{HTTPStatus: 400, Code: "invalid_request", Message: err.Error()}
 	}
+	before, after := func() {}, func() {}
+	if req.Type == clusterstate.TypeGuestHA {
+		if w.roll(0.03) {
+			return haapi.WriteResult{}, &haapi.Error{HTTPStatus: 409, Code: haapi.CodeVoters, Message: "too few voters"}
+		}
+		before, after = w.haOrder()
+	}
 	if delay, ok := w.delayed(0.05); ok {
 		// The entry is in the leader's log and commits later, after
 		// whatever else comes first: the answer is unknown now.
 		go func() {
 			defer w.pending.Done()
+			defer after()
+			before()
 			time.Sleep(delay)
 			h.commit(req, data, "delayed ")
 		}()
@@ -458,7 +476,9 @@ func (h modelHA) Write(ctx context.Context, req haapi.WriteRequest) (haapi.Write
 		<-ctx.Done()
 		return haapi.WriteResult{}, haapi.ErrNoAnswer
 	}
+	before()
 	r, err := h.commit(req, data, "")
+	after()
 	w.mu.Lock()
 	lost := err == nil && w.lostAfter == req.Type
 	if lost {
@@ -478,7 +498,7 @@ func (h modelHA) Write(ctx context.Context, req haapi.WriteRequest) (haapi.Write
 	if err != nil {
 		return haapi.WriteResult{}, &haapi.Error{HTTPStatus: 409, Code: clusterstate.RefusalCode(err), Message: err.Error()}
 	}
-	out := haapi.WriteResult{Index: r.Index, Outcome: haapi.WriteApplied}
+	out := haapi.WriteResult{Index: r.Index, ClusterID: modelCluster, Outcome: haapi.WriteApplied}
 	if r.Duplicate {
 		out.Outcome = haapi.WriteDuplicate
 	}
@@ -490,6 +510,7 @@ func (h modelHA) commit(req haapi.WriteRequest, data any, how string) (clusterst
 	w, node := h.mn.w, h.mn.n.id
 	w.mu.Lock()
 	r, err := w.apply(req.Type, "ha:"+node+":"+req.OpID, req.Actor, node, data)
+	w.cameBack(req.Type, r, err)
 	w.mu.Unlock()
 	w.note("%s %swrite %s %s: dup=%v err=%v", h.mn.name, how, req.Type, string(req.Data), r.Duplicate, err)
 	if err == nil {
@@ -505,10 +526,18 @@ func (h modelHA) commit(req haapi.WriteRequest, data any, how string) (clusterst
 // machine takes it only once the move has completed.
 func (w *world) operatorOnB() {
 	b := w.nodes[1]
+	// A node's lock first, then the world's.
+	b.lock.Lock()
+	defer b.lock.Unlock()
 	w.mu.Lock()
 	s, _ := w.m.GuestSettings(w.guest)
 	g, ok := w.m.GuestByID(w.guest)
 	if w.after == "" || w.afterTaken || !ok || s.Busy() || g.Owner != b.n.id {
+		w.mu.Unlock()
+		return
+	}
+	if s.HA != nil || (w.after == "delete" && b.flag() != nil) {
+		w.after = "" // refused: HA is on (D3, D13)
 		w.mu.Unlock()
 		return
 	}
@@ -527,8 +556,6 @@ func (w *world) operatorOnB() {
 		w.failed = cmpOr(w.failed, "B's operator could not delete the guest: "+err.Error())
 	}
 	w.mu.Unlock()
-	b.lock.Lock()
-	defer b.lock.Unlock()
 	if tx, err := b.n.db.Begin(); err == nil {
 		_ = b.n.guests.DeleteGuest(context.Background(), tx, w.kind, w.guest)
 		_ = tx.Commit()
@@ -540,7 +567,6 @@ func (w *world) operatorOnB() {
 	b.n.disk.mu.Lock()
 	delete(b.n.disk.trees, w.guest)
 	b.n.disk.mu.Unlock()
-	// Under B's lock, as everywhere: a node's lock first, then the world's.
 	w.mu.Lock()
 	w.afterDone = true
 	w.mu.Unlock()
@@ -748,6 +774,11 @@ func (a modelAgent) act(ctx context.Context, kind, id, typ string, running bool)
 			"containertrue": models.CodeContainerNotStopped, "containerfalse": models.CodeContainerNotRunning}[kind+strconv.FormatBool(running)]
 		return models.Task{}, &models.Error{Code: code, Message: "the guest's state does not allow it"}
 	}
+	if running && (v || c) {
+		if err := mn.ha.svc.AtSubmit(ctx, id); err != nil {
+			return models.Task{}, err
+		}
+	}
 	if err := mn.n.svc.Gate(ctx, tasks.Request{Type: typ, ResourceType: kind, ResourceID: id, Payload: []byte(`{}`)}); err != nil {
 		return models.Task{}, err
 	}
@@ -785,6 +816,11 @@ func (a modelAgent) act(ctx context.Context, kind, id, typ string, running bool)
 		return a.stopGuest(kind, id, typ, mover), nil
 	}
 	if v || c {
+		if err := mn.ha.svc.BeforeStart(context.Background(), id); err != nil {
+			mn.w.note("%s %s refused: %v", mn.name, typ, err)
+			return a.finish(typ, err, nil), nil
+		}
+		mn.mayStart()
 		mn.life++
 		g.set(id, true, "", models.VMRunning)
 	}
@@ -1113,9 +1149,9 @@ func (r modelRelay) TargetReplica(ctx context.Context, _, id string) (models.Tar
 	defer dst.lock.Unlock()
 	rec, ok, _ := dst.n.recs.Replica(ctx, id)
 	if ok {
-		return models.TargetReplica{GuestID: id, State: rec.State, Base: rec.Base, MissingBridges: []string{}}, nil
+		return models.TargetReplica{GuestID: id, State: rec.State, Base: rec.Base, MissingBridges: []string{}, HAAllowed: true}, nil
 	}
-	return models.TargetReplica{GuestID: id, State: "none", MissingBridges: []string{}}, nil
+	return models.TargetReplica{GuestID: id, State: "none", MissingBridges: []string{}, HAAllowed: true}, nil
 }
 
 func (r modelRelay) ActivationCheck(ctx context.Context, _, id, base string) (models.MoveCheck, error) {
@@ -1148,6 +1184,7 @@ func (mn *mnode) restartAgent() {
 		}
 	}
 	mn.n.restart()
+	mn.startHA()
 	if err := mn.n.svc.Sweep(context.Background()); err != nil {
 		mn.w.fail("sweep on %s: %v", mn.name, err)
 	}
@@ -1168,6 +1205,7 @@ func (mn *mnode) startMover() {
 	mn.w.mu.Lock()
 	mn.judged = false
 	mn.w.mu.Unlock()
+	mn.startSetting()
 	go func(m *guestmover.Mover, done chan struct{}) { defer close(done); m.Follow(ctx) }(mn.mover, mn.done)
 }
 
@@ -1189,6 +1227,7 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 
 func (mn *mnode) stopMover() {
 	mn.stop()
+	mn.stopSetting()
 	<-mn.done
 	mn.mover.Stop()
 	mn.lock.Lock()
@@ -1203,6 +1242,9 @@ func (mn *mnode) stopMover() {
 func (mn *mnode) newest() (models.Task, bool) {
 	for i := len(mn.order) - 1; i >= 0; i-- {
 		if t := mn.tasks[mn.order[i]]; t.ResourceType == mn.w.kind {
+			if t.Type == models.TaskGuestHASet || (strings.HasSuffix(t.Type, ".start") && t.Status == models.TaskFailed && (t.Error.Code == models.CodeHANoLease || t.Error.Code == models.CodeClusterStateUnknown)) {
+				continue
+			}
 			res, known := t.Result.(result)
 			if t.Type == models.TaskGuestLeaveCancel && (t.Status == models.TaskFailed || (t.Status == models.TaskSucceeded && known && !res.Changed)) {
 				continue // it failed or found no row; the mover passes over it, too
@@ -1233,6 +1275,9 @@ func (w *world) check(after string) {
 		row, hasRow, err := mn.n.moves.Get(ctx, w.guest)
 		if err != nil {
 			w.fail("after %s: reading %s's row: %v", after, mn.name, err)
+		}
+		if e, found, err := mn.ha.store.Elsewhere(ctx, w.guest); err != nil || found {
+			w.fail("after %s: an honest guest has a finding on %s: %+v %v", after, mn.name, e, err)
 		}
 		if (v || c) && !hasRow {
 			startable++
@@ -1287,6 +1332,7 @@ func newWorld(t *testing.T, seed int64, breaks string, d dbs) *world {
 		mn.n.quick, mn.n.look = true, mn.look
 		mn.cluster.rng = w.rng
 		mn.n.restart()
+		mn.startHA()
 	}
 	if seed%4 == 0 {
 		w.kind, w.guest = hostops.OwnerVM, vmID
@@ -1322,6 +1368,14 @@ func newWorld(t *testing.T, seed int64, breaks string, d dbs) *world {
 	w.after = map[int64]string{0: "target", 1: "delete"}[seed%7]
 	w.lateStarts = int(seed % 6)
 	w.setup()
+	for _, n := range []*node{a, b} {
+		for id := range n.guests.vms {
+			n.row(id, hostops.OwnerVM)
+		}
+		for id := range n.guests.cts {
+			n.row(id, hostops.OwnerContainer)
+		}
+	}
 	return w
 }
 
@@ -1337,6 +1391,7 @@ func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, ou
 	}
 	a := w.nodes[0]
 	ctx := context.Background()
+	endHA := w.withHA(seed)
 	wasRunning := a.n.guests.running[w.guest]
 	_, err := a.mover.Start(moveCtx(ctx), w.kind, w.guest, models.MoveRequest{To: w.nodes[1].n.id})
 	started := err == nil
@@ -1365,6 +1420,8 @@ func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, ou
 			w.operatorStops()
 		case 5:
 			w.runnerDies()
+		case 6, 7:
+			w.setHA(w.intn(2) == 0)
 		}
 	}
 	w.mu.Lock()
@@ -1380,7 +1437,7 @@ func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, ou
 		if f := w.failure(); f != "" {
 			break
 		}
-		if w.settled() && w.runsAgain(wasRunning) {
+		if w.settled() && w.runsAgain(wasRunning) && w.haAgrees() == "" {
 			break
 		}
 		w.upkeep()
@@ -1394,7 +1451,7 @@ func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, ou
 			mn.lock.Unlock()
 		}
 		if time.Now().After(deadline) {
-			w.fail("not settled (ran before: %v): %s", wasRunning, w.describe())
+			w.fail("not settled (ran before: %v; HA: %q): %s", wasRunning, w.haAgrees(), w.describe())
 			break
 		}
 		time.Sleep(2 * time.Millisecond)
@@ -1403,8 +1460,12 @@ func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, ou
 		mn.stopMover()
 	}
 	w.stops.Wait()
+	endHA()
 	if f := w.failure(); f != "" {
 		return f, ""
+	}
+	if how := w.haAgrees(); how != "" {
+		w.fail("at the end: %s", how)
 	}
 	w.end(started, wasRunning)
 	w.outcome = "refused"
@@ -1422,6 +1483,9 @@ func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, ou
 	}
 	if w.outcomeLeft {
 		w.outcome += "+left down"
+	}
+	if s, _ := w.m.GuestSettings(w.guest); s.HA != nil {
+		w.outcome += "+HA"
 	}
 	return w.failure(), ""
 }

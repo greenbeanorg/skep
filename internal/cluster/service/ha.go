@@ -76,7 +76,7 @@ func (s *Service) HARead(ctx context.Context, after uint64, wait time.Duration) 
 	view := s.machine.View()
 	ha := s.machine.HA(s.cfg.NodeID)
 	a.ClusterID, a.Index, a.FeatureLevel, a.Stalled = ha.ClusterID, ha.Index, ha.FeatureLevel, view.Stalled != nil
-	a.Epoch = ha.Epoch
+	a.Epoch, a.Applied = ha.Epoch, ha.Applied
 	a.Current = s.acceptedNow().source == "state machine" && upToDate(st, view)
 	a.Confirmed = covered && a.Current
 	if a.Stalled || !a.Current {

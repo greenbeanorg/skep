@@ -24,7 +24,7 @@ import (
 
 const (
 	guest1 = "a1b2c3d4-0000-4000-8000-000000000001"
-	op1    = "0f0f0f0f-0000-4000-8000-000000000001"
+	op1    = "gha-0123456789abcdef01234567" // as skep-api makes them
 	clus   = "7d1c2a9e-1b0f-4f3e-9a51-2c6b8e0d4f10"
 	other  = "11111111-0000-4000-8000-000000000002"
 )
@@ -156,9 +156,12 @@ func (r *rig) flag() string {
 
 func (r *rig) finding() string {
 	r.t.Helper()
-	e, _, err := r.store.Elsewhere(context.Background(), guest1)
+	e, found, err := r.store.Elsewhere(context.Background(), guest1)
 	if err != nil {
 		r.t.Fatal(err)
+	}
+	if found && e.Owner == "" {
+		return "a finding without an owner"
 	}
 	return e.Owner
 }

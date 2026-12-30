@@ -124,6 +124,17 @@ func TestOwedPassesOverHA(t *testing.T) {
 		}
 		m.Stop()
 	}
+	// Nor behind a start that failed only for want of a lease.
+	for code, want := range map[string]bool{models.CodeHANoLease: true, models.CodeClusterStateUnknown: true, "vm_start_failed": false} {
+		failed := task(models.TaskVMStart)
+		failed.Status, failed.Error = models.TaskFailed, &models.TaskError{Code: code}
+		a := &scripted{result: map[string]any{"move_id": "m1", "changed": true, "start_due": true}, list: []models.Task{failed, task(models.TaskGuestLeaveCancel)}}
+		m := scriptedMover(a)
+		if due, _, err := m.owed(context.Background(), "vm", haGuest, "m1", false); err != nil || due != want {
+			t.Errorf("a start that failed with %s: due %v, %v", code, due, err)
+		}
+		m.Stop()
+	}
 }
 
 // D17: an HA guest moves only to a node whose agent accepts HA.

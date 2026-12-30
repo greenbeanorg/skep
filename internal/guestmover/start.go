@@ -65,6 +65,12 @@ func clusterUnknown(err error) bool {
 	return errors.As(err, &me) && me.Code == models.CodeClusterStateUnknown
 }
 
+// waitsForCluster says that a start's task failed only for want of a lease
+// or of a confirmed state (amendment 13): it is asked again.
+func waitsForCluster(e *models.TaskError) bool {
+	return e != nil && (e.Code == models.CodeHANoLease || e.Code == models.CodeClusterStateUnknown)
+}
+
 // errStopping is a start asked while the guest still stops, errStarting one
 // asked while it starts already (amendment 11).
 var (
@@ -122,7 +128,7 @@ func (m *Mover) startGuest(ctx context.Context, kind, id string, say func(string
 				err = &models.Error{Code: models.CodeShuttingDown, Message: "the agent stopped during the start"}
 			case d.Error != nil:
 				err = &models.Error{Code: d.Error.Code, Message: d.Error.Message, Details: d.Error.Details}
-				if d.Error.Code != models.CodeHANoLease && d.Error.Code != models.CodeClusterStateUnknown {
+				if !waitsForCluster(d.Error) {
 					return err
 				}
 			default:
@@ -241,6 +247,11 @@ func (m *Mover) owed(ctx context.Context, kind, guestID, moveID string, ranBefor
 			// A change of HA is no answer to who starts the guest
 			// (amendment 13).
 			if t.Type == models.TaskGuestHASet || t.Type == models.TaskGuestHAClear {
+				continue
+			}
+			// Nor is a start that the agent refused in its task for want of
+			// a lease: startGuest would have asked again.
+			if (t.Type == models.TaskVMStart || t.Type == models.TaskContainerStart) && t.Status == models.TaskFailed && waitsForCluster(t.Error) {
 				continue
 			}
 			switch {

@@ -9,6 +9,7 @@
 package guestha
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -81,6 +82,9 @@ type Options struct {
 	AllowWithoutWatchdog bool
 	Logger               *slog.Logger
 	Now                  func() time.Time
+	// AskEvery and AskFor are how often and how long a task asks for a
+	// confirmed state; a second and ten when not set.
+	AskEvery, AskFor time.Duration
 }
 
 // Service is the agent's part of HA.
@@ -115,13 +119,13 @@ func New(o Options) (*Service, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &Service{o: o, log: o.Logger, against: map[string]standing{}, askEvery: askEvery, askFor: askFor}, nil
+	return &Service{o: o, log: o.Logger, against: map[string]standing{}, askEvery: cmp.Or(o.AskEvery, askEvery), askFor: cmp.Or(o.AskFor, askFor)}, nil
 }
 
 // Register registers the two task types.
 func (s *Service) Register() error {
 	for _, d := range []tasks.Definition{
-		{Type: models.TaskGuestHASet, Timeout: taskTimeout, Validate: validate(true), Run: s.runSet},
+		{Type: models.TaskGuestHASet, Timeout: taskTimeout, Validate: validate(true), Run: s.RunSet},
 		{Type: models.TaskGuestHAClear, Timeout: taskTimeout, Validate: validate(false), Run: s.runClear},
 	} {
 		if err := s.o.Engine.Register(d); err != nil {
@@ -149,7 +153,7 @@ func parse(p json.RawMessage, set bool) (models.HATask, error) {
 		return r, models.Invalid("this request takes no operation ID and no form")
 	case set && r.Form != models.HAFormPending && r.Form != models.HAFormOff:
 		return r, models.Invalid(`form must be "pending" or "off"`)
-	case set && r.Form == models.HAFormPending && !hostops.ValidID(r.OpID):
+	case set && r.Form == models.HAFormPending && !haapi.ValidOpID(r.OpID):
 		return r, models.Invalid("invalid operation ID")
 	}
 	return r, nil
@@ -202,7 +206,8 @@ func (s *Service) State(ctx context.Context) (models.AgentHA, error) {
 }
 
 // runSet is guest.ha.set.
-func (s *Service) runSet(ctx context.Context, task tasks.Task, report tasks.Reporter) (any, error) {
+// RunSet is guest.ha.set, as the engine runs it.
+func (s *Service) RunSet(ctx context.Context, task tasks.Task, report tasks.Reporter) (any, error) {
 	p, err := parse(task.Payload, true)
 	if err != nil {
 		return nil, err

@@ -339,7 +339,9 @@ type HAView struct {
 	// older than what the nodes hold.
 	Epoch uint64
 	// Index changes whenever any guest's settings change.
-	Index        uint64
+	Index uint64
+	// Applied is the last entry this copy holds, whatever it changed.
+	Applied      uint64
 	FeatureLevel int
 	// Guests are the guests whose owner is node or whose replication
 	// target is node, by ID.
@@ -351,7 +353,7 @@ type HAView struct {
 func (m *Machine) HA(node string) HAView {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	v := HAView{ClusterID: m.st.clusterID, Epoch: m.st.epoch, Index: m.settingsIndex, FeatureLevel: max(m.st.featureLevel, 1), Guests: []HAGuest{}}
+	v := HAView{ClusterID: m.st.clusterID, Epoch: m.st.epoch, Index: m.settingsIndex, Applied: m.applied, FeatureLevel: max(m.st.featureLevel, 1), Guests: []HAGuest{}}
 	for _, g := range m.st.sortedGuests() {
 		set := m.st.settings[g.ID]
 		set.GuestID = g.ID

@@ -57,7 +57,14 @@ type Options struct {
 	Peers  func() (peerapi.PeersAnswer, bool)
 	Quorum func() bool
 	Logger *slog.Logger
+	// Times replaces the service's own when it is not nil.
+	Times *Times
 }
+
+// Times are the limits of a change: how long an entry of unknown outcome is
+// repeated, how long a request waits, a task, and this node's copy; and the
+// pause between two tries.
+type Times struct{ RepeatFor, AnswerIn, TaskFor, ShowFor, Pause time.Duration }
 
 // Times of a change and of the settling round.
 const (
@@ -86,7 +93,6 @@ type Service struct {
 	o   Options
 	log *slog.Logger
 
-	// Shorter in tests.
 	repeatFor, answerIn, taskFor, showFor, pause time.Duration
 
 	mu sync.Mutex
@@ -112,7 +118,7 @@ func (s *Service) older(a haapi.Answer, guestID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	w := s.written[guestID]
-	return a.ClusterID == w.cluster && a.Index < w.index
+	return a.ClusterID == w.cluster && a.Applied < w.index
 }
 
 // New returns a service; Stop ends what it does.
@@ -121,8 +127,12 @@ func New(o Options) *Service {
 		o.Logger = slog.Default()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Service{o: o, log: o.Logger, repeatFor: RepeatFor, answerIn: AnswerIn, taskFor: taskFor, showFor: showFor,
-		pause: 500 * time.Millisecond, written: map[string]writtenAt{}, ctx: ctx, cancel: cancel}
+	t := Times{RepeatFor, AnswerIn, taskFor, showFor, 500 * time.Millisecond}
+	if o.Times != nil {
+		t = *o.Times
+	}
+	return &Service{o: o, log: o.Logger, repeatFor: t.RepeatFor, answerIn: t.AnswerIn, taskFor: t.TaskFor, showFor: t.ShowFor,
+		pause: t.Pause, written: map[string]writtenAt{}, ctx: ctx, cancel: cancel}
 }
 
 // Stop ends the changes under way and waits for them.
@@ -494,12 +504,13 @@ func (s *Service) shown(ctx context.Context, guestID string, on bool) (models.HA
 	var after uint64
 	for {
 		a, err := s.o.HA.Read(ctx, after, haapi.MaxWait)
-		if err == nil && !s.older(a, guestID) {
+		behind := err == nil && s.older(a, guestID)
+		if err == nil && !behind {
 			if g, ok := a.Find(guestID); ok && g.HighlyAvailable() == on {
 				return s.view(ctx, g), true
 			}
 		}
-		if err == nil && a.Index != after {
+		if err == nil && !behind && a.Index != after {
 			after = a.Index
 		} else if s.sleep(ctx) != nil {
 			return models.HAView{}, false

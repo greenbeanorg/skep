@@ -94,6 +94,9 @@ type Answer struct {
 	FeatureLevel int    `json:"feature_level"`
 	// Index changes whenever any guest's level-2 settings change.
 	Index uint64 `json:"index"`
+	// Applied is the last entry this node's copy holds, whether it changed
+	// anything or not: a copy at or after a write's index has seen it.
+	Applied uint64 `json:"applied"`
 	// Epoch is 1 until a recover or a restore of the cluster raises it.
 	Epoch uint64 `json:"epoch"`
 	// Current is peers-read's rule: the accepted keys come from the state

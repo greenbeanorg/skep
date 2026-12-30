@@ -31,22 +31,23 @@ const (
 // a skep-api. cut stops the skep-api at its n-th step: a call that changes
 // something, before or after it took effect.
 type world struct {
-	mu       sync.Mutex
-	index    uint64
-	on       bool   // the state
-	flag     string // the agent's row: "", pending or on
-	lag      int    // reads that still show the state before the last write
-	old      bool
-	g        haapi.Guest
-	current  bool
-	allow    bool
-	tr       models.TargetReplica
-	members  int
-	unfin    bool
-	noLease  bool
-	stuckOff bool // a task off fails: no confirmed answer
-	writes   []haapi.WriteRequest
-	forms    []string
+	mu sync.Mutex
+	// index moves with a change, applied with every entry.
+	index, applied uint64
+	on             bool   // the state
+	flag           string // the agent's row: "", pending or on
+	lag            int    // reads that still show the state before the last write
+	old            bool
+	g              haapi.Guest
+	current        bool
+	allow          bool
+	tr             models.TargetReplica
+	members        int
+	unfin          bool
+	noLease        bool
+	stuckOff       bool // a task off fails: no confirmed answer
+	writes         []haapi.WriteRequest
+	forms          []string
 	// write answers instead of the state machine.
 	write func(n int, req haapi.WriteRequest) error
 	tasks map[string]models.TaskDetail
@@ -58,7 +59,7 @@ type world struct {
 }
 
 func newWorld() *world {
-	return &world{index: 10, current: true, allow: true, members: 3, tasks: map[string]models.TaskDetail{}, locks: map[string]bool{},
+	return &world{index: 10, applied: 10, current: true, allow: true, members: 3, tasks: map[string]models.TaskDetail{}, locks: map[string]bool{},
 		tr: models.TargetReplica{HAAllowed: true},
 		g: haapi.Guest{ID: guest, Kind: "vm", Name: "web1", Owner: me, Replication: &clusterstate.Replication{Target: target, IntervalS: 300},
 			ReplicaReady: []clusterstate.ReplicaReady{{Target: target, Ready: true, Base: "skep-repl-1"}}}}
@@ -90,15 +91,15 @@ func (w *world) Read(ctx context.Context, after uint64, wait time.Duration) (haa
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	g := w.g
-	on, index := w.on, w.index
+	on, index, applied := w.on, w.index, w.applied
 	if w.lag > 0 {
 		w.lag--
-		on, index = w.old, w.index-1
+		on, index, applied = w.old, w.index-1, w.applied-1
 	}
 	if on {
 		g.HA = &clusterstate.HASetting{On: true}
 	}
-	return haapi.Answer{ClusterID: "c", NodeID: me, Epoch: 1, FeatureLevel: 2, Index: index, Current: w.current, Confirmed: true, Guests: []haapi.Guest{g}}, nil
+	return haapi.Answer{ClusterID: "c", NodeID: me, Epoch: 1, FeatureLevel: 2, Index: index, Applied: applied, Current: w.current, Confirmed: true, Guests: []haapi.Guest{g}}, nil
 }
 
 func (w *world) Write(ctx context.Context, req haapi.WriteRequest) (haapi.WriteResult, error) {
@@ -116,13 +117,14 @@ func (w *world) Write(ctx context.Context, req haapi.WriteRequest) (haapi.WriteR
 	}
 	out := haapi.WriteUnchanged
 	err := w.step(ctx, func() {
+		w.applied++
 		if w.on != d.On {
 			w.old, w.on, out = w.on, d.On, haapi.WriteApplied
 			w.index++
 			w.lag = 2
 		}
 	})
-	return haapi.WriteResult{Index: w.index, ClusterID: "c", Outcome: out}, err
+	return haapi.WriteResult{Index: w.applied, ClusterID: "c", Outcome: out}, err
 }
 
 func (w *world) HAGuests(ctx context.Context) (models.AgentHA, error) {
@@ -498,5 +500,19 @@ func TestSettleBehindTheEntry(t *testing.T) {
 	s.Settle(context.Background())
 	if !w.on || w.flag == "" || len(w.writes) != 1 {
 		t.Fatalf("on=%v flag %q, %d writes", w.on, w.flag, len(w.writes))
+	}
+}
+
+// An off that changes nothing is an entry like any other: the state's own
+// index does not move with it, and the copy that holds it is not behind.
+func TestUnchangedEntryIsNotBehind(t *testing.T) {
+	w := newWorld()
+	s := w.api(t)
+	w.flag = models.HAFlagPending
+	if _, err := s.Set(ctx(), "vm", guest, false); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := s.Get(ctx(), "vm", guest); err != nil || v.On {
+		t.Fatalf("after an unchanged off: %+v %v", v, err)
 	}
 }
