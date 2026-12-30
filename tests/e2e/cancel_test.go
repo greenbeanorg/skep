@@ -55,7 +55,6 @@ func (noCluster) Read(context.Context) (haapi.Answer, error) {
 
 func (noCluster) State() ha.State { return ha.State{Reason: "skep-cluster does not run"} }
 
-
 func (discoverer) Discover(context.Context) (models.Hardware, error) {
 	return models.Hardware{Platform: models.PlatformLinuxDev}, nil
 }
