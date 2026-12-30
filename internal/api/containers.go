@@ -203,6 +203,11 @@ func (h *handler) deleteContainer(w http.ResponseWriter, r *http.Request) {
 	if r, ok = withIdempotencyKey(w, r); !ok {
 		return
 	}
+	if err := h.refuseWhileHA(r, id, haDelete); err != nil {
+		h.auditContainer(r, models.TaskContainerDelete, id, nil, err)
+		h.fail(w, r, err)
+		return
+	}
 	pre := h.replicaBeforeDelete(r, id)
 	task, err := h.containers.DeleteContainer(r.Context(), id)
 	if err != nil {

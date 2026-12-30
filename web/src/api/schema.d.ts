@@ -1811,6 +1811,56 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/vms/{id}/ha": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["VMID"];
+            };
+            cookie?: never;
+        };
+        /**
+         * The VM's high availability
+         * @description Served by the guest's owner (forwarded there) and without quorum.
+         *     `on` is the cluster's setting. `protected` says that another node
+         *     could take the guest over: a ready replica on a member, no missing
+         *     bridge, three voting members; `not_protected` lists what is
+         *     missing. This version neither stops nor restarts a guest by
+         *     itself. `host` is the mark the owner's agent holds, which keeps
+         *     the guest from starting without a lease. While this node's copy of
+         *     the cluster state is not current it answers 503 `no_quorum`.
+         *     Takes no `node` parameter.
+         */
+        get: operations["getVMHA"];
+        /**
+         * Turn the VM's high availability on or off
+         * @description Needs quorum. The guest is not touched. `{"on": true}` is refused
+         *     (409 `ha_refused`, `details.reason`) without replication
+         *     (`no_replication`), when the target is not a member
+         *     (`target_not_member`), has no ready replica
+         *     (`replica_not_ready`) or lacks a bridge (`missing_bridges`), with
+         *     fewer than three voting members (`voters`), when this node has no
+         *     lease (`no_lease`), while the guest moves (`moving`) or a restore
+         *     over it has not settled (`busy`), below feature level 2
+         *     (`level`), and when the agent of the owner or of the target does
+         *     not accept HA without a watchdog (`no_watchdog`). With HA on, the
+         *     guest starts only while its node holds a lease, and turning its
+         *     replication off or giving it another target, deleting it and
+         *     restoring over it are refused with 409 `ha_on`. `{"on": false}`
+         *     turns it off; `mark_left` says that the setting is written and the
+         *     host's mark is removed later. 503 `no_quorum` with
+         *     `details.outcome` `unknown` says that the change may still come:
+         *     ask for the setting. Audited as `ha.set`.
+         */
+        put: operations["setVMHA"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/vms/{id}/backup-job": {
         parameters: {
             query?: never;
@@ -2241,6 +2291,56 @@ export interface paths {
          *     words.
          */
         post: operations["backupContainer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/containers/{id}/ha": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * The jail's high availability
+         * @description Served by the guest's owner (forwarded there) and without quorum.
+         *     `on` is the cluster's setting. `protected` says that another node
+         *     could take the guest over: a ready replica on a member, no missing
+         *     bridge, three voting members; `not_protected` lists what is
+         *     missing. This version neither stops nor restarts a guest by
+         *     itself. `host` is the mark the owner's agent holds, which keeps
+         *     the guest from starting without a lease. While this node's copy of
+         *     the cluster state is not current it answers 503 `no_quorum`.
+         *     Takes no `node` parameter.
+         */
+        get: operations["getContainerHA"];
+        /**
+         * Turn the jail's high availability on or off
+         * @description Needs quorum. The guest is not touched. `{"on": true}` is refused
+         *     (409 `ha_refused`, `details.reason`) without replication
+         *     (`no_replication`), when the target is not a member
+         *     (`target_not_member`), has no ready replica
+         *     (`replica_not_ready`) or lacks a bridge (`missing_bridges`), with
+         *     fewer than three voting members (`voters`), when this node has no
+         *     lease (`no_lease`), while the guest moves (`moving`) or a restore
+         *     over it has not settled (`busy`), below feature level 2
+         *     (`level`), and when the agent of the owner or of the target does
+         *     not accept HA without a watchdog (`no_watchdog`). With HA on, the
+         *     guest starts only while its node holds a lease, and turning its
+         *     replication off or giving it another target, deleting it and
+         *     restoring over it are refused with 409 `ha_on`. `{"on": false}`
+         *     turns it off; `mark_left` says that the setting is written and the
+         *     host's mark is removed later. 503 `no_quorum` with
+         *     `details.outcome` `unknown` says that the change may still come:
+         *     ask for the setting. Audited as `ha.set`.
+         */
+        put: operations["setContainerHA"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3442,6 +3542,38 @@ export interface components {
             error_code?: string;
             reason?: string;
         };
+        HASetRequest: {
+            on: boolean;
+        };
+        HAView: {
+            guest_id: string;
+            /** @description The cluster's setting. */
+            on: boolean;
+            /** @description HA is on and nothing is missing for another node to take the guest over. */
+            protected: boolean;
+            /** @description What is missing, when HA is on. */
+            not_protected: {
+                /** @description `voters`, `no_replication`, `target_not_member`, `replica_not_ready` or `missing_bridges`. */
+                reason: string;
+                message: string;
+            }[];
+            /** @description The mark the owner's agent holds, null without one. */
+            host: {
+                /** @enum {string} */
+                state: "pending" | "on";
+                /** Format: date-time */
+                since: string;
+            } | null;
+            /** @description Why the agent did not say; host is null then. */
+            host_error?: components["schemas"]["ReplicationError"];
+            /**
+             * @description PUT's outcome.
+             * @enum {string}
+             */
+            outcome?: "applied" | "unchanged";
+            /** @description HA is off, and the host's mark is still there; it is removed later. */
+            mark_left?: components["schemas"]["ReplicationError"];
+        };
         BackupJobView: {
             guest_id: string;
             job: {
@@ -3667,7 +3799,7 @@ export interface components {
                  *     by task submission, which is not exposed yet.
                  * @enum {string}
                  */
-                code: "invalid_request" | "not_found" | "method_not_allowed" | "internal_error" | "service_unavailable" | "agent_unavailable" | "agent_version_mismatch" | "unauthenticated" | "invalid_credentials" | "forbidden" | "rate_limited" | "setup_required" | "username_taken" | "last_admin" | "unknown_role" | "no_quorum" | "users_import_pending" | "too_many_users" | "cluster_refused" | "voters_unanswered" | "cluster_id_mismatch" | "resource_busy" | "idempotency_key_conflict" | "not_cancellable" | "queue_full" | "shutting_down" | "node_draining" | "too_many_guests" | "replication_refused" | "move_refused" | "activation_refused" | "cluster_state_unknown";
+                code: "invalid_request" | "not_found" | "method_not_allowed" | "internal_error" | "service_unavailable" | "agent_unavailable" | "agent_version_mismatch" | "unauthenticated" | "invalid_credentials" | "forbidden" | "rate_limited" | "setup_required" | "username_taken" | "last_admin" | "unknown_role" | "no_quorum" | "users_import_pending" | "too_many_users" | "cluster_refused" | "voters_unanswered" | "cluster_id_mismatch" | "resource_busy" | "idempotency_key_conflict" | "not_cancellable" | "queue_full" | "shutting_down" | "node_draining" | "too_many_guests" | "replication_refused" | "move_refused" | "activation_refused" | "cluster_state_unknown" | "ha_refused" | "ha_on" | "ha_no_lease" | "ha_not_owner" | "guest_elsewhere";
                 /** @description Human-readable description. */
                 message: string;
                 request_id?: string;
@@ -4094,6 +4226,18 @@ export interface components {
         };
     };
     responses: {
+        /**
+         * @description The change of HA was refused (`ha_refused`); `details.reason` says
+         *     why.
+         */
+        HARefused: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
         /**
          * @description The backup was refused before anything changed
          *     (`backup_refused`); `details.reason` says why.
@@ -7084,6 +7228,65 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
+    getVMHA: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["VMID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The guest's HA setting. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HAView"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["HARefused"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    setVMHA: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["VMID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HASetRequest"];
+            };
+        };
+        responses: {
+            /** @description The setting as it is now, with the outcome. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HAView"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["HARefused"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     getVMBackupJob: {
         parameters: {
             query?: never;
@@ -7628,6 +7831,65 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["BackupRefused"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getContainerHA: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The guest's HA setting. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HAView"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["HARefused"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    setContainerHA: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HASetRequest"];
+            };
+        };
+        responses: {
+            /** @description The setting as it is now, with the outcome. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HAView"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["HARefused"];
             503: components["responses"]["Unavailable"];
         };
     };

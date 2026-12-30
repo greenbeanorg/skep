@@ -161,6 +161,8 @@ tags:
     description: The replicas a node holds of other nodes' guests
   - name: backups
     description: Guest backups in a node's backup directory, and restores
+  - name: ha
+    description: High availability of a guest
 paths:
   /health:
     get:
@@ -3142,6 +3144,89 @@ paths:
           $ref: "#/components/responses/BackupRefused"
         "503":
           $ref: "#/components/responses/Unavailable"
+  /vms/{id}/ha:
+    parameters:
+      - $ref: "#/components/parameters/VMID"
+    get:
+      tags: [ha]
+      operationId: getVMHA
+      summary: The VM's high availability
+      x-skep-permission: vm:read
+      description: |
+        Served by the guest's owner (forwarded there) and without quorum.
+        `on` is the cluster's setting. `protected` says that another node
+        could take the guest over: a ready replica on a member, no missing
+        bridge, three voting members; `not_protected` lists what is
+        missing. This version neither stops nor restarts a guest by
+        itself. `host` is the mark the owner's agent holds, which keeps
+        the guest from starting without a lease. While this node's copy of
+        the cluster state is not current it answers 503 `no_quorum`.
+        Takes no `node` parameter.
+      responses:
+        "200":
+          description: The guest's HA setting.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HAView"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/HARefused"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    put:
+      tags: [ha]
+      operationId: setVMHA
+      summary: Turn the VM's high availability on or off
+      x-skep-permission: ha:manage
+      description: |
+        Needs quorum. The guest is not touched. `{"on": true}` is refused
+        (409 `ha_refused`, `details.reason`) without replication
+        (`no_replication`), when the target is not a member
+        (`target_not_member`), has no ready replica
+        (`replica_not_ready`) or lacks a bridge (`missing_bridges`), with
+        fewer than three voting members (`voters`), when this node has no
+        lease (`no_lease`), while the guest moves (`moving`) or a restore
+        over it has not settled (`busy`), below feature level 2
+        (`level`), and when the agent of the owner or of the target does
+        not accept HA without a watchdog (`no_watchdog`). With HA on, the
+        guest starts only while its node holds a lease, and turning its
+        replication off or giving it another target, deleting it and
+        restoring over it are refused with 409 `ha_on`. `{"on": false}`
+        turns it off; `mark_left` says that the setting is written and the
+        host's mark is removed later. 503 `no_quorum` with
+        `details.outcome` `unknown` says that the change may still come:
+        ask for the setting. Audited as `ha.set`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HASetRequest"
+      responses:
+        "200":
+          description: The setting as it is now, with the outcome.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HAView"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/HARefused"
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /vms/{id}/backup-job:
     parameters:
       - $ref: "#/components/parameters/VMID"
@@ -3799,6 +3884,94 @@ paths:
           $ref: "#/components/responses/BackupRefused"
         "503":
           $ref: "#/components/responses/Unavailable"
+  /containers/{id}/ha:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,64}$"
+    get:
+      tags: [ha]
+      operationId: getContainerHA
+      summary: The jail's high availability
+      x-skep-permission: container:read
+      description: |
+        Served by the guest's owner (forwarded there) and without quorum.
+        `on` is the cluster's setting. `protected` says that another node
+        could take the guest over: a ready replica on a member, no missing
+        bridge, three voting members; `not_protected` lists what is
+        missing. This version neither stops nor restarts a guest by
+        itself. `host` is the mark the owner's agent holds, which keeps
+        the guest from starting without a lease. While this node's copy of
+        the cluster state is not current it answers 503 `no_quorum`.
+        Takes no `node` parameter.
+      responses:
+        "200":
+          description: The guest's HA setting.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HAView"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/HARefused"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    put:
+      tags: [ha]
+      operationId: setContainerHA
+      summary: Turn the jail's high availability on or off
+      x-skep-permission: ha:manage
+      description: |
+        Needs quorum. The guest is not touched. `{"on": true}` is refused
+        (409 `ha_refused`, `details.reason`) without replication
+        (`no_replication`), when the target is not a member
+        (`target_not_member`), has no ready replica
+        (`replica_not_ready`) or lacks a bridge (`missing_bridges`), with
+        fewer than three voting members (`voters`), when this node has no
+        lease (`no_lease`), while the guest moves (`moving`) or a restore
+        over it has not settled (`busy`), below feature level 2
+        (`level`), and when the agent of the owner or of the target does
+        not accept HA without a watchdog (`no_watchdog`). With HA on, the
+        guest starts only while its node holds a lease, and turning its
+        replication off or giving it another target, deleting it and
+        restoring over it are refused with 409 `ha_on`. `{"on": false}`
+        turns it off; `mark_left` says that the setting is written and the
+        host's mark is removed later. 503 `no_quorum` with
+        `details.outcome` `unknown` says that the change may still come:
+        ask for the setting. Audited as `ha.set`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HASetRequest"
+      responses:
+        "200":
+          description: The setting as it is now, with the outcome.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HAView"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/HARefused"
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /containers/{id}/backup-job:
     parameters:
       - name: id
@@ -3971,6 +4144,14 @@ components:
       schema:
         type: string
   responses:
+    HARefused:
+      description: |
+        The change of HA was refused (`ha_refused`); `details.reason` says
+        why.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
     BackupRefused:
       description: |
         The backup was refused before anything changed
@@ -5846,6 +6027,56 @@ components:
           type: string
         reason:
           type: string
+    HASetRequest:
+      type: object
+      additionalProperties: false
+      required: ["on"]
+      properties:
+        "on": { type: boolean }
+    HAView:
+      type: object
+      required: [guest_id, "on", protected, not_protected, host]
+      properties:
+        guest_id: { type: string }
+        "on":
+          type: boolean
+          description: The cluster's setting.
+        protected:
+          type: boolean
+          description: HA is on and nothing is missing for another node to take the guest over.
+        not_protected:
+          type: array
+          description: What is missing, when HA is on.
+          items:
+            type: object
+            required: [reason, message]
+            properties:
+              reason:
+                type: string
+                description: "`voters`, `no_replication`, `target_not_member`, `replica_not_ready` or `missing_bridges`."
+              message: { type: string }
+        host:
+          type: object
+          nullable: true
+          required: [state, since]
+          description: The mark the owner's agent holds, null without one.
+          properties:
+            state:
+              type: string
+              enum: [pending, "on"]
+            since: { type: string, format: date-time }
+        host_error:
+          allOf:
+            - $ref: "#/components/schemas/ReplicationError"
+          description: Why the agent did not say; host is null then.
+        outcome:
+          type: string
+          enum: [applied, unchanged]
+          description: PUT's outcome.
+        mark_left:
+          allOf:
+            - $ref: "#/components/schemas/ReplicationError"
+          description: HA is off, and the host's mark is still there; it is removed later.
     BackupJobView:
       type: object
       required: [guest_id, job, daily_hour, schedule]
@@ -6323,6 +6554,11 @@ components:
                 - move_refused
                 - activation_refused
                 - cluster_state_unknown
+                - ha_refused
+                - ha_on
+                - ha_no_lease
+                - ha_not_owner
+                - guest_elsewhere
             message:
               type: string
               description: Human-readable description.

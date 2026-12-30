@@ -170,6 +170,11 @@ func (m *Mover) Start(ctx context.Context, kind, guestID string, req models.Move
 		release()
 		return out, err
 	}
+	if g.HighlyAvailable() && !tr.HAAllowed {
+		release()
+		return out, models.MoveRefused(models.ReasonNoWatchdog, "HA is on for the guest, and the target's agent does not accept HA without a "+
+			"watchdog: set ha.allow_without_watchdog on it, or turn HA off first", nil)
+	}
 	mode := ""
 	if tr.State == models.ReplicaReady && tr.Base != nil {
 		mode, err = m.o.Agent.NextMode(actx, kind, guestID, tr.Base)

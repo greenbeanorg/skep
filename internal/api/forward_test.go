@@ -156,6 +156,8 @@ var (
 		"POST /vms/{id}/backups", "POST /containers/{id}/backups",
 		// A guest's daily backup job (step 9a-3c, D23, D24).
 		"GET /vms/{id}/backup-job", "PUT /vms/{id}/backup-job", "GET /containers/{id}/backup-job", "PUT /containers/{id}/backup-job",
+		// HA of a guest (ADR 0014 amendment 13, D16).
+		"GET /vms/{id}/ha", "PUT /vms/{id}/ha", "GET /containers/{id}/ha", "PUT /containers/{id}/ha",
 		// A planned move (step 9b-1a, D29).
 		"POST /vms/{id}/move", "GET /vms/{id}/move", "POST /vms/{id}/move/abort",
 		"POST /containers/{id}/move", "GET /containers/{id}/move", "POST /containers/{id}/move/abort",
@@ -186,7 +188,7 @@ func TestRouteScopes(t *testing.T) {
 			want[k] = sc
 		}
 	}
-	if len(want) != 64 { // 8 + 9 + 15 new, the six of step 8e-1, the hardware route, the console, six replication routes, two replica routes, four backup routes, two set-aside routes, four backup-job routes, six move routes
+	if len(want) != 68 { // 8 + 9 + 15 new, the six of step 8e-1, the hardware route, the console, six replication routes, two replica routes, four backup routes, two set-aside routes, four backup-job routes, four HA routes, six move routes
 		t.Fatalf("%d routes listed", len(want))
 	}
 	nodeHandler, recv, _, _ := nodeRig(t, shared(t), true)
@@ -561,7 +563,7 @@ func TestNodeHandlerWithoutQuorum(t *testing.T) {
 			}
 		}
 	}
-	if needs != 30 { // with the four replication writes (step 9a-2b), the replica discard (step 9a-2c), the restore (step 9a-3a), the set-aside discard (amendment 6), the two backup-job writes (step 9a-3c) and the four move writes (step 9b-1a)
+	if needs != 32 { // with the four replication writes (step 9a-2b), the replica discard (step 9a-2c), the restore (step 9a-3a), the set-aside discard (amendment 6), the two backup-job writes (step 9a-3c), the two HA writes (step 9c-1b1) and the four move writes (step 9b-1a)
 		t.Errorf("%d forwardable routes need quorum", needs)
 	}
 	for _, c := range []struct {
@@ -631,7 +633,7 @@ func TestOriginGateOnForwardableRoutes(t *testing.T) {
 			gated = append(gated, rt)
 		}
 	}
-	if len(gated) != 30 { // with the four replication writes (step 9a-2b), the replica discard (step 9a-2c), the restore (step 9a-3a), the set-aside discard (amendment 6), the two backup-job writes (step 9a-3c) and the four move writes (step 9b-1a)
+	if len(gated) != 32 { // with the four replication writes (step 9a-2b), the replica discard (step 9a-2c), the restore (step 9a-3a), the set-aside discard (amendment 6), the two backup-job writes (step 9a-3c), the two HA writes (step 9c-1b1) and the four move writes (step 9b-1a)
 		t.Fatalf("%d routes", len(gated))
 	}
 	// With quorum and a normal session each is forwarded.

@@ -25,6 +25,7 @@ const jailUsage = `usage:
   skepctl jail console-log JAIL [--json]            the end of the console log of its last start
   skepctl jail snapshot list|create|rollback|delete ...   see "skepctl jail snapshot"
   skepctl jail replication show|set|off|run ...          see "skepctl jail replication"
+  skepctl jail ha show|on|off ...                        see "skepctl jail ha"
   skepctl jail move JAIL --to NODE | move show|abort JAIL see "skepctl jail move"
   skepctl jail backup create JAIL [--wait] [--json]        see "skepctl jail backup"
 
@@ -78,6 +79,8 @@ func cmdJail(ctx context.Context, args []string, e env) error {
 		return cmdReplication(ctx, rest, e, jailReplication)
 	case "move":
 		return cmdMove(ctx, rest, e, jailReplication)
+	case "ha":
+		return cmdGuestHA(ctx, rest, e, jailReplication)
 	case "backup":
 		return cmdGuestBackup(ctx, rest, e, jailReplication)
 	case "clone":

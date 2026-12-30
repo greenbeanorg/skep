@@ -2,12 +2,14 @@ package service
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/greenbeanorg/skep/internal/cluster/clusterstate"
 	"github.com/greenbeanorg/skep/internal/cluster/haapi"
 	"github.com/greenbeanorg/skep/internal/cluster/raftnet"
+	"github.com/greenbeanorg/skep/pkg/models"
 )
 
 // D1, D5, D6: guest.ha through ha-write from a follower that owns the
@@ -69,7 +71,24 @@ func TestHAGuestHAWrite(t *testing.T) {
 	if r, err := write(x, clusterstate.TypeGuestHA, "h-3", "user:andy", on); err != nil || r.Outcome != haapi.WriteUnchanged {
 		t.Fatalf("on again with two voters: %+v %v", r, err)
 	}
+	// D18: the owner's health says it once it has lasted two minutes; no
+	// other node's does; and not after HA is off.
+	seen := func() bool { x.svc.haMu.Lock(); defer x.svc.haMu.Unlock(); return !x.svc.unprotected[guestID1].IsZero() }
+	h.eventually("the owner notes it", 10*time.Second, seen)
+	if c := x.svc.Health(ctx).Checks[checkUnprotected]; c.Status != models.HealthOK {
+		t.Fatalf("too early: %+v", c)
+	}
+	x.svc.haMu.Lock()
+	x.svc.unprotected[guestID1] = x.svc.unprotected[guestID1].Add(-unprotectedAfter)
+	x.svc.haMu.Unlock()
+	if c := x.svc.Health(ctx).Checks[checkUnprotected]; c.Status == models.HealthOK || c.Critical || !strings.Contains(c.Error, "2 voters") || !strings.Contains(c.Error, guestID1) {
+		t.Fatalf("after two minutes: %+v", c)
+	}
+	if c := l.svc.Health(ctx).Checks[checkUnprotected]; c.Status != models.HealthOK {
+		t.Fatalf("on another node: %+v", c)
+	}
 	must(x, clusterstate.TypeGuestHA, "h-4", haapi.ActorHA, off)
+	h.eventually("the check is over", 10*time.Second, func() bool { return x.svc.Health(ctx).Checks[checkUnprotected].Status == models.HealthOK && !seen() })
 	if _, err := write(x, clusterstate.TypeGuestHA, "h-5", "user:andy", on); opCode(err) != haapi.CodeVoters {
 		t.Fatalf("on with two voters: %v", err)
 	}

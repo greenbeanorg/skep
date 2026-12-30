@@ -161,6 +161,11 @@ func (s *Service) writeSetting(ctx context.Context, d haapi.ReplicationData) (ha
 // it cannot be asked or refuses, the change goes on and ReplicaLeft names
 // it.
 func (s *Service) Set(ctx context.Context, kind, guestID string, req models.ReplicationSetRequest) (models.ReplicationSetResult, error) {
+	release, err := s.LockGuest(ctx, guestID)
+	if err != nil {
+		return models.ReplicationSetResult{}, err
+	}
+	defer release()
 	a, g, err := s.ownGuest(ctx, kind, guestID)
 	if err != nil {
 		return models.ReplicationSetResult{}, err
@@ -177,6 +182,9 @@ func (s *Service) Set(ctx context.Context, kind, guestID string, req models.Repl
 	if req.Target == nil {
 		if g.Replication == nil {
 			return s.clearLeft(ctx, kind, guestID, out), nil
+		}
+		if err := s.haAllows(ctx, g); err != nil {
+			return out, err
 		}
 		// The target is asked to discard its replica before the off
 		// entry, while it is still the target (review fix G1).
@@ -216,6 +224,9 @@ func (s *Service) Set(ctx context.Context, kind, guestID string, req models.Repl
 		return out, refused(c.Reason, c.Message)
 	}
 	if g.Replication != nil && g.Replication.Target != target {
+		if err := s.haAllows(ctx, g); err != nil {
+			return out, err
+		}
 		// The old target is asked to discard its replica before the new
 		// setting is written (review fix G1).
 		out.ReplicaLeft = s.AskDiscard(ctx, g.Replication.Target, guestID)
@@ -238,6 +249,31 @@ func (s *Service) Set(ctx context.Context, kind, guestID string, req models.Repl
 	}
 	out.TaskID = t.ID
 	return out, nil
+}
+
+// haAllows refuses turning replication off, or giving it another target,
+// while HA is on for the guest, before the target is asked to discard
+// anything (ADR 0014 amendment 13): the entry's own refusal would come
+// after the replica is gone. A target that is no longer a member does not
+// hold the setting, as in the entry's rule. A mark on the host that is not
+// settled yet counts as HA on: its entry may still come.
+func (s *Service) haAllows(ctx context.Context, g haapi.Guest) error {
+	on := g.HighlyAvailable()
+	if !on {
+		h, err := s.o.Agent.HAGuests(ctx)
+		on = err == nil && h.Flag(g.ID) != nil
+	}
+	if !on {
+		return nil
+	}
+	peers, fresh := s.o.Nodes.PeersNow()
+	if !fresh || !peers.Current {
+		return refused(models.ReasonTargetUnusable, "HA is on for the guest, and this node has no current peer list")
+	}
+	if p, ok := peers.Find(g.Replication.Target); ok && p.State == "member" {
+		return models.HAOn(g.ID, "its replication is turned off or gets another target")
+	}
+	return nil
 }
 
 // clearLeft is PUT …/replication off for a guest with no setting (D10):

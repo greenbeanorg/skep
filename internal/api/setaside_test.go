@@ -64,6 +64,7 @@ func TestRestoreOverRoutes(t *testing.T) {
 		asked  bool
 		reason string
 	}{
+		{"HA is on", &listInventory{guests: []guestapi.GuestInfo{guestOn("vm", fwSelf, "smith")}}, over, auth.RoleAdmin, 409, models.CodeHAOn, false, ""},
 		{"name with over", &listInventory{guests: []guestapi.GuestInfo{guestOn("vm", fwSelf, "smith")}},
 			`{"backup_id":"` + fwBackup + `","mode":"over","name":"x"}`, auth.RoleAdmin, 400, models.CodeInvalidRequest, false, ""},
 		{"pool with over", &listInventory{guests: []guestapi.GuestInfo{guestOn("vm", fwSelf, "smith")}},
@@ -80,7 +81,7 @@ func TestRestoreOverRoutes(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			agent := newRecAgent(fwSelf)
 			h := NewHandler(Options{Backend: agent, Auth: e.authn, Users: e.users, Audit: e.access, AuditLog: e.access, Logger: quietLog(),
-				Guests: c.inv})
+				Guests: c.inv, HA: &fakeHA{on: c.name == "HA is on"}})
 			rec := e.serve(h, request{method: http.MethodPost, path: Prefix + "/backups/restore", role: c.role, body: c.body})
 			if rec.Code != c.code || !strings.Contains(rec.Body.String(), c.want) ||
 				(c.reason != "" && !strings.Contains(rec.Body.String(), `"reason":"`+c.reason+`"`)) {

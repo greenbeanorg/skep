@@ -125,3 +125,40 @@ func HARefused(reason, msg string, details map[string]any) *Error {
 func HAOn(guestID, what string) *Error {
 	return &Error{Code: CodeHAOn, Message: "HA is on for the guest: turn HA off before " + what, Details: map[string]any{"guest_id": guestID}}
 }
+
+// HAView is GET …/ha, and PUT's answer with its outcome.
+type HAView struct {
+	GuestID string `json:"guest_id"`
+	// On is the cluster's setting.
+	On bool `json:"on"`
+	// Protected: HA is on and nothing is missing for another node to take
+	// the guest over; NotProtected says what is missing.
+	Protected    bool            `json:"protected"`
+	NotProtected []HAUnprotected `json:"not_protected"`
+	// Host is the mark this node's agent holds for the guest, null without
+	// one or when the agent did not say (HostError).
+	Host      *HAHostMark `json:"host"`
+	HostError *ErrorBody  `json:"host_error,omitempty"`
+	// Outcome is PUT's: applied or unchanged. MarkLeft is PUT off's when
+	// the setting is written and the host's mark is still there: it is
+	// removed later.
+	Outcome  string     `json:"outcome,omitempty"`
+	MarkLeft *ErrorBody `json:"mark_left,omitempty"`
+}
+
+// HAUnprotected is one reason why an HA guest is not protected.
+type HAUnprotected struct {
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
+}
+
+// HAHostMark is the agent's HA flag of a guest: pending or on.
+type HAHostMark struct {
+	State string    `json:"state"`
+	Since time.Time `json:"since"`
+}
+
+// HASetRequest is PUT …/ha's body.
+type HASetRequest struct {
+	On *bool `json:"on"`
+}

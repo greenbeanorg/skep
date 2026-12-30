@@ -38,6 +38,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/forward"
 	"github.com/greenbeanorg/skep/internal/guestinv"
 	"github.com/greenbeanorg/skep/internal/guestmover"
+	"github.com/greenbeanorg/skep/internal/hasetting"
 	"github.com/greenbeanorg/skep/internal/logging"
 	"github.com/greenbeanorg/skep/internal/maintenance"
 	"github.com/greenbeanorg/skep/internal/privdrop"
@@ -340,8 +341,16 @@ func runServer(ctx context.Context, args []string, e env) error {
 		Relay: repl, Quorum: ucopy.Quorum, Logger: log, Resolve: repl.ResolveNode})
 	moverDone := make(chan struct{})
 	go func() { defer close(moverDone); mover.Follow(upkeepCtx) }()
+	// The HA setting of the guests this node owns (step 9c-1b1): its round
+	// settles what a change that was cut off left.
+	highly := hasetting.New(hasetting.Options{Agent: agent, HA: haapi.NewClient(cfg.ClusterSocket), Relay: repl, Peers: node.PeersNow,
+		Quorum: ucopy.Quorum, Logger: log})
+	settleDone := make(chan struct{})
+	go func() { defer close(settleDone); highly.Run(upkeepCtx) }()
 	defer func() {
 		stopUpkeep()
+		highly.Stop()
+		<-settleDone
 		<-upkeepDone
 		<-scheduleDone
 		<-dailyDone
@@ -378,6 +387,7 @@ func runServer(ctx context.Context, args []string, e env) error {
 		Backups:        agent,
 		BackupJobs:     daily,
 		Moves:          mover,
+		HA:             highly,
 	}
 	handler := api.NewHandler(apiOpts)
 	// The node listener's handler shares the backends and the audit, and

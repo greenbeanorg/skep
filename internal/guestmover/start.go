@@ -36,6 +36,8 @@ func passing(err error) (why, taskID string, ok bool) {
 	case models.CodeAgentUnavailable, models.CodeAgentVersionMismatch, models.CodeQueueFull, models.CodeShuttingDown:
 	case models.CodeClusterStateUnknown:
 		return waitingForCluster, "", true
+	case models.CodeHANoLease:
+		return waitingForLease, "", true
 	case models.CodeNodeDraining:
 		if me.Details["reason"] == models.ReasonMaintenance {
 			return "", "", false
@@ -51,6 +53,10 @@ func passing(err error) (why, taskID string, ok bool) {
 // waitingForCluster is a step's message while the agent does not know the
 // cluster's state (amendment 12).
 const waitingForCluster = "waiting for the cluster's state"
+
+// waitingForLease is a step's message while the agent refuses an HA guest's
+// start for want of a lease (amendment 13).
+const waitingForLease = "waiting for this node's lease"
 
 // clusterUnknown says that the agent refused a task only because it could
 // not read a confirmed state of the cluster.
@@ -115,7 +121,10 @@ func (m *Mover) startGuest(ctx context.Context, kind, id string, say func(string
 			case d.Status == models.TaskInterrupted:
 				err = &models.Error{Code: models.CodeShuttingDown, Message: "the agent stopped during the start"}
 			case d.Error != nil:
-				return &models.Error{Code: d.Error.Code, Message: d.Error.Message, Details: d.Error.Details}
+				err = &models.Error{Code: d.Error.Code, Message: d.Error.Message, Details: d.Error.Details}
+				if d.Error.Code != models.CodeHANoLease && d.Error.Code != models.CodeClusterStateUnknown {
+					return err
+				}
 			default:
 				return fmt.Errorf("the start ended %s", d.Status)
 			}
@@ -227,6 +236,11 @@ func (m *Mover) owed(ctx context.Context, kind, guestID, moveID string, ranBefor
 		}
 		for _, t := range page.Items {
 			if t.ResourceType != kind || t.ResourceID != guestID {
+				continue
+			}
+			// A change of HA is no answer to who starts the guest
+			// (amendment 13).
+			if t.Type == models.TaskGuestHASet || t.Type == models.TaskGuestHAClear {
 				continue
 			}
 			switch {
