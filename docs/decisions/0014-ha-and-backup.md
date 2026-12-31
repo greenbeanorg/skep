@@ -5264,6 +5264,13 @@ On three FreeBSD 15.1 nodes, with a jail and a VM without an operating system
   the finding 1.3 s after the entry, and refused the start as root with and
   without `skep-cluster`.
 
+**The fixes after the review (2026-12-31,
+[results](../../tests/integration/cluster/results/9c1b1-fixes-9bcc47c-20261231.md)):**
+`ha clear` was refused with `cluster_state_unknown` with `skep_cluster`
+stopped on the node, and with it stopped on the two others; the mark stayed
+and the jail ran on. With everything up it was refused with `ha_refused`. The
+`moves` check was `ok` in every reading during a move there and back.
+
 **Unit-tested only:** `ha clear` on a node that left its cluster; an entry
 that arrives after later ones; a VM's start that was allowed and is refused
 after its wait; a target without the exception; a guest with an operating
