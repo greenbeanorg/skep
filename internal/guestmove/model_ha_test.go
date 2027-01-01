@@ -403,8 +403,20 @@ func (w *world) outOfTurn() {
 	}
 }
 
-// haAgrees is condition (ii): "", or how the flags and the state differ.
+// haAgrees is condition (ii): "", or how the flags and the state differ. A
+// change that was answered "still under way" goes on by itself with the
+// guest's lock: while the lock of either node cannot be had, a change is
+// under way and nothing is compared. The locks are only tried, never waited
+// for, and are held while the two are compared; w.mu is taken inside them,
+// and no holder of w.mu waits for one.
 func (w *world) haAgrees() string {
+	for _, mn := range w.nodes {
+		release, ok := modelRelay{mn}.TryLockGuest(w.guest)
+		if !ok {
+			return "a change of HA is under way on " + mn.name
+		}
+		defer release()
+	}
 	w.mu.Lock()
 	g, ok := w.m.GuestByID(w.guest)
 	s, _ := w.m.GuestSettings(w.guest)
