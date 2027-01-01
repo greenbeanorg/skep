@@ -642,7 +642,6 @@ func nodeOn(t *testing.T, name string, db *sql.DB) *node {
 	n := &node{t: t, id: nodeID, db: db, disk: newDisk(t), moves: database.NewMoveStore(db), recs: database.NewReplicaStore(db)}
 	n.guests = &fakeGuests{vms: map[string]models.VM{}, cts: map[string]models.Container{}, running: map[string]bool{},
 		state: map[string]string{}, desired: map[string]string{}, db: db}
-	clock := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	n.opts = Options{Ops: n.disk.ops(), Store: n.moves, Replicas: fakeReplicas{ReplicaStore: n.recs, g: n.guests}, Rows: n.guests,
 		Guests: n.guests, NodeID: nodeID, Pool: pool, Bridges: []string{"bridge0"},
 		Running: func(_ context.Context, _, id string) (bool, error) {
@@ -654,7 +653,7 @@ func nodeOn(t *testing.T, name string, db *sql.DB) *node {
 		Firmware: func(context.Context, models.VM) error { return nil },
 		Bhyve:    func(context.Context) error { return nil },
 		Cluster:  lookOf{n},
-		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return clock }}
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)), Now: time.Now}
 	n.svc = newSvc(n.opts)
 	return n
 }
