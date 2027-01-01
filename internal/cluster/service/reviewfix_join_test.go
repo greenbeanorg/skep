@@ -41,7 +41,7 @@ func (h *harness) pad(n int) {
 		if err != nil {
 			h.t.Fatal(err)
 		}
-		l := h.leader()
+		l := h.someLeader()
 		if _, err := l.svc.Admit(context.Background(), req, "root"); err != nil {
 			h.t.Fatalf("pad admit: %v", err)
 		}
@@ -49,6 +49,16 @@ func (h *harness) pad(n int) {
 			h.t.Fatalf("pad withdraw: %v", err)
 		}
 	}
+}
+
+// someLeader waits until a node leads and returns it. With one of three
+// voters stopped, a stall of half a second between the other two makes the
+// leader step down, and leader returns nil until one is elected again.
+func (h *harness) someLeader() *tnode {
+	h.t.Helper()
+	var l *tnode
+	h.eventually("a leader", 20*time.Second, func() bool { l = h.leader(); return l != nil })
+	return l
 }
 
 // copyTree copies a data directory with its modes (the key's 0600 kept).
@@ -139,18 +149,22 @@ func TestRejoinAfterAbandonWithTheSameKey(t *testing.T) {
 				h.start(j)
 				h.joined(j, 60*time.Second)
 				h.pad(40)
-				h.remove(h.leader(), j.name)
+				h.remove(h.someLeader(), j.name)
 				h.gone(j, 60*time.Second)
 				h.eventually("wu knows it was removed", 30*time.Second, func() bool { return removedMode(j) })
 				h.stop(j)
 				replaceTree(t, before, j.dir)
 			} else {
 				h.pad(40)
-				h.remove(h.leader(), j.name)
+				h.remove(h.someLeader(), j.name)
 				h.gone(j, 60*time.Second)
 				h.eventually("wu knows it was removed", 30*time.Second, func() bool { return removedMode(j) })
 				h.stop(j)
 				h.start(down)
+				// The restarted node catches up through the entries in
+				// which wu still joins; until it has applied the removal
+				// it accepts wu's key, and abandon rightly refuses.
+				h.gone(j, 60*time.Second)
 			}
 			if out := StageAbandon(j.dir, j.cfg, j.key, 3*time.Second); out.Outcome != "restored" {
 				t.Fatalf("abandon: %+v", out)
