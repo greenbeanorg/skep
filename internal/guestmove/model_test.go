@@ -203,7 +203,10 @@ type mnode struct {
 	// judged: the mover has read the agent's rows since it started, and with
 	// them has made up its mind which starts it owes (w.mu). An old state
 	// before that leaves a guest down: found by this model, not a part of
-	// step 9c-1a, in docs/backlog.md.
+	// step 9c-1a, in docs/backlog.md. modelHA.Read keeps it out in both
+	// places that serve an old answer: this node's last one, and that of a
+	// skep-cluster that has just started. Both exceptions go when the mover
+	// is corrected.
 	judged bool
 
 	mover *guestmover.Mover
@@ -401,11 +404,12 @@ func (h modelHA) Read(ctx context.Context, after uint64, wait time.Duration) (ha
 	h.mn.clusterFault()
 	a := h.answer()
 	ch := w.changed
-	if w.faults && h.mn.last.Index > 0 && w.rng.Float64() < 0.1 {
+	mayBeOld := h.mn.judged || w.breaks == breakLook // see judged
+	if w.faults && h.mn.last.Index > 0 && mayBeOld && w.rng.Float64() < 0.1 {
 		// This node's copy of the state is behind, and current.
 		a = h.mn.last
 	}
-	if h.mn.cluster.fault == clRestarted && (h.mn.judged || w.breaks == breakLook) && w.rng.Float64() < 0.5 {
+	if h.mn.cluster.fault == clRestarted && mayBeOld && w.rng.Float64() < 0.5 {
 		// skep-cluster has just started: its state is an old one, and says
 		// current (R3 of step 9c-1a).
 		a = h.mn.cluster.old().answer
