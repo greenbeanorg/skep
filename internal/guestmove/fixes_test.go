@@ -455,17 +455,38 @@ func TestFixStartingOnlyWhenItRan(t *testing.T) {
 	w := scenario(t)
 	w.nodes[0].n.guests.running[w.guest] = false
 	b := w.nodes[1]
-	var at models.MoveView
+	// The state shows the end of the move, and settle returns, before the
+	// hook has run: its answer is waited for.
+	ended := make(chan models.MoveView, 1)
 	w.hook = func(typ string, data json.RawMessage) {
 		if typ == clusterstate.TypeGuestMoving && strings.Contains(string(data), `"ended"`) {
-			at, _ = b.mover.Show(context.Background(), w.kind, w.guest)
+			v, err := b.mover.Show(context.Background(), w.kind, w.guest)
+			if err != nil {
+				t.Errorf("the move's status while it ended: %v", err)
+			}
+			select {
+			case ended <- v:
+			default: // the first answer counts
+			}
 		}
 	}
 	w.startMovers(t)
 	w.move(t)
 	w.settle(t)
+	var at models.MoveView
+	select {
+	case at = <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no hook ran at the end of the move")
+	}
 	if at.Step != models.MoveStepActivating || at.Message != "ending the move" {
-		t.Fatalf("while the move ended: step %q, message %q", at.Step, at.Message)
+		// An empty step would be a move that this node did not end: the last
+		// move and the trace say what it came to.
+		owner, l := w.last()
+		w.mu.Lock()
+		trace := strings.Join(w.trace, "\n\t")
+		w.mu.Unlock()
+		t.Fatalf("while the move ended: step %q, message %q; owner %s, last move %+v\n\t%s", at.Step, at.Message, owner, l, trace)
 	}
 	if w.runs(b) {
 		t.Fatal("it was started")
