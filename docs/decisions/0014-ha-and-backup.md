@@ -114,7 +114,8 @@
   activates, gives back or converts a moving guest; Andy's four decisions
   of 2026-12-26; and what the lab measured, which corrects B4, B5 and C13.
   The passages it changes are marked "Amended (amendment 12)".
-- **Amendment 13 (2026-12-30)** is **Proposed**: step 9c-1b1, HA on and off
+- **Amendment 13 (2026-12-30)** is **Accepted** (Andy, 2027-01-01, by
+  sending the prompt of its merge run): step 9c-1b1, HA on and off
   for a guest, the rule under which the agent starts an HA guest, and the
   guest that the cluster gives to another node; with Andy's eight decisions
   of 2026-12-29. The passages it changes are marked "Amended (amendment 13)".
@@ -4999,9 +5000,10 @@ hard stops, the clock-jump rule, the watchdog, `ha_lease` in health, the
 upgrade's refusal, `stand-down`, and failover. No entry type, apply rule,
 feature level, snapshot format, migration or public route changed.
 
-## Amendment 13 (2026-12-30, Proposed)
+## Amendment 13 (2026-12-30, Accepted 2027-01-01)
 
-**Status: Proposed.** It records Andy's decisions of 2026-12-29 and what step
+**Status: Accepted** (Andy, 2027-01-01, by sending the prompt of its merge
+run). It records Andy's decisions of 2026-12-29 and what step
 9c-1b1 builds: HA can be turned on and off for a guest, and the agent starts
 an HA guest only on the node that owns it and holds a lease. **Nothing in
 this step stops a guest.** The facts it rests on:
