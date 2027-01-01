@@ -1633,12 +1633,21 @@ func (w *world) isAfter() bool {
 	return w.afterDone
 }
 
+// deletedOnB: B's operator was to delete the guest, and has. after is read
+// under w.mu with afterDone: operatorOnB clears it when HA is on, in
+// whatever goroutine the move's entry was written.
+func (w *world) deletedOnB() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.after == "delete" && w.afterDone
+}
+
 // runsAgain is the review's end condition (F13): a guest that ran before
 // runs after, on whichever node owns it, unless the operator deleted it, or
 // skep-api stopped when a task later than the cancel was the guest's newest
 // (F5 leaves such a guest alone; counted as "left down").
 func (w *world) runsAgain(wasRunning bool) bool {
-	if !wasRunning || (w.after == "delete" && w.isAfter()) {
+	if !wasRunning || w.deletedOnB() {
 		return true
 	}
 	for _, mn := range w.nodes {
