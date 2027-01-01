@@ -234,6 +234,19 @@ func (w *world) api(t *testing.T) *Service {
 	return s
 }
 
+// released waits until a change that was answered has given the guest's lock
+// back: Set answers first, and a round passes over a guest that is locked.
+func (w *world) released(t *testing.T) {
+	t.Helper()
+	c, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	release, err := w.LockGuest(c, guest)
+	if err != nil {
+		t.Fatalf("the guest's lock was not given back: %v", err)
+	}
+	release()
+}
+
 func ctx() context.Context {
 	return agentproto.WithCaller(context.Background(), agentproto.Caller{ActorID: "u-1", ActorName: "andy", RequestID: "req-1"})
 }
@@ -369,6 +382,7 @@ func TestOffLeavesTheMark(t *testing.T) {
 	if err != nil || v.On || v.MarkLeft == nil || w.on || w.flag != models.HAFlagOn {
 		t.Fatalf("%+v %v flag %q", v, err, w.flag)
 	}
+	w.released(t)
 	s.Settle(context.Background())
 	if w.flag != models.HAFlagOn {
 		t.Fatal("removed without a confirmed state")
@@ -504,6 +518,7 @@ func TestSettleBehindTheEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.old, w.lag = false, 1000
+	w.released(t)
 	s.Settle(context.Background())
 	if !w.on || w.flag == "" || len(w.writes) != 1 {
 		t.Fatalf("on=%v flag %q, %d writes", w.on, w.flag, len(w.writes))
@@ -581,6 +596,7 @@ func TestEntryOfADeadSkepAPIArrivesLate(t *testing.T) {
 	}
 	w.write = nil
 	n := len(w.writes)
+	w.released(t)
 	s.Settle(context.Background())
 	if w.flag != models.HAFlagPending || len(w.writes) != n {
 		t.Fatalf("flag %q, %d writes", w.flag, len(w.writes)-n)
