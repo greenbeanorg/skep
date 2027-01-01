@@ -272,6 +272,20 @@ func (w *world) fail(format string, args ...any) {
 	}
 }
 
+// explain adds the end of the trace to a seed's failure, also without -v: a
+// red seed in CI can seldom be repeated. Not for the breaks whose seeds are
+// expected to fail.
+func (w *world) explain() {
+	const lines = 120
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.failed == "" || testing.Verbose() || w.breaks == breakMover || w.breaks == breakBoth || w.breaks == breakLook {
+		return // with -v, fail has added the whole trace
+	}
+	from := max(0, len(w.trace)-lines)
+	w.failed += fmt.Sprintf("\n\tthe last %d of %d lines of the trace:\n\t%s", len(w.trace)-from, len(w.trace), strings.Join(w.trace[from:], "\n\t"))
+}
+
 // entry encodes and applies one entry; the caller holds w.mu.
 func (w *world) apply(typ, op, actor, origin string, data any) (clusterstate.Result, error) {
 	e, err := clusterstate.NewEntry(typ, op, actor, origin, data)
@@ -1482,6 +1496,7 @@ func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, ou
 		}
 		if overdue(breaks, time.Since(begun), rounds) {
 			w.fail("not settled (ran before: %v; HA: %q): %s", wasRunning, w.haAgrees(), w.describe())
+			w.explain()
 			break
 		}
 		time.Sleep(2 * time.Millisecond)
@@ -1498,6 +1513,7 @@ func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, ou
 		w.fail("at the end: %s", how)
 	}
 	w.end(started, wasRunning)
+	w.explain()
 	w.outcome = "refused"
 	if w.after == "delete" && w.afterDone {
 		w.outcome = "completed/"
