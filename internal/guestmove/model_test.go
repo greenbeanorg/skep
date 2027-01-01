@@ -1390,6 +1390,25 @@ func newWorld(t *testing.T, seed int64, breaks string, d dbs) *world {
 	return w
 }
 
+// The limits of the settling loop. Time alone says nothing about Skep: on a
+// starved machine ten seconds are a few rounds. A seed has not settled after
+// settleFor and settleRounds, or after settleAtMost in any case. With -race
+// the loop goes round 276 times in ten seconds on an idle machine (3,500
+// without): settleRounds is half of that.
+const (
+	settleFor    = 10 * time.Second
+	settleRounds = 138
+	settleAtMost = time.Minute
+)
+
+// overdue says whether the settling loop has gone on for long enough.
+func overdue(breaks string, d time.Duration, rounds int) bool {
+	if breaks == breakMover || breaks == breakBoth {
+		return d > time.Second // such a mover leaves guests down
+	}
+	return d > settleAtMost || (d > settleFor && rounds >= settleRounds)
+}
+
 // runSeed is D39 for one seed: the move with faults, then the settling
 // with none, then the end checks. It returns the failure, or "".
 
@@ -1443,11 +1462,8 @@ func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, ou
 	w.mu.Unlock()
 	w.pending.Wait()
 	// No fault: everything settles.
-	deadline := time.Now().Add(10 * time.Second)
-	if breaks == breakMover || breaks == breakBoth {
-		deadline = time.Now().Add(time.Second) // such a mover leaves guests down
-	}
-	for {
+	begun := time.Now()
+	for rounds := 1; ; rounds++ {
 		if f := w.failure(); f != "" {
 			break
 		}
@@ -1464,7 +1480,7 @@ func runSeedOutcome(t *testing.T, seed int64, breaks string, d dbs) (failure, ou
 			mn.w.check("sweep " + mn.name)
 			mn.lock.Unlock()
 		}
-		if time.Now().After(deadline) {
+		if overdue(breaks, time.Since(begun), rounds) {
 			w.fail("not settled (ran before: %v; HA: %q): %s", wasRunning, w.haAgrees(), w.describe())
 			break
 		}

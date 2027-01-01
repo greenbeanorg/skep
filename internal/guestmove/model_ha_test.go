@@ -403,16 +403,26 @@ func (w *world) outOfTurn() {
 	}
 }
 
+// lockFor is how long haAgrees waits for the lock of a node's guest. A
+// settling round holds it for a moment, every 4 ms and with nothing to
+// settle too; a change of HA that is under way may hold it for longer.
+const lockFor = 250 * time.Millisecond
+
 // haAgrees is condition (ii): "", or how the flags and the state differ. A
 // change that was answered "still under way" goes on by itself with the
-// guest's lock: while the lock of either node cannot be had, a change is
-// under way and nothing is compared. The locks are only tried, never waited
-// for, and are held while the two are compared; w.mu is taken inside them,
-// and no holder of w.mu waits for one.
+// guest's lock: when the lock of either node cannot be had in lockFor, a
+// change is under way and nothing is compared. A try is not enough: on a
+// starved machine the settling rounds hold the lock most of the time, and a
+// waiter gets it at its next release. The locks are taken one after the
+// other and held while the two are compared. Nobody who holds one waits for
+// the other node's, for w.mu held here (it is taken inside them) or for the
+// settling loop; lockFor ends the wait in any case.
 func (w *world) haAgrees() string {
 	for _, mn := range w.nodes {
-		release, ok := modelRelay{mn}.TryLockGuest(w.guest)
-		if !ok {
+		ctx, cancel := context.WithTimeout(context.Background(), lockFor)
+		release, err := modelRelay{mn}.LockGuest(ctx, w.guest)
+		cancel()
+		if err != nil {
 			return "a change of HA is under way on " + mn.name
 		}
 		defer release()
