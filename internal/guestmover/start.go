@@ -36,6 +36,8 @@ func passing(err error) (why, taskID string, ok bool) {
 	case models.CodeAgentUnavailable, models.CodeAgentVersionMismatch, models.CodeQueueFull, models.CodeShuttingDown:
 	case models.CodeClusterStateUnknown:
 		return waitingForCluster, "", true
+	case models.CodeHANoLease:
+		return waitingForLease, "", true
 	case models.CodeNodeDraining:
 		if me.Details["reason"] == models.ReasonMaintenance {
 			return "", "", false
@@ -52,11 +54,21 @@ func passing(err error) (why, taskID string, ok bool) {
 // cluster's state (amendment 12).
 const waitingForCluster = "waiting for the cluster's state"
 
+// waitingForLease is a step's message while the agent refuses an HA guest's
+// start for want of a lease (amendment 13).
+const waitingForLease = "waiting for this node's lease"
+
 // clusterUnknown says that the agent refused a task only because it could
 // not read a confirmed state of the cluster.
 func clusterUnknown(err error) bool {
 	var me *models.Error
 	return errors.As(err, &me) && me.Code == models.CodeClusterStateUnknown
+}
+
+// waitsForCluster says that a start's task failed only for want of a lease
+// or of a confirmed state (amendment 13): it is asked again.
+func waitsForCluster(e *models.TaskError) bool {
+	return e != nil && (e.Code == models.CodeHANoLease || e.Code == models.CodeClusterStateUnknown)
 }
 
 // errStopping is a start asked while the guest still stops, errStarting one
@@ -115,7 +127,10 @@ func (m *Mover) startGuest(ctx context.Context, kind, id string, say func(string
 			case d.Status == models.TaskInterrupted:
 				err = &models.Error{Code: models.CodeShuttingDown, Message: "the agent stopped during the start"}
 			case d.Error != nil:
-				return &models.Error{Code: d.Error.Code, Message: d.Error.Message, Details: d.Error.Details}
+				err = &models.Error{Code: d.Error.Code, Message: d.Error.Message, Details: d.Error.Details}
+				if !waitsForCluster(d.Error) {
+					return err
+				}
 			default:
 				return fmt.Errorf("the start ended %s", d.Status)
 			}
@@ -227,6 +242,16 @@ func (m *Mover) owed(ctx context.Context, kind, guestID, moveID string, ranBefor
 		}
 		for _, t := range page.Items {
 			if t.ResourceType != kind || t.ResourceID != guestID {
+				continue
+			}
+			// A change of HA is no answer to who starts the guest
+			// (amendment 13).
+			if t.Type == models.TaskGuestHASet || t.Type == models.TaskGuestHAClear {
+				continue
+			}
+			// Nor is a start that the agent refused in its task for want of
+			// a lease: startGuest would have asked again.
+			if (t.Type == models.TaskVMStart || t.Type == models.TaskContainerStart) && t.Status == models.TaskFailed && waitsForCluster(t.Error) {
 				continue
 			}
 			switch {

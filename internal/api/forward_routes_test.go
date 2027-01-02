@@ -356,7 +356,7 @@ func TestNodeParameterOnEveryNodeRoute(t *testing.T) {
 			agent := newRecAgent(fwSelf)
 			repl := &fakeRepl{}
 			r.h = NewHandler(Options{Backend: agent, Auth: e.authn, Users: e.users, Audit: e.access, AuditLog: e.access,
-				Logger: quietLog(), Forward: r.f, Replication: repl, BackupJobs: &fakeJobs{}})
+				Logger: quietLog(), Forward: r.f, Replication: repl, BackupJobs: &fakeJobs{}, HA: &fakeHA{}})
 			c.set(r)
 			rq := request{method: rt.method, path: concretePath(rt) + "?node=" + c.node, role: auth.RoleAdmin}
 			if rt.method != http.MethodGet {
@@ -502,7 +502,7 @@ func TestEveryGuestRouteByOwner(t *testing.T) {
 			r := newFwRig(t, e)
 			agent := newRecAgent(fwSelf)
 			r.h = NewHandler(Options{Backend: agent, Auth: e.authn, Users: e.users, Audit: e.access, AuditLog: e.access,
-				Logger: quietLog(), Forward: r.f, Replication: &fakeRepl{}, BackupJobs: &fakeJobs{}, Moves: &fakeMoves{rec: agent.rec}})
+				Logger: quietLog(), Forward: r.f, Replication: &fakeRepl{}, BackupJobs: &fakeJobs{}, HA: &fakeHA{}, Moves: &fakeMoves{rec: agent.rec}})
 			r.f.owners[fwGuest] = c.owner
 			if c.set != nil {
 				c.set(r)
@@ -516,6 +516,9 @@ func TestEveryGuestRouteByOwner(t *testing.T) {
 			}
 			if rt.method == http.MethodPut && strings.HasSuffix(rt.path, "/backup-job") {
 				rq.body = `{"enabled":false}`
+			}
+			if rt.method == http.MethodPut && strings.HasSuffix(rt.path, "/ha") {
+				rq.body = `{"on":false}`
 			}
 			if b := moveBody(rt.method, rt.path); b != "" {
 				rq.body = b
@@ -652,6 +655,8 @@ func TestEveryRouteAcrossThreeNodes(t *testing.T) {
 		// The backup-job routes read the guest first (step 9a-3c).
 		"GET /vms/{id}/backup-job": "VM", "PUT /vms/{id}/backup-job": "VM",
 		"GET /containers/{id}/backup-job": "Container", "PUT /containers/{id}/backup-job": "Container",
+		// The HA routes read the guest first (step 9c-1b1).
+		"GET /vms/{id}/ha": "VM", "PUT /vms/{id}/ha": "VM", "GET /containers/{id}/ha": "Container", "PUT /containers/{id}/ha": "Container",
 		"GET /ha/set-aside": "SetAsides", "POST /ha/set-aside/{id}/discard": "DiscardSetAside",
 		// The move routes are the mover's (step 9b-1a); the test's mover
 		// records its calls as the agent's.
@@ -663,8 +668,9 @@ func TestEveryRouteAcrossThreeNodes(t *testing.T) {
 		"POST /vms/{id}/clone": `{"name":"cl-vm"}`, "POST /containers/{id}/clone": `{"name":"cl-ct"}`,
 		"POST /vms": `{"name":"new-vm"}`, "POST /containers": `{"name":"new-ct","template_id":"x"}`,
 		"PUT /vms/{id}/replication": `{"target":"langrishe"}`, "PUT /containers/{id}/replication": `{"target":"langrishe"}`,
-		"POST /backups/restore":            `{"backup_id":"` + fwBackup + `","mode":"new"}`,
-		"POST /ha/set-aside/{id}/discard":  `{"guest_id":"` + fwGuest + `"}`,
+		"POST /backups/restore":           `{"backup_id":"` + fwBackup + `","mode":"new"}`,
+		"POST /ha/set-aside/{id}/discard": `{"guest_id":"` + fwGuest + `"}`,
+		"PUT /vms/{id}/ha":                `{"on":true}`, "PUT /containers/{id}/ha": `{"on":false}`,
 		"PUT /vms/{id}/backup-job":         `{"enabled":true,"keep":2}`,
 		"PUT /containers/{id}/backup-job":  `{"enabled":false}`,
 		"POST /vms/{id}/move":              `{"to":"star"}`,

@@ -328,6 +328,8 @@ skepctl prints what will happen and asks you to type the guest's name back
   network interface it has today is kept by position; an interface the backup
   has beyond those gets a new MAC. Its pool is the one it is in today.
   `--name` and `--pool` are refused with `--over`.
+- A guest with [high availability](high-availability.md) on is refused
+  (`ha_on`): turn HA off first.
 - Its CPU, memory, disks, interfaces and other settings become the backup's;
   install media are dropped and the template and clone-source fields are
   empty, as for a restore as new.

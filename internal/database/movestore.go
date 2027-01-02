@@ -15,6 +15,8 @@ import (
 // ADR 0014 amendment 9, D9): a planned move's intent rows.
 type MoveStore struct {
 	db *sql.DB
+	// count is shared with the HAStore.
+	count changeCount
 }
 
 // NewMoveStore returns the move store for the agent database.
@@ -183,6 +185,7 @@ func (s *MoveStore) Finish(ctx context.Context, guestID, moveID, state string, f
 			_ = tx.Rollback()
 		}
 	}()
+	s.count.add(guestID)
 	res, err := tx.ExecContext(ctx, `DELETE FROM guest_moves WHERE guest_id = ? AND move_id = ? AND state = ?`, guestID, moveID, state)
 	if err != nil {
 		return fmt.Errorf("database: delete move row: %w", err)

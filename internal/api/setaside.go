@@ -99,6 +99,10 @@ func (h *handler) restoreOver(w http.ResponseWriter, r *http.Request, req models
 			fail(models.RestoreRefused(models.ReasonNotOwner, "restore over the original runs on the node that owns the guest; ask with --node "+
 				clean(g.OwnerName), map[string]any{"guest_id": g.ID, "owner": clean(g.Owner), "owner_name": clean(g.OwnerName)}))
 		default:
+			if err := h.refuseWhileHA(r, item.GuestID, haRestoreOver); err != nil {
+				fail(err)
+				return
+			}
 			started, err := h.backups.Restore(r.Context(), models.AgentRestoreRequest{BackupID: req.BackupID, Kind: item.Kind, Mode: models.RestoreOver})
 			if err != nil {
 				fail(err)

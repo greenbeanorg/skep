@@ -53,6 +53,7 @@ var GateClasses = map[string]string{
 	models.TaskContainerSnapshotDelete: classGuest, models.TaskContainerClone: classGuest,
 	models.TaskGuestBackup: classGuest, models.TaskGuestRestore: classGuest, models.TaskSetAsideDiscard: classGuest,
 	models.TaskGuestReplicaDiscard: classGuest, models.TaskGuestReplicationClear: classGuest,
+	models.TaskGuestHASet: classGuest, models.TaskGuestHAClear: classGuest,
 
 	models.TaskTemplateCreate: classOther, models.TaskTemplateDelete: classOther, models.TaskNodeStateBackup: classOther,
 	"discovery.refresh": classOther, "maintenance.retention": classOther,

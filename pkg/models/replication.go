@@ -211,6 +211,9 @@ type TargetReplica struct {
 	ReceivedAt     *time.Time   `json:"received_at,omitempty"`
 	Bytes          int64        `json:"bytes"`
 	MissingBridges []string     `json:"missing_bridges"`
+	// HAAllowed: the target's agent accepts HA guests (it has a watchdog or
+	// the exception). A build before HA does not send it.
+	HAAllowed bool `json:"ha_allowed,omitempty"`
 }
 
 // ReplicationView is GET /vms/{id}/replication and

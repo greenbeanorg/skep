@@ -42,6 +42,10 @@ const ActorReplication = "skep:replication"
 // ended completed, and an abort that no user asked for.
 const ActorMove = "skep:move"
 
+// ActorHA is the actor of a guest.ha off that Skep writes by itself, to
+// settle what an interrupted change left. It never writes on.
+const ActorHA = "skep:ha"
+
 // Guest is one guest of an ha-read answer.
 type Guest struct {
 	ID    string `json:"id"`
@@ -62,7 +66,12 @@ type Guest struct {
 	Moving     *clusterstate.Moving     `json:"moving"`
 	Activation *clusterstate.Activation `json:"activation"`
 	LastMove   *clusterstate.LastMove   `json:"last_move"`
+	// HA is the guest's HA setting, nil when off (amendment 13).
+	HA *clusterstate.HASetting `json:"ha"`
 }
+
+// HighlyAvailable reports whether HA is on for the guest.
+func (g Guest) HighlyAvailable() bool { return g.HA != nil && g.HA.On }
 
 // Busy reports whether the guest is moving or its activation is pending.
 func (g Guest) Busy() bool { return g.Moving != nil || g.Activation != nil }
@@ -85,6 +94,11 @@ type Answer struct {
 	FeatureLevel int    `json:"feature_level"`
 	// Index changes whenever any guest's level-2 settings change.
 	Index uint64 `json:"index"`
+	// Applied is the last entry this node's copy holds, whether it changed
+	// anything or not: a copy at or after a write's index has seen it.
+	Applied uint64 `json:"applied"`
+	// Epoch is 1 until a recover or a restore of the cluster raises it.
+	Epoch uint64 `json:"epoch"`
 	// Current is peers-read's rule: the accepted keys come from the state
 	// machine and the machine is up to date.
 	Current bool `json:"current"`
@@ -162,11 +176,39 @@ type ActivatedData struct {
 	MoveID  string `json:"move_id"`
 }
 
+// Unusable says why an answer proves nothing about who owns a guest, ""
+// when it does (ADR 0014 amendment 12, D11): only a confirmed answer of
+// this node counts. cluster is the cluster it must be of, "" for any.
+func (a Answer) Unusable(node, cluster string) string {
+	switch {
+	case a.NodeID != node:
+		return "the answer is of another node"
+	case a.Removed:
+		return "this node was removed from its cluster"
+	case a.Joining:
+		return "this node is joining a cluster"
+	case a.Stalled:
+		return "the node's cluster state machine is stopped"
+	case !a.Confirmed || !a.Current:
+		return "the node's state is not confirmed: it holds no lease, or has not caught up"
+	case cluster != "" && a.ClusterID != cluster:
+		return "the node is in another cluster than the one expected"
+	}
+	return ""
+}
+
+// HAData is the data of a guest.ha write.
+type HAData struct {
+	GuestID string `json:"guest_id"`
+	On      bool   `json:"on"`
+}
+
 // IsWriteType reports whether ha-write takes entries of typ.
 func IsWriteType(typ string) bool {
 	switch typ {
 	case clusterstate.TypeGuestReplication, clusterstate.TypeGuestReplicaReady, clusterstate.TypeGuestBackupJob,
-		clusterstate.TypeGuestMoving, clusterstate.TypeGuestOwner, clusterstate.TypeGuestActivated:
+		clusterstate.TypeGuestMoving, clusterstate.TypeGuestOwner, clusterstate.TypeGuestActivated,
+		clusterstate.TypeGuestHA:
 		return true
 	}
 	return false
@@ -200,7 +242,11 @@ type WriteResult struct {
 // text.
 const (
 	CodeLevel = "level"
-	LevelText = "the cluster is at feature level 1; raise it to 2 first"
+	// CodeVoters is the leader's refusal of guest.ha on with fewer than
+	// three voters. It is given before the entry is built, so it does not say
+	// that an earlier attempt with the same operation ID will not apply.
+	CodeVoters = "voters"
+	LevelText  = "the cluster is at feature level 1; raise it to 2 first"
 )
 
 var (
@@ -221,16 +267,23 @@ func ValidActor(typ, actor string) bool {
 		return userActorRE.MatchString(actor) || actor == ActorMove
 	case clusterstate.TypeGuestOwner, clusterstate.TypeGuestActivated:
 		return actor == ActorMove
+	case clusterstate.TypeGuestHA:
+		return userActorRE.MatchString(actor) || actor == ActorHA
 	}
 	return false
 }
 
 // ValidMoveActor is D7's rule for guest.moving, which depends on the
 // data: started is user:NAME; ended aborted is user:NAME or skep:move;
-// ended completed is skep:move only. Other types answer ValidActor's.
+// ended completed is skep:move only. guest.ha on is user:NAME only: Skep
+// never turns HA on by itself. Other types answer ValidActor's.
 func ValidMoveActor(typ, actor string, data json.RawMessage) bool {
 	if !ValidActor(typ, actor) {
 		return false
+	}
+	if typ == clusterstate.TypeGuestHA {
+		var d HAData
+		return strict(data, &d) == nil && (!d.On || actor != ActorHA)
 	}
 	if typ != clusterstate.TypeGuestMoving {
 		return true
@@ -306,6 +359,12 @@ func Entry(typ string, data json.RawMessage, node string) (any, error) {
 			return nil, err
 		}
 		return clusterstate.GuestActivated(d), nil
+	case clusterstate.TypeGuestHA:
+		var d HAData
+		if err := strict(data, &d); err != nil {
+			return nil, err
+		}
+		return clusterstate.GuestHA(d), nil
 	}
 	return nil, errors.New("not a level-2 guest entry type")
 }

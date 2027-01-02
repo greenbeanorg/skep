@@ -31,6 +31,8 @@ type Agent interface {
 	DialReceive(ctx context.Context, guestID string) (*websocket.Conn, error)
 	// CheckActivation is a planned move's check on the target (D18).
 	CheckActivation(ctx context.Context, guestID, base string) (models.MoveCheck, error)
+	// HAGuests is the agent's HA flags, and whether it accepts HA.
+	HAGuests(ctx context.Context) (models.AgentHA, error)
 }
 
 // HA is skep-cluster's ha-read and ha-write: haapi.Client.
@@ -78,6 +80,8 @@ type Service struct {
 	// stopped is set by Stop under mu; no run is added to wg after it
 	// (review fix G3).
 	stopped bool
+	// locked are the guests whose HA or replication setting is changing.
+	locked map[string]chan struct{}
 	// leftOver are the left-over replicas already logged since this start
 	// (review fix G1).
 	leftOver map[string]bool
@@ -119,7 +123,7 @@ func New(o Options) *Service {
 		o.Now = time.Now
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Service{o: o, log: o.Logger, runs: map[string]string{}, leftOver: map[string]bool{}, ctx: ctx, cancel: cancel,
+	s := &Service{o: o, log: o.Logger, runs: map[string]string{}, leftOver: map[string]bool{}, locked: map[string]chan struct{}{}, ctx: ctx, cancel: cancel,
 		baseEvery: BaseRetryEvery, baseFor: BaseRetryFor, plan: map[string]*planned{}, clears: map[string]*clearing{}, now: o.Now,
 		reread: map[string]bool{}, wake: make(chan struct{}, 1)}
 	s.launchFn = s.launch

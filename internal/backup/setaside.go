@@ -79,6 +79,12 @@ func (s *Service) checkOver(ctx context.Context, kind, guestID string, backupDef
 	if err != nil {
 		return g, err
 	}
+	if s.o.HAOn == nil {
+		return g, refusedRestore(models.ReasonInvalid, "restores over the original are not available on this host", nil)
+	}
+	if err := s.o.HAOn(ctx, guestID, "it is restored over"); err != nil {
+		return g, err
+	}
 	g.def, g.pool = def, pool
 	if def.VM != nil {
 		g.name = def.VM.Name

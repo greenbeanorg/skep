@@ -31,6 +31,7 @@ const (
 // fixture is a VM service on a scratch agent.db, a real task engine, and
 // the fake host.
 type fixture struct {
+	ha     *fakeHA
 	t      *testing.T
 	db     *sql.DB
 	fake   *hostfake.Fake
@@ -82,7 +83,9 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	host := fake.Ops()
+	rule := &fakeHA{}
 	svc, err := New(Options{
+		HA:     rule,
 		NodeID: nodeID, Store: database.NewVMStore(db), Snapshots: database.NewSnapshotStore(db), Engine: engine, Host: host, Logger: quiet,
 		Hypervisor: bhyve.New(bhyve.Options{Host: host, HostMemoryReserveBytes: gib, Logger: quiet}),
 	})
@@ -103,7 +106,7 @@ func newFixture(t *testing.T) *fixture {
 		_ = engine.Shutdown(sctx)
 	})
 	return &fixture{
-		t: t, db: db, fake: fake, engine: engine, svc: svc, conf: conf,
+		ha: rule, t: t, db: db, fake: fake, engine: engine, svc: svc, conf: conf,
 		sub: Submission{Actor: models.TaskActor{ID: "u-1", Name: "andy"}, PeerUID: 1001, RequestID: "req-1", SourceIP: "192.0.2.7"},
 	}
 }

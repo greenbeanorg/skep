@@ -1,6 +1,7 @@
 package guestmover
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -444,7 +445,7 @@ func (m *Mover) Health(context.Context) string {
 	if r := m.run; r != nil {
 		st := r.view()
 		if m.o.Now().Sub(st.since) > m.o.StallAfter/2 {
-			parts = append(parts, fmt.Sprintf("the move of %s has been at %s since %s: %s", r.guestID, st.name,
+			parts = append(parts, fmt.Sprintf("the move of %s has been at %s since %s: %s", r.guestID, cmp.Or(st.name, "its first checks"),
 				st.since.UTC().Format(time.RFC3339), st.message))
 		}
 	}

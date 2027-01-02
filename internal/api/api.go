@@ -115,6 +115,9 @@ type Options struct {
 	// Nil answers the backup-job routes 404, and a backup by hand applies
 	// no keep N.
 	BackupJobs BackupJobs
+	// HA is the HA setting of a guest (step 9c-1b1): hasetting.Service. Nil
+	// answers the HA routes 404.
+	HA HASettings
 	// Moves is a planned move (step 9b-1a): guestmover.Mover. Nil answers
 	// the move routes 404.
 	Moves Moves
@@ -158,6 +161,8 @@ type handler struct {
 	backups BackupBackend
 	// jobs is the daily backup job.
 	jobs BackupJobs
+	// ha is the HA setting of a guest.
+	ha HASettings
 	// self is this node's ID as its agent reports it (8e-1 fix F1).
 	self *selfNode
 }
@@ -268,7 +273,7 @@ func (h *handler) routes() []route {
 		{http.MethodDelete, "/users/{id}", auth.PermUserManage, nil, h.deleteUser, needsQuorum, scopeLocal, false},
 		{http.MethodGet, "/roles", auth.PermRoleRead, nil, h.listRoles, servedWithoutQuorum, scopeLocal, false},
 		{http.MethodGet, "/audit", auth.PermAuditRead, nil, h.listAudit, servedWithoutQuorum, scopeLocal, false},
-	}, append(append(append(h.vmRoutes(), h.templateRoutes()...), h.containerRoutes()...), append(append(append(h.clusterRoutes(), h.replicationRoutes()...), h.replicaRoutes()...), append(append(append(h.backupRoutes(), h.backupJobRoutes()...), h.setAsideRoutes()...), h.moveRoutes()...)...)...)...)
+	}, append(append(append(h.vmRoutes(), h.templateRoutes()...), h.containerRoutes()...), append(append(append(h.clusterRoutes(), h.replicationRoutes()...), h.replicaRoutes()...), append(append(append(h.backupRoutes(), h.backupJobRoutes()...), append(h.haRoutes(), h.setAsideRoutes()...)...), h.moveRoutes()...)...)...)...)
 }
 
 // NewHandler returns the API as an http.Handler, wrapped in the request ID,
@@ -336,7 +341,7 @@ func newHandler(opts Options) *handler {
 	}
 	h.quorum, h.guests, h.streams, h.repl, h.backups = opts.Quorum, opts.Guests, opts.Streams, opts.Replication, opts.Backups
 	h.jobs = opts.BackupJobs
-	h.moves = opts.Moves
+	h.moves, h.ha = opts.Moves, opts.HA
 	if b, ok := opts.Backend.(BackupBackend); ok && h.backups == nil {
 		// The agent client is the backup backend too.
 		h.backups = b

@@ -53,6 +53,7 @@ skepctl vm replication run VM [--wait] [--json]
 skepctl vm move VM --to NODE [--discard-snapshots [--yes]] [--wait] [--node NODE] [--json]
 skepctl vm move show VM [--node NODE] [--json]
 skepctl vm move abort VM [--node NODE] [--json]
+skepctl vm ha show|on|off VM [--node NODE] [--json]
 
 skepctl jail list [--node NODE] [--json]
 skepctl jail show JAIL [--json]
@@ -75,6 +76,7 @@ skepctl jail replication run JAIL [--wait] [--json]
 skepctl jail move JAIL --to NODE [--discard-snapshots [--yes]] [--wait] [--node NODE] [--json]
 skepctl jail move show JAIL [--node NODE] [--json]
 skepctl jail move abort JAIL [--node NODE] [--json]
+skepctl jail ha show|on|off JAIL [--node NODE] [--json]
 
 skepctl cluster show [--json]
 skepctl cluster guests [--json]
@@ -245,6 +247,9 @@ terminal is compared before anything is sent; with `--guest-id` the ID is
 sent and the agent refuses one that is not the copy's guest (`400`); nothing
 is destroyed either way. It needs `ha:manage` and quorum. See
 [Backups](backups.md).
+
+`ha` turns [high availability](high-availability.md) on or off for a guest.
+It is not finished: this version neither stops nor restarts a guest by itself.
 
 ## First login: trusting the server's key
 

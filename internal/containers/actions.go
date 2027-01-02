@@ -61,6 +61,11 @@ func (s *Service) Action(ctx context.Context, id string, act models.ContainerAct
 	if err := s.checkAction(ctx, id, taskType); err != nil {
 		return models.Task{}, s.refuse(ctx, req, err)
 	}
+	if taskType != models.TaskContainerStop {
+		if err := s.ha.AtSubmit(ctx, id); err != nil {
+			return models.Task{}, s.refuse(ctx, req, err)
+		}
+	}
 	task, _, err := s.engine.Submit(ctx, req)
 	if err != nil {
 		return models.Task{}, err
@@ -151,6 +156,9 @@ type ActionResult struct {
 
 func (s *Service) runStart(ctx context.Context, task tasks.Task, report tasks.Reporter) (any, error) {
 	if err := s.checkAction(ctx, task.ResourceID, models.TaskContainerStart); err != nil {
+		return nil, failure(err)
+	}
+	if err := s.ha.BeforeStart(ctx, task.ResourceID); err != nil {
 		return nil, failure(err)
 	}
 	c, err := s.store.Get(ctx, task.ResourceID)
@@ -271,10 +279,25 @@ func (s *Service) runRestart(ctx context.Context, task tasks.Task, report tasks.
 	if err := checkStopAtRunTime(c); err != nil {
 		return nil, failure(err)
 	}
+	// Before the stop: a refused restart leaves the jail running and its
+	// desired state as it was (ADR 0014 amendment 13).
+	if err := s.ha.BeforeStart(ctx, c.ID); err != nil {
+		return nil, failure(err)
+	}
 	if err := s.stop(ctx, c, p.timeout(), report); err != nil {
 		return nil, err
 	}
 	if err := s.checkLimits(ctx, c.Limits, c.Options); err != nil {
+		return nil, failure(err)
+	}
+	// A stop can take minutes: the rule once more. Refused here, the jail
+	// is down with desired_state running, which the stop had changed.
+	if err := s.ha.BeforeStart(ctx, c.ID); err != nil {
+		rctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if serr := s.store.SetDesired(rctx, c.ID, models.ContainerRunning, s.now().UTC()); serr != nil {
+			s.log.Error("containers: could not record that a restart is still wanted", "container_id", c.ID, "error", serr)
+		}
 		return nil, failure(err)
 	}
 	return s.start(ctx, c, report)

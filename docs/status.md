@@ -293,12 +293,19 @@ lab cluster, a single pass of each case:
   ([results](../tests/integration/replication/results/9b1b-8e39702-20261225.md),
   [the second check](../tests/integration/replication/results/9b1b-fixes-925db66-20261225.md)).
 
+High availability is not finished. HA can be turned on and off for a guest,
+and such a guest starts only on the node that owns it while that node holds a
+lease; nothing stops or restarts a guest by itself
+([results](../tests/integration/cluster/results/9c1b1-1ff6f32-20261230.md),
+[guide](administration/high-availability.md)). The VM in those cases had no
+operating system.
+
 ## Not yet
 
 Template management in the web interface, admitting or removing cluster
 members in the web interface, the daily backup hour and the backup directory
 in the web interface, network management, graphical consoles, metric history,
-fencing, high availability, live migration, guest backup in a release (the 0.3
+fencing, the restart of a guest on another node after a failure, live migration, guest backup in a release (the 0.3
 development line has replication, backups and restore through the API,
 `skepctl` and the web interface, and a planned move of a replicated guest to
 its replication target through the API, `skepctl` and the web interface:

@@ -105,6 +105,14 @@ type ReplicationConfig struct {
 	Pool string `json:"pool"`
 }
 
+// HAConfig is this node's part of high availability (ADR 0014 A10, B5).
+type HAConfig struct {
+	// AllowWithoutWatchdog lets this node hold HA guests without a
+	// watchdog. Unsafe: a node that is cut off and whose agent is stuck may
+	// go on running a guest that another node has started.
+	AllowWithoutWatchdog bool `json:"allow_without_watchdog,omitempty"`
+}
+
 // BackupConfig configures guest backups (ADR 0014 B12.2).
 type BackupConfig struct {
 	// Directory is the backup directory: an absolute, clean path, not /,

@@ -144,13 +144,13 @@ func TestMigrateCreatesAgentSchema(t *testing.T) {
 		t.Fatalf("applied = %+v", applied)
 	}
 	got := tableNames(t, db)
-	if len(applied) != 9 || applied[8].Name != "guest_moves" || applied[1].Name != "task_engine" || applied[2].Name != "retention" ||
+	if len(applied) != 10 || applied[8].Name != "guest_moves" || applied[9].Name != "guest_ha" || applied[1].Name != "task_engine" || applied[2].Name != "retention" ||
 		applied[3].Name != "virtual_machines" || applied[4].Name != "storage_and_jails" ||
 		applied[5].Name != "maintenance" || applied[6].Name != "replicas" || applied[7].Name != "set_aside" {
 		t.Fatalf("applied = %+v", applied)
 	}
 	want := []string{
-		"audit_log", "audit_segments", "container_networks", "container_templates", "containers", "guest_moves",
+		"audit_log", "audit_segments", "container_networks", "container_templates", "containers", "guest_elsewhere", "guest_ha", "guest_moves",
 		"network_interfaces", "node_maintenance", "nodes", "replicas", "schema_migrations", "set_aside", "snapshots",
 		"storage_pools", "storage_volumes", "system_config", "task_events", "tasks",
 		"virtual_machines", "vm_disks", "vm_networks",

@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -26,8 +27,11 @@ import (
 	"github.com/greenbeanorg/skep/internal/audit"
 	"github.com/greenbeanorg/skep/internal/auth"
 	"github.com/greenbeanorg/skep/internal/cluster/clustertest"
+	"github.com/greenbeanorg/skep/internal/cluster/haapi"
 	"github.com/greenbeanorg/skep/internal/console"
 	"github.com/greenbeanorg/skep/internal/database"
+	"github.com/greenbeanorg/skep/internal/guestha"
+	"github.com/greenbeanorg/skep/internal/ha"
 	"github.com/greenbeanorg/skep/internal/hostops"
 	"github.com/greenbeanorg/skep/internal/hostops/hostfake"
 	"github.com/greenbeanorg/skep/internal/hypervisor/bhyve"
@@ -41,6 +45,15 @@ import (
 const password = "correct horse battery staple"
 
 type discoverer struct{}
+
+// noCluster is a skep-cluster that does not run.
+type noCluster struct{}
+
+func (noCluster) Read(context.Context) (haapi.Answer, error) {
+	return haapi.Answer{}, errors.New("skep-cluster does not run")
+}
+
+func (noCluster) State() ha.State { return ha.State{Reason: "skep-cluster does not run"} }
 
 func (discoverer) Discover(context.Context) (models.Hardware, error) {
 	return models.Hardware{Platform: models.PlatformLinuxDev}, nil
@@ -131,7 +144,15 @@ func newStack(t *testing.T) *stack {
 	t.Cleanup(s.fake.Close)
 	host := s.fake.Ops()
 	consoles := console.New(console.Options{Open: host.VMM.OpenConsole, Audit: database.NewAuditLog(s.agentDB), Logger: quiet()})
+	// The start rule, on a node whose cluster never answers: these guests
+	// have no HA and start all the same.
+	highly, err := guestha.New(guestha.Options{Engine: s.engine, Store: database.NewHAStore(s.agentDB, database.NewMoveStore(s.agentDB)),
+		Cluster: noCluster{}, Lease: noCluster{}, NodeID: nodeID, Logger: quiet()})
+	if err != nil {
+		t.Fatal(err)
+	}
 	vms, err := vm.New(vm.Options{
+		HA:      highly,
 		Console: consoles,
 		NodeID:  nodeID, Store: database.NewVMStore(s.agentDB), Snapshots: database.NewSnapshotStore(s.agentDB), Engine: s.engine, Host: host, Logger: quiet(),
 		Hypervisor: bhyve.New(bhyve.Options{Host: host, HostMemoryReserveBytes: 1 << 30, Logger: quiet()}),

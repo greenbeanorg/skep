@@ -280,6 +280,11 @@ func (h *handler) deleteVM(w http.ResponseWriter, r *http.Request) {
 	if r, ok = withIdempotencyKey(w, r); !ok {
 		return
 	}
+	if err := h.refuseWhileHA(r, id, haDelete); err != nil {
+		h.auditVM(r, models.TaskVMDelete, id, nil, err)
+		h.fail(w, r, err)
+		return
+	}
 	pre := h.replicaBeforeDelete(r, id)
 	task, err := h.vms.DeleteVM(r.Context(), id)
 	if err != nil {

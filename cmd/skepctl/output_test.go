@@ -129,6 +129,10 @@ func TestOutputKeepsPlainText(t *testing.T) {
 				Schedule: &models.BackupJobSchedule{LastDaily: &models.BackupRun{TaskID: "t-6", Status: models.TaskFailed, StartedAt: &at, Reason: "directory_unsafe"},
 					FailuresInARow: 1, Waiting: "busy", WaitingMessage: "the guest is busy with task t-7"}}, "show", at)
 		},
+		"ha show": func(w io.Writer) error {
+			return printGuestHA(w, guest{id, "web1"}, models.HAView{On: true, NotProtected: []models.HAUnprotected{{Reason: "voters", Message: "too few"}},
+				Host: &models.HAHostMark{State: "on", Since: at}, MarkLeft: &models.ErrorBody{Message: "x"}})
+		},
 		"backup create, keep": func(w io.Writer) error {
 			printKeep(w, &models.BackupKeep{Keep: 1, Removed: []models.BackupKeepRemoved{{File: "x/web1-a.skepbak", BackupID: id, Bytes: 9}}, LeftAlone: 2})
 			return nil
@@ -193,7 +197,7 @@ func TestOutputKeepsPlainText(t *testing.T) {
 			calls += len(regexp.MustCompile(`output\(e, `).FindAll(b, -1))
 		}
 	}
-	if calls != 41 { // three replication printers (step 9a-2b), two replica printers (step 9a-2c), three backup printers (step 9a-3a), two set-aside printers, the backup job printer (step 9a-3c), three move printers (step 9b-1a)
+	if calls != 42 { // three replication printers (step 9a-2b), two replica printers (step 9a-2c), three backup printers (step 9a-3a), two set-aside printers, the backup job printer (step 9a-3c), three move printers (step 9b-1a), the HA printer (step 9c-1b1)
 		t.Errorf("output is called %d times: add the new printer to these tests", calls)
 	}
 }

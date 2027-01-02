@@ -116,6 +116,9 @@ type Service struct {
 	leaseClock lease.Clock
 	holder     *lease.Holder
 	granter    *lease.Granter
+	// unprotected is since when each of this node's HA guests is not
+	// protected (amendment 13), under haMu.
+	unprotected map[string]time.Time
 
 	mu        sync.Mutex
 	store     Store
@@ -374,6 +377,7 @@ func (s *Service) step(ctx context.Context) {
 	if s.isRemoved() || s.getStore() == nil {
 		return
 	}
+	s.watchProtection()
 	s.ensureListener()
 	s.revalidate()
 	if s.checkRemoved() {
@@ -692,6 +696,10 @@ func (s *Service) Health(context.Context) models.Health {
 	}
 	s.mu.Unlock()
 	h.Record("key_rotation", false, problem)
+
+	// HA guests of this node that no other node could take over
+	// (ADR 0014 amendment 13).
+	h.Record(checkUnprotected, false, s.unprotectedProblem())
 
 	// Clock offsets from this node's point of view (D3 of step 8b-2b).
 	problem, critical := s.clockProblem(view.Members)

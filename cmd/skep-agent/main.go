@@ -34,6 +34,7 @@ import (
 	"github.com/greenbeanorg/skep/internal/console"
 	"github.com/greenbeanorg/skep/internal/containers"
 	"github.com/greenbeanorg/skep/internal/database"
+	"github.com/greenbeanorg/skep/internal/guestha"
 	"github.com/greenbeanorg/skep/internal/guestmove"
 	"github.com/greenbeanorg/skep/internal/ha"
 	"github.com/greenbeanorg/skep/internal/hardware"
@@ -78,6 +79,9 @@ func main() {
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) > 0 && args[0] == "audit" {
 		return runAudit(ctx, args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "ha" {
+		return runHA(ctx, args[1:], os.Stdin, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "db" {
 		return runDB(ctx, args[1:], stdout, stderr)
@@ -209,6 +213,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// A planned move's gate (ADR 0014 amendment 9, D10): moves is set
 	// below, before the engine starts.
 	var moves *guestmove.Service
+	// HA of guests (ADR 0014 amendment 13): highly is set below, before the
+	// engine starts. moveStore is shared with it: a move's last transaction
+	// tells the regular look that a guest changed.
+	var highly *guestha.Service
+	moveStore := database.NewMoveStore(db)
 	engine, err := tasks.New(tasks.Options{
 		Store:            taskStore,
 		Audit:            database.NewAuditLog(db),
@@ -315,6 +324,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Bridges:        cfg.Network.Bridges,
 		SetAsides:      database.NewSetAsideStore(db),
 		Snapshots:      database.NewSnapshotStore(db),
+		HAOn:           func(ctx context.Context, guestID, what string) error { return highly.NotOn(ctx, guestID, what) },
 		Guard: func(ctx context.Context, guestID string, actor models.TaskActor) (func(), error) {
 			return guards.EndReplication(ctx, guestID, actor)
 		},
@@ -337,11 +347,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// the cluster's state of a guest in a move (ADR 0014 amendment 12).
 	cluster := rootapi.New(rootapi.Options{Socket: cfg.ClusterSocketPath(), NodeID: nodeID, DevMode: cfg.DevMode, Logger: log})
 	leaseKeeper := ha.NewKeeper(cluster, nil, log)
+	highly, err = guestha.New(guestha.Options{Engine: engine, Store: database.NewHAStore(db, moveStore), Cluster: cluster, Lease: leaseKeeper,
+		NodeID: nodeID, AllowWithoutWatchdog: cfg.HA.AllowWithoutWatchdog, Logger: log})
+	if err != nil {
+		return err
+	}
+	if err := highly.Register(); err != nil {
+		return err
+	}
+	if cfg.HA.AllowWithoutWatchdog {
+		log.Warn(guestha.WatchdogText)
+	}
 	moves, err = guestmove.New(guestmove.Options{
 		Cluster:  cluster,
 		Engine:   engine,
 		Ops:      host,
-		Store:    database.NewMoveStore(db),
+		Store:    moveStore,
 		Replicas: database.NewReplicaStore(db),
 		Rows: guestmove.StoreRows{DB: db, VMs: database.NewVMStore(db), Containers: database.NewContainerStore(db),
 			NodeID: nodeID, DatasetRoot: cfg.Storage.DatasetRoot},
@@ -375,6 +396,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Hypervisor:   engineBhyve,
 		Host:         host,
 		Replication:  guards,
+		HA:           highly,
 		Logger:       log,
 	})
 	if err != nil {
@@ -429,6 +451,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		PhysicalMemory:  physMem,
 		Audit:           database.NewAuditLog(db),
 		Replication:     guards,
+		HA:              highly,
 		Logger:          log,
 	})
 	if err != nil {
@@ -523,6 +546,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// J1): not critical; it never touches the file system.
 	checks[models.CheckBackup] = backups.Probe
 	checks[models.CheckSetAside] = backups.SetAsideProbe
+	// HA (ADR 0014 amendment 13): none of the three is critical.
+	checks[models.CheckHAWatchdog] = highly.WatchdogProbe
+	checks[models.CheckGuestElsewhere] = highly.ElsewhereProbe
+	checks[models.CheckHAFlag] = highly.FlagProbe
 	svc, err := agent.NewService(agent.Options{
 		Bhyve:      vms.Capabilities,
 		Containers: containerSvc.Capabilities,
@@ -651,6 +678,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	go moves.SweepLoop(ctx)
 	go leaseKeeper.Run(ctx)
+	// The first look at who owns this node's guests, before anything can ask
+	// for a start; then every 10 seconds.
+	if err := highly.Look(ctx); err != nil {
+		log.Error("could not compare the guests with the cluster's state", "error", err)
+	}
+	go highly.Loop(ctx)
 	// A backup directory inside a mounted dataset of Skep's is refused
 	// (D2); then the scratch of backups and restores a crash left, and the
 	// directory's first check (D3, D10).
@@ -688,6 +721,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Backups:        backups,
 		Moves:          moves,
 		HA:             leaseKeeper,
+		HAGuests:       highly,
 		APIUIDs:        apiUIDs,
 		RequestTimeout: cfg.Socket.RequestTimeout.Std(),
 		Logger:         log,

@@ -126,7 +126,7 @@ func (m *Mover) Start(ctx context.Context, kind, guestID string, req models.Move
 		return out, models.MoveRefused(models.ReasonNotReady, "the target has not said its replica is ready to start", nil)
 	}
 	r := &run{m: m, kind: kind, guestID: guestID, moveID: m.o.NewID(), from: a.NodeID, to: to, clusterID: a.ClusterID,
-		discard: req.DiscardSnapshots}
+		discard: req.DiscardSnapshots, st: step{since: m.o.Now()}}
 	r.ctx, r.cancel = context.WithCancel(m.ctx)
 	// Whose move takes the slot decides the reason: this node's copy of the
 	// state can be behind the guest's own first entry (amendment 11).
@@ -169,6 +169,11 @@ func (m *Mover) Start(ctx context.Context, kind, guestID string, req models.Move
 	if err != nil {
 		release()
 		return out, err
+	}
+	if g.HighlyAvailable() && !tr.HAAllowed {
+		release()
+		return out, models.MoveRefused(models.ReasonNoWatchdog, "HA is on for the guest, and the target's agent does not accept HA without a "+
+			"watchdog: set ha.allow_without_watchdog on it, or turn HA off first", nil)
 	}
 	mode := ""
 	if tr.State == models.ReplicaReady && tr.Base != nil {

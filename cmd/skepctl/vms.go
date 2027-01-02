@@ -27,6 +27,7 @@ const vmUsage = `usage:
   skepctl vm clone VM NAME [--snapshot SNAPSHOT] [--wait] [--json]
   skepctl vm snapshot list|create|rollback|delete ...   see "skepctl vm snapshot"
   skepctl vm replication show|set|off|run ...          see "skepctl vm replication"
+  skepctl vm ha show|on|off ...                        see "skepctl vm ha"
   skepctl vm move VM --to NODE | move show|abort VM   see "skepctl vm move"
   skepctl vm backup create VM [--wait] [--json]        see "skepctl vm backup"
 
@@ -62,6 +63,8 @@ func cmdVM(ctx context.Context, args []string, e env) error {
 		return cmdReplication(ctx, rest, e, vmReplication)
 	case "move":
 		return cmdMove(ctx, rest, e, vmReplication)
+	case "ha":
+		return cmdGuestHA(ctx, rest, e, vmReplication)
 	case "backup":
 		return cmdGuestBackup(ctx, rest, e, vmReplication)
 	case "clone":

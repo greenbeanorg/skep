@@ -232,6 +232,12 @@ func TestListenerThatCannotBindIsUnhealthy(t *testing.T) {
 func TestStatusCarriesTheStateMachineIndex(t *testing.T) {
 	n, key := oneNode(t, "")
 	s := withStore(New(Options{Config: clusterconf.Config{NodeID: nodeA, NodeName: "smith"}, Key: key, Interval: time.Hour}), n)
+	// The library hands a batch to the state machine's goroutine and moves
+	// its own index only after that, so oneNode's entry can be applied and
+	// answered a moment before the library counts it.
+	eventually(t, "the library's applied index at the machine's", func() bool {
+		return n.Stats().AppliedIndex >= n.Machine().View().AppliedIndex
+	})
 	st := s.Status(context.Background())
 	if want := n.Machine().View().AppliedIndex; st.StateMachine.AppliedIndex != want || want == 0 || st.StateMachine.Stalled != nil {
 		t.Fatalf("state machine status %+v, want applied %d", st.StateMachine, want)

@@ -202,7 +202,7 @@ func sendRaft(cert *tls.Certificate, addr, serverPin string, local *net.TCPAddr,
 	if err := tc.Handshake(); err != nil {
 		return &HandshakeError{Address: addr, Err: err}
 	}
-	if err := confirmAccepted(tc, 5*time.Second); err != nil {
+	if err := confirmAccepted(tc); err != nil {
 		return &HandshakeError{Address: addr, Err: err}
 	}
 	w := bufio.NewWriter(tc)
@@ -472,7 +472,7 @@ func TestPendingKeyRefusedBeforeAnyRaftRPCIsRead(t *testing.T) {
 	if err := tc.Handshake(); err != nil {
 		t.Fatal(err)
 	}
-	if err := confirmAccepted(tc, 5*time.Second); err != nil {
+	if err := confirmAccepted(tc); err != nil {
 		t.Fatalf("the pending key's connection was not accepted: %v", err)
 	}
 	// Only the type byte: a receiver that went on to decode the RPC would

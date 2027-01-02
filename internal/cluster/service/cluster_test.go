@@ -257,6 +257,21 @@ func (h *harness) stop(n *tnode) {
 	}
 	n.cancel()
 	<-n.done
+	// The check of a removed notice runs beside Run, which does not wait
+	// for it. In skep_cluster it ends with the process; here it would live
+	// on and could write removed.json into the state a wipe has just made.
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		n.svc.mu.Lock()
+		busy := n.svc.noticeBusy
+		n.svc.mu.Unlock()
+		if !busy {
+			break
+		}
+		if time.Now().After(deadline) {
+			h.t.Errorf("%s: the check of a removed notice still runs 30 s after the node was stopped", n.name)
+			break
+		}
+	}
 	if n.st != nil {
 		_ = n.st.Close()
 	}

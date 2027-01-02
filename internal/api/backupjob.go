@@ -34,9 +34,15 @@ func (h *handler) backupJobRoutes() []route {
 	}
 }
 
-// jobGuest checks the path's guest on this node: a valid ID, held by this
-// node's agent, and a backup-job service. It returns the guest's name.
+// jobGuest is heldGuest of the backup-job routes.
 func (h *handler) jobGuest(kind string, w http.ResponseWriter, r *http.Request) (string, string, bool) {
+	return h.heldGuest(kind, h.jobs != nil, w, r)
+}
+
+// heldGuest checks the path's guest on this node: a valid ID, held by this
+// node's agent, and that the route's service is there. It returns the
+// guest's name.
+func (h *handler) heldGuest(kind string, served bool, w http.ResponseWriter, r *http.Request) (string, string, bool) {
 	var id, name string
 	var ok bool
 	var err error
@@ -56,7 +62,7 @@ func (h *handler) jobGuest(kind string, w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return "", "", false
 	}
-	if err == nil && h.jobs == nil {
+	if err == nil && !served {
 		err = models.ErrNotFound
 	}
 	if err != nil {

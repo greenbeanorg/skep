@@ -602,14 +602,35 @@ func newNode(t *testing.T, name string) *node {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE fake_guests (id TEXT PRIMARY KEY, kind TEXT NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
-	return nodeOn(t, name, db)
+	n := nodeOn(t, name, db)
+	// The fake rows have real ones beside them, as few columns as the schema
+	// allows, for what reads them (guest_ha's store). The rows of a guest's
+	// HA go with them, as the real stores delete them.
+	for _, q := range []string{
+		`INSERT INTO storage_pools (id, node_id, name, type) VALUES ('p1', (SELECT id FROM nodes), 'tank', 'zfs')`,
+		`INSERT INTO container_templates (id, node_id, storage_pool_id, name, source, packages) VALUES ('t1', (SELECT id FROM nodes), 'p1', 'base', 'pkgbase', '["x"]')`,
+		`CREATE TRIGGER fake_vm AFTER INSERT ON fake_guests WHEN NEW.kind = 'vm' BEGIN
+			INSERT INTO virtual_machines (id, node_id, name, engine, cpu_count, memory_bytes)
+			VALUES (NEW.id, (SELECT id FROM nodes), NEW.id, 'bhyve', 1, 536870912); END`,
+		`CREATE TRIGGER fake_jail AFTER INSERT ON fake_guests WHEN NEW.kind = 'container' BEGIN
+			INSERT INTO containers (id, node_id, name, template_id, storage_pool_id)
+			VALUES (NEW.id, (SELECT id FROM nodes), NEW.id, 't1', 'p1'); END`,
+		`CREATE TRIGGER fake_gone AFTER DELETE ON fake_guests BEGIN
+			DELETE FROM virtual_machines WHERE id = OLD.id; DELETE FROM containers WHERE id = OLD.id;
+			DELETE FROM guest_ha WHERE guest_id = OLD.id; DELETE FROM guest_elsewhere WHERE guest_id = OLD.id; END`,
+	} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return n
 }
 
 // nodeOn is a node on an open database whose rows of a move, replicas and
 // guests are wiped: a fresh disk and service, the same node ID.
 func nodeOn(t *testing.T, name string, db *sql.DB) *node {
 	ctx := context.Background()
-	for _, table := range []string{"guest_moves", "replicas", "fake_guests"} {
+	for _, table := range []string{"guest_moves", "replicas", "fake_guests", "guest_ha", "guest_elsewhere"} {
 		if _, err := db.ExecContext(ctx, "DELETE FROM "+table); err != nil {
 			t.Fatal(err)
 		}
@@ -621,7 +642,6 @@ func nodeOn(t *testing.T, name string, db *sql.DB) *node {
 	n := &node{t: t, id: nodeID, db: db, disk: newDisk(t), moves: database.NewMoveStore(db), recs: database.NewReplicaStore(db)}
 	n.guests = &fakeGuests{vms: map[string]models.VM{}, cts: map[string]models.Container{}, running: map[string]bool{},
 		state: map[string]string{}, desired: map[string]string{}, db: db}
-	clock := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	n.opts = Options{Ops: n.disk.ops(), Store: n.moves, Replicas: fakeReplicas{ReplicaStore: n.recs, g: n.guests}, Rows: n.guests,
 		Guests: n.guests, NodeID: nodeID, Pool: pool, Bridges: []string{"bridge0"},
 		Running: func(_ context.Context, _, id string) (bool, error) {
@@ -633,7 +653,7 @@ func nodeOn(t *testing.T, name string, db *sql.DB) *node {
 		Firmware: func(context.Context, models.VM) error { return nil },
 		Bhyve:    func(context.Context) error { return nil },
 		Cluster:  lookOf{n},
-		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return clock }}
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)), Now: time.Now}
 	n.svc = newSvc(n.opts)
 	return n
 }

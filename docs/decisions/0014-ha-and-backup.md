@@ -114,6 +114,11 @@
   activates, gives back or converts a moving guest; Andy's four decisions
   of 2026-12-26; and what the lab measured, which corrects B4, B5 and C13.
   The passages it changes are marked "Amended (amendment 12)".
+- **Amendment 13 (2026-12-30)** is **Accepted** (Andy, 2027-01-01, by
+  sending the prompt of its merge run): step 9c-1b1, HA on and off
+  for a guest, the rule under which the agent starts an HA guest, and the
+  guest that the cluster gives to another node; with Andy's eight decisions
+  of 2026-12-29. The passages it changes are marked "Amended (amendment 13)".
 - The facts it rests on:
   [m9-probe-facts-20261206.md](0014-evidence/m9-probe-facts-20261206.md)
   (code, documents, library; cited "probe facts X.n"),
@@ -460,6 +465,11 @@ level is raised, and at apply an entry the level does not allow is
 refused (ADR 0013 amendment 13, section 1). Each entry has a type and
 version 1, an operation ID, and the actor and request ID of its writer
 as every Skep entry does (ADR 0013 B5, B10).
+
+**Amended (amendment 13):** `guest.ha` has `guest_id` and `on` only;
+`meant_to_run` comes with 9c-3 (Q1). The leader counts the voters before it
+proposes, not the apply rule (Q6). `guest.replication` off or to another
+target is refused while HA is on, unless the target is no `member` (Q5).
 
 **Replicated** (one entry per change, never per tick):
 
@@ -1084,6 +1094,9 @@ own clock.
 the guest list. A round ends as soon as a majority has answered; the grant
 carries the leader's commit index.
 
+**Amended (amendment 13, X1):** the lease never carries guest lists. The
+agent reads a confirmed `ha-read` instead.
+
 **What the brief proposed:** only a leader that has confirmed quorum
 after receiving a request grants; grants live in the leader's memory, not
 in the log; a new leader knows no grants and treats every node as
@@ -1217,6 +1230,12 @@ stops within L of the loss of quorum.
 **Amended (amendment 12, section 5):** `jail -R` is not a direct kill, a
 forced VM stop has no bound of 5 s, and the clock-jump rule does not see a
 paused host. Nothing of B4 but the deadline is built.
+
+**Amended (amendment 13):** the flag is a table of the agent's, `pending` or
+`on`, without `ha_index` (X2, X3); the agent raises it by itself (X4); the
+start rule and the finding rest on a confirmed `ha-read`, not on lists (X1),
+and are built, as are the sequences on and off (amendment 13, section 4). A
+running HA guest without a lease will be degraded, not critical (Q3).
 
 - **It knows which of its guests are under HA from its own database:** a
   column `ha` (proposed) on `virtual_machines` and `containers`, with the
@@ -1379,6 +1398,9 @@ paused host. Nothing of B4 but the deadline is built.
 
 **Amended (amendment 12, section 5):** the known limit "about 6 s" for a
 host frozen and thawed is wrong.
+
+**Amended (amendment 13, Q4):** at a host's shutdown a script of its own will
+stop the HA guests; a restart of `skep_agent` leaves guests alone.
 
 - **Through `watchdog(4)`, `/dev/fido`** (lab facts W: present on all
   three lab hosts). The ioctl, the timeout's form, which drivers attach on
@@ -1736,6 +1758,11 @@ agent refusing every start of a `leaving` row (M3).
 
 ### B17. States and inventories
 
+**Amended (amendment 13):** no lease lists and no `ha_index`; `ha_lease` will
+be degraded, not critical (B17.10, Q3); two tables in `agent.db` instead of a
+column (B17.12, X3); new are the checks `guest_elsewhere`, `ha_flag` and
+`ha_unprotected`, the error `guest_elsewhere`, and `skep-agent ha`.
+
 #### B17.1 The states
 
 **A guest under HA** (cluster view):
@@ -2014,6 +2041,10 @@ and the lab cluster's members are upgraded together before a raise; the
 level-2 table is fixed at the 0.3 release.
 
 ### B20. The steps
+
+**Amended (amendments 12 and 13):** 9c-1 is three steps: 9c-1a (the lease),
+9c-1b1 (HA on and off, the start rule, the finding) and 9c-1b2 (the hard
+stops and the fence, `ha_lease`, the upgrade's refusal, the host's shutdown).
 
 Each step is one PR, CI green, lab-checked, merged before the next (A2),
 of the size of M8's steps. "Leaves refused" says what a step's build
@@ -4857,7 +4888,9 @@ as leaving. **The owner's compromised `skep-api` can write `started` and
 rightly activates its replica, and the guest stays startable, and running,
 on its old node.** The look on the target cannot see that. Closing it needs
 the old agent to stop a guest that a confirmed state gives to another node;
-B4 has that rule for HA guests only (`docs/backlog.md`).
+B4 has that rule for HA guests only (`docs/backlog.md`). **Amended (amendment
+13):** the old agent names such a guest and refuses its start; it stops it
+from 9c-1b2.
 
 **What a compromised `skep-cluster` can do to the agent now:** B1's accepted
 risk, with `ha-read` beside the lease. It can say that an activation is
@@ -4966,3 +4999,281 @@ HA for a guest, `guest.ha` and its lists in the grant, the start rule, the
 hard stops, the clock-jump rule, the watchdog, `ha_lease` in health, the
 upgrade's refusal, `stand-down`, and failover. No entry type, apply rule,
 feature level, snapshot format, migration or public route changed.
+
+## Amendment 13 (2026-12-30, Accepted 2027-01-01)
+
+**Status: Accepted** (Andy, 2027-01-01, by sending the prompt of its merge
+run). It records Andy's decisions of 2026-12-29 and what step
+9c-1b1 builds: HA can be turned on and off for a guest, and the agent starts
+an HA guest only on the node that owns it and holds a lease. **Nothing in
+this step stops a guest.** The facts it rests on:
+[9c1b-facts-20261226.md](0014-evidence/9c1b-facts-20261226.md) and
+[9c1b1-facts-20261230.md](0014-evidence/9c1b1-facts-20261230.md).
+
+### 1. Andy's decisions of 2026-12-29
+
+- **Q1.** 9c-1b is split. 9c-1b1 is this step; 9c-1b2 has the hard stops and
+  the fence, `ha_lease`, the upgrade's refusal and the host's shutdown.
+  `meant_to_run` and its writer move to 9c-3: nothing reads it earlier.
+- **Q2. The gap of amendment 12, section 4.** A guest that a confirmed state
+  positively gives to another node is refused its start and named in health
+  (this step), and stopped (9c-1b2). Never on "absent". Its data is neither
+  deleted nor converted. After a cluster recovery it is only named.
+- **Q3.** A node that runs HA guests without a lease is degraded, not
+  critical (9c-1b2).
+- **Q4.** At a host's shutdown a script of its own stops the HA guests;
+  `service skep_agent restart` leaves guests alone (9c-1b2).
+- **Q5.** While HA is on, replication off or another target is refused,
+  except when the target is no longer a member. A lost replica, a missing
+  bridge, a removed target or fewer than three voters leave HA on, and health
+  says "not protected". HA is never turned off by itself.
+- **Q6.** C5 (a guest's own reboot is no start) and C6 (the leader counts the
+  voters) as proposed in amendment 12, section 6. C3: X2 below.
+- **Q7.** The watchdog's report to the leader is 9c-3's. Until 9c-2 HA needs
+  `ha.allow_without_watchdog`.
+- **Q8.** A restore over the original is refused while HA is on.
+
+Further, approved by sending the step's prompt:
+
+- **X1. No guest lists in the lease** (B2 step 4, B4). The agent reads
+  `ha-read` and accepts a confirmed answer only, as amendment 12's look does:
+  one source, one rule, and the leader has nothing to compute.
+- **X2. No `ha_index`; C3 is not built.** The index told an old list from a
+  new one. A confirmed state does not go back in one process, and says itself
+  who the owner is.
+- **X3. The agent's flag has a table of its own**, not a column of the
+  guests' rows: a restore over the original writes those rows anew.
+- **X4. The agent raises the flag by itself** when a confirmed state shows HA
+  on for a guest it owns. It never lowers it by itself.
+- **X5. A guest with HA on cannot be deleted.** Otherwise a node lost between
+  the delete and the inventory's entry would have its deleted guest started
+  elsewhere, once 9c-3 exists.
+- **X6. `skep-agent ha clear GUEST`**, for root on the host, lowers the flag
+  of a guest whose cluster can no longer say anything (the node was removed
+  or wiped, or a recovery lost its owner). Without it such a guest could be
+  neither started nor deleted.
+  **It is refused with `cluster_state_unknown` while the cluster says nothing
+  now** (changed after the review, 2026-12-30). A node that is cut off, or whose
+  `skep_cluster` is stopped, is where an administrator meets "it does not start"
+  and tries it, and where other nodes may start the guest from 9c-3 on. The
+  mark goes only when this node was removed; when it is in another cluster than
+  the row's and not joining, confirmed or not; or when a confirmed answer of
+  the row's cluster shows anything but this node as the owner with HA on (that
+  is `ha_refused`). Joining, stalled, not confirmed or no answer: the mark
+  stays. No switch passes over it.
+
+### 2. The cluster's state
+
+- **`guest.ha`**, version 1, feature level 2: `guest_id`, `on`. The owner's
+  node writes it, actor `user:NAME`; `skep:ha` may write an off only.
+- **On** is refused at apply unless the guest exists, the origin owns it, it
+  is not moving and has no activation pending, its replication target is in
+  state `member`, and that target's replica is ready with no bridge missing.
+  **Off** needs the first three only. The same value is unchanged.
+- **`guest.replication`** off, or to another target, is refused (`ha_on`)
+  while HA is on, unless the target is no `member`. This changes the rule of
+  an existing entry in place: level 2 is not released, no log holds a
+  `guest.ha`, and a build without it stops at that entry.
+- HA travels with the guest through `guest.owner` and stays on through a lost
+  replica and a removed target.
+- **The leader counts the voters** of its latest configuration before it
+  proposes an on: fewer than three is refused, reason `voters`. The apply
+  rule cannot see them. After an unknown outcome no refusal proves that the
+  entry will not come (section 4).
+- **`ha-read`** gains each guest's `ha`, the `epoch`, and `applied`, the last
+  entry the copy holds. Its `index` counts settings changes only, so an entry
+  that changed nothing cannot be waited for by it.
+
+### 3. The agent
+
+- **Migration `agent/0010`:** `guest_ha` (the flag, `pending` or `on`) and
+  `guest_elsewhere` (the finding). A flag in either state makes the guest an
+  HA guest for the agent. Both rows go in the transaction in which the
+  guest's rows go; an activation writes the flag, when the answer it was
+  judged by shows HA on, and removes the finding.
+- **`guest.ha.set`** on the guest's own resource. `pending` needs a lease with
+  more than 15 s left and the exception. `off` asks for at most 10 s until a
+  confirmed state shows this node as the owner and HA off.
+- **The start rule.** `vm.start`, `vm.restart`, `container.start` and
+  `container.restart` of an HA guest go on only while the lease has more than
+  15 s left **and** a confirmed state shows this node as the owner; the lease
+  is looked at once more after that answer. Otherwise `ha_no_lease` (503),
+  `cluster_state_unknown` (503) or `ha_not_owner` (409). A restart is judged
+  before its stop, so that a refusal leaves the guest running, and again
+  before its start. A guest's own reboot is no start. A guest without a flag
+  starts as ever, and nothing is asked of the cluster.
+- **The regular look**, every 10 s and once before the socket is served: the
+  agent lists its guests first and reads the state then. HA on here: the flag
+  is on. Owner here: a finding goes. **Owner another node, and no move row: a
+  finding.** Absent: nothing.
+- **Each write of the look checks again** in its transaction that the guest
+  is here, has no move row, and has not changed since it was listed. The last
+  part is stricter than decided: with the first two alone, a guest that left
+  and came back between the list and the write would get a false finding. It
+  is a count in memory, by guest, of its activations, conversions and changes
+  of the flag.
+- **The finding** refuses the four starts (`guest_elsewhere`, 409) for every
+  guest, HA or not, also without quorum. A running guest is left running
+  until 9c-1b2. It is ignored when this node is in another cluster than the
+  row's. **With an epoch above 1 it is named and refuses nothing, for the
+  rest of such a cluster's life, until 9c-4 settles it.** The epoch is the
+  last answer's, in memory: an agent that has just started refuses until
+  `skep-cluster` has answered. `ha_not_owner` still holds for an HA guest
+  there; X6 is its way out.
+- Restore over and delete are refused (`ha_on`) while a flag stands.
+
+**Why a confirmed answer is enough for the start rule.** A guest leaves a node
+in two ways. By a move, which that node's own agent holds with a row, and
+which it saw begin. Or, from 9c-3 on, by a failover, whose entry is written
+only after every lease of that node has ended; a lease the node gets later
+comes from a round that began after that entry, and a confirmed state holds
+everything committed before the round. This holds **provided that the leader
+grants that node nothing from the fence time, rounds already running
+included, until the last failover entry of its guests is committed: a duty of
+9c-3.**
+
+### 4. `skep-api`
+
+- `GET` and `PUT /vms/{id}/ha` and `/containers/{id}/ha`, on the guest's
+  owner. A read needs the guest's read permission and no quorum; a write
+  needs `ha:manage` and quorum. HA and replication of one guest are changed
+  one at a time.
+- **On:** the conditions; the flag `pending`; the entry; the wait until this
+  node's copy shows it. **Off:** the entry, the same wait, the flag's end.
+  Every cut between two steps leaves either HA off, or a flag that is too
+  much:
+
+| Cut after | In the state | On the host | What settles it |
+|---|---|---|---|
+| on: the conditions | off | no flag | nothing to do |
+| on: the flag | off | `pending` | an off entry of the round's own, then the flag's end |
+| on: the entry was sent, no answer | off, or on later | `pending` | if the on is seen: nothing, HA stays on. Else the same, but not before the on can no longer come (below) |
+| on: the entry | on | `pending`, then `on` | the agent's look |
+| on refused | off | `pending` | the request ends the flag; if it cannot, or an attempt before it had no answer, the round |
+| off: the entry | off | `on` | the round ends the flag |
+| off: the entry was sent, no answer | on or off | `on` | if off: the round. If on: HA is still on, as the answer says that it may be |
+
+- **The settling round** runs at the start and every 30 s. **An on is never
+  repeated after a restart:** an off may have come in between. It needs a
+  confirmed state (a cut-off node's copy stays current, and the agent's task
+  would hold back the guest's stop for 10 s in every round).
+- **An on may reach the leader after an off that was sent later.** A leader
+  reads a request for up to 30 s after the connection, also when its sender
+  has gone, and the operation ID of a refused entry is not remembered. So no
+  flag goes, by a round, a refused on or a user's off, in the first 30 s of a
+  `skep-api`, or within 30 s of an on of unknown outcome; a user's off waits
+  for that. And
+  a request whose caller has gone while the connection was made is not sent.
+  This is stricter than decided (D16: the off entry alone; D5: a refusal at
+  apply is final).
+- **A replica is discarded only after the check:** the replication change
+  asked the old target to discard its replica before its entry was judged. It
+  is refused first now, also while only a flag stands, or while the agent
+  cannot say whether one does.
+- A move of an HA guest is refused (`no_watchdog`) when the target's agent has
+  no exception. The mover waits out `ha_no_lease` and
+  `cluster_state_unknown`, also as the code of a failed start, and still
+  starts such a guest after a restart of `skep-api`.
+
+### 5. Health
+
+All degraded, none critical. The agent: `ha_watchdog` while the exception is
+on; `guest_elsewhere`; `ha_flag`, a flag that has stood for 2 minutes against
+a confirmed state, or on a node that was removed or is in another cluster.
+`skep-cluster`: `ha_unprotected`, once HA without a possible failover has
+lasted 2 minutes. `skep-setup upgrade` accepts the agent's three and prints
+them.
+
+### 6. One deadline for a peer dial
+
+Connecting, the handshake and the accepted byte had the full time each, so a
+renewal could take 9 s and not 3 (K5). They share one deadline now, in the
+dial with the cluster's keys and in the one that probes them.
+
+### 7. What the model test covers, and what it found
+
+HA on and off, the flag, the look and the finding are in the model of a move,
+over the real state machine, the agent's and `skep-api`'s real services.
+Beside the old conditions: no honest guest ever has a finding; at the end the
+flag and the state agree; an HA guest starts only on its owner; an HA that was
+turned off does not come back; a flag goes only when the state shows HA off;
+while the state shows HA on, the owner has the flag.
+
+It found three faults of this step before the lab did: the agent refused the
+operation IDs that `skep-api` makes, so HA could never have been turned on; an
+entry that changed nothing left `skep-api` believing its copy was behind for
+good; and a start owed after an aborted move was forgotten when it had failed
+for want of a lease and `skep-api` then started again.
+
+It had taken for granted that entries reach the leader in the order in which
+they are sent. The second reviewer saw that they need not (section 4). Since
+then one entry in ten may arrive late, or not at all, and one seed in four has
+HA changed before the move while `skep-api` is killed; without the wait of
+section 4, or with a refusal taken as final, the model fails.
+
+### 8. Duties left to later steps
+
+- **9c-1b2.** Without lists a renewed lease no longer says what a node owns.
+  So it looks at once when a lapsed lease returns, and about every second
+  while HA guests run; it takes the longer time after a pause into amendment
+  12, section 5's numbers; and it decides what a lease without a confirmed
+  answer means (a node whose state machine is stalled keeps its lease). Its
+  fence covers a guest that is starting: up to 90 s lie between the start's
+  check and the running guest.
+- **9c-3.** The leader grants a fenced node nothing (section 3), and the
+  set-aside of an old copy removes the rows of both tables.
+- **9c-4.** Findings and the epoch.
+
+### 9. What stays open
+
+- **A compromised `skep-api` that turns HA on without the flag** is caught
+  within 10 s by the look, and not if the node is cut off in those 10 s.
+- **A finding is missed** when the agent or `skep-cluster` was down until the
+  new owner changed its replication target: the guest is then absent from the
+  old node's answer, and absence proves nothing.
+- **No command resolves a finding** (`docs/backlog.md`, 9c-4).
+- **A node that does not know that it is out keeps its marks.** One that was
+  removed while it was down, or that `recover` dropped, still answers for its
+  old cluster and is never confirmed: `ha clear` is refused there until
+  `skep-cluster leave --wipe`, after which it is in another cluster. It must be
+  wiped anyway before it returns (`docs/backlog.md`, 9c-4). There is no `leave`
+  without a wipe.
+- **Root on the target can still discard a replica** over the agent's own
+  socket, HA or not; `ha_unprotected` then says so. The target's `leave` and
+  its removal leave the replica where it is, and HA on.
+- **Do not change an HA setting while the cluster's nodes run different
+  builds.** A build without `guest.ha` stops at the entry.
+
+### 10. Not built
+
+Any stop of a guest because of a lease or an answer, `ha_lease`, the clock-jump
+rule, the upgrade's refusal, the host's shutdown, the watchdog, failover,
+`meant_to_run`, start at boot, the cluster's pause and `ha.resume`.
+
+### 11. What the lab showed (2026-12-30)
+
+On three FreeBSD 15.1 nodes, with a jail and a VM without an operating system
+([results](../../tests/integration/cluster/results/9c1b1-1ff6f32-20261230.md)):
+
+- HA on and off never touched the guest, running or stopped. Without the
+  exception it is refused `no_watchdog`.
+- Without a lease a restart was refused before the stop, and both guests ran
+  on. After `skep_cluster` was started, a start went through 7.5 s later.
+- `skep-api` was killed six times inside a change. State and mark agreed 0.2
+  to 31.5 s after it was back; the long ones are section 4's quiet time.
+- A move of the HA jail took as long as before (down 3.3 s and 2.8 s).
+- **The gap.** With `skep-api` down on both nodes the old owner's agent had
+  the finding 1.3 s after the entry, and refused the start as root with and
+  without `skep-cluster`.
+
+**The fixes after the review (2026-12-31,
+[results](../../tests/integration/cluster/results/9c1b1-fixes-9bcc47c-20261231.md)):**
+`ha clear` was refused with `cluster_state_unknown` with `skep_cluster`
+stopped on the node, and with it stopped on the two others; the mark stayed
+and the jail ran on. With everything up it was refused with `ha_refused`. The
+`moves` check was `ok` in every reading during a move there and back.
+
+**Unit-tested only:** `ha clear` on a node that left its cluster; an entry
+that arrives after later ones; a VM's start that was allowed and is refused
+after its wait; a target without the exception; a guest with an operating
+system.

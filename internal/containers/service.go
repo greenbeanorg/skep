@@ -70,8 +70,19 @@ type Options struct {
 	Logger *slog.Logger
 	// Replication ends a running replication first (optional).
 	Replication ReplicationGuard
+	// HA judges every start, restart and delete. Required.
+	HA HARule
 	// Now defaults to time.Now.
 	Now func() time.Time
+}
+
+// HARule is the agent's rule of high availability (*guestha.Service, ADR
+// 0014 amendment 13). AtSubmit and BeforeStart judge a start or a restart;
+// NotOn refuses what is not possible while HA is on for the guest.
+type HARule interface {
+	AtSubmit(ctx context.Context, guestID string) error
+	BeforeStart(ctx context.Context, guestID string) error
+	NotOn(ctx context.Context, guestID, what string) error
 }
 
 // The audit actions of the start-up sweeps.
@@ -84,6 +95,7 @@ const (
 
 // Service implements the container operations of the internal API.
 type Service struct {
+	ha           HARule
 	replication  ReplicationGuard
 	nodeID       string
 	store        *database.ContainerStore
@@ -113,8 +125,8 @@ type Service struct {
 // starts.
 func New(opts Options) (*Service, error) {
 	if opts.NodeID == "" || opts.Store == nil || opts.Templates == nil || opts.Snapshots == nil || opts.Engine == nil ||
-		opts.Host.Jails == nil || opts.Host.Templates == nil || opts.Host.ZFS == nil || opts.Host.Filters == nil {
-		return nil, errors.New("containers: a node ID, the container, template, and snapshot stores, a task engine, and the jail, template, ZFS, and port filter host operations are required")
+		opts.Host.Jails == nil || opts.Host.Templates == nil || opts.Host.ZFS == nil || opts.Host.Filters == nil || opts.HA == nil {
+		return nil, errors.New("containers: a node ID, the container, template, and snapshot stores, a task engine, and the jail, template, ZFS, and port filter host operations, and the HA rule are required")
 	}
 	if opts.MaxSnapshots <= 0 {
 		opts.MaxSnapshots = models.DefaultMaxSnapshotsPerResource
@@ -133,7 +145,7 @@ func New(opts Options) (*Service, error) {
 	}
 	return &Service{
 		nodeID: opts.NodeID, store: opts.Store, templates: opts.Templates, snaps: opts.Snapshots,
-		maxSnapshots: opts.MaxSnapshots, engine: opts.Engine, replication: opts.Replication,
+		maxSnapshots: opts.MaxSnapshots, engine: opts.Engine, replication: opts.Replication, ha: opts.HA,
 		conf: opts.Host.Conf, jails: opts.Host.Jails, filters: opts.Host.Filters, zfs: opts.Host.ZFS, release: opts.Host.Templates.HostRelease,
 		stopTimeout: opts.StopTimeout, startTimeout: opts.StartTimeout, log: opts.Logger, now: opts.Now,
 		maxLocked: MaxLockedMemory(opts.MaxLockedMemory, opts.PhysicalMemory), lockedStarting: map[string]int64{},

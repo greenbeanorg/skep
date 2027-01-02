@@ -115,6 +115,7 @@ export const REFUSAL_REASONS: Record<RefusalCode, readonly string[]> = {
     "wrong_base",
     "move_open",
     "still_owner",
+    "no_watchdog",
   ],
   activation_refused: [
     "not_ready",
@@ -225,6 +226,7 @@ export const REFUSAL_TEXT: Record<RefusalCode, Record<string, string>> = {
     wrong_base: "The guest's data is not at the move's last copy",
     move_open: "The cluster's state shows the move still under way: the guest cannot be given back yet",
     still_owner: "The cluster's state says that this node still owns the guest",
+    no_watchdog: "HA is on for the guest, and the target's node does not accept HA without a watchdog",
   },
   activation_refused: {
     not_ready: "The target holds no ready replica of the guest",

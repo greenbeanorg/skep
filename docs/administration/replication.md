@@ -179,6 +179,10 @@ schedule already knows: it asks no agent and no node.
 skepctl jail replication off web1
 ```
 
+While [high availability](high-availability.md) is on for the guest, turning
+its replication off or choosing another target is refused (`ha_on`), unless the
+target is no longer a member. A new interval is allowed.
+
 (`PUT …/replication` with `{"target": null}`.) The owner first asks the
 target to discard its replica, then writes the change, then ends a copy
 in progress and removes the guest's replication snapshots on its node

@@ -344,21 +344,23 @@ func DialPins(address string, pins []string, cert func() *tls.Certificate, timeo
 }
 
 func dialPins(address string, pins []string, cert func() *tls.Certificate, timeout time.Duration) (*tls.Conn, string, error) {
+	// One deadline for the connection, the handshake and the accepted byte.
+	deadline := time.Now().Add(timeout)
 	var seen string
-	d := net.Dialer{Timeout: timeout}
+	d := net.Dialer{Deadline: deadline}
 	raw, err := d.Dial("tcp", address)
 	if err != nil {
 		return nil, "", err
 	}
 	tc := tls.Client(raw, ClientTLSConfigPins(pins, cert, &seen))
-	_ = tc.SetDeadline(time.Now().Add(timeout))
+	_ = tc.SetDeadline(deadline)
 	if err := tc.Handshake(); err != nil {
 		_ = tc.Close()
 		return nil, "", &HandshakeError{Address: address, Err: err}
 	}
 	// In TLS 1.3 the listener checks this node's key after the client's
 	// handshake has finished; its marker says it accepted the key.
-	if err := confirmAccepted(tc, timeout); err != nil {
+	if err := confirmAccepted(tc); err != nil {
 		_ = tc.Close()
 		return nil, "", &HandshakeError{Address: address, Err: err, Answered: true}
 	}

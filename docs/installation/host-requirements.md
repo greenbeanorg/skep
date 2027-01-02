@@ -281,6 +281,14 @@ agent reads it; the API can never change it):
   writable by root alone: see [Backups](../administration/backups.md).
   A build before backups refuses to start with it in the file: remove it
   before going back to such a build.
+- `ha.allow_without_watchdog`: `true` lets this host hold guests with high
+  availability on, although Skep has no watchdog yet. Unset means `false`.
+  **Unsafe:** if the agent is stuck, this host's HA guests may keep running
+  after other nodes have started them. It is not in the sample file, and the
+  health check `ha_watchdog` is degraded while it is on. Read at the agent's
+  start; the API cannot change it. An earlier build refuses to start with the
+  key in the file: remove it before going back to such a build. See
+  [High availability](../administration/high-availability.md).
 - `backup.daily_hour`: the hour, 0 to 23 in UTC, from which this node's
   daily backups (the guests' jobs and the copy of Skep's own state)
   start each day. Unset means 2 (02:00 UTC). Any other value stops the

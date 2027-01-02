@@ -554,14 +554,14 @@ func (s *ContainerStore) ReplaceTx(ctx context.Context, tx *sql.Tx, nodeID strin
 	return nil
 }
 
-// Delete removes a container's row and, by trigger, its snapshot rows.
 // DeleteTx deletes a container's row in tx (a move's last transaction on
-// the old owner); its NICs go by cascade, its snapshot rows by trigger.
+// the old owner); its NICs go by cascade, its snapshot rows by trigger, and
+// its HA flag and finding, which a restore over (ReplaceTx) keeps, here.
 func (s *ContainerStore) DeleteTx(ctx context.Context, tx *sql.Tx, id string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM containers WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("database: delete container: %w", err)
 	}
-	return nil
+	return deleteHATx(ctx, tx, id)
 }
 
 // ProvisionTx marks a container provisioned in tx (a move's activation).
@@ -572,6 +572,23 @@ func (s *ContainerStore) ProvisionTx(ctx context.Context, tx *sql.Tx, id string)
 	return nil
 }
 
+// Delete removes a container as DeleteTx does. One that is not there is
+// ErrNotFound.
 func (s *ContainerStore) Delete(ctx context.Context, id string) error {
-	return s.exec(ctx, "delete container", id, `DELETE FROM containers WHERE id = ?`, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("database: delete container: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM containers WHERE id = ?`, id).Scan(&n); err != nil {
+		return fmt.Errorf("database: delete container: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("container %s: %w", id, models.ErrNotFound)
+	}
+	if err := s.DeleteTx(ctx, tx, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
